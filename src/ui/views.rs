@@ -45,7 +45,7 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
         .frame(
             Frame::new()
                 .fill(theme::BG_SIDEBAR)
-                .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
                 .inner_margin(Margin::symmetric(16, 20)),
         )
         .show(ctx, |ui| {
@@ -178,7 +178,7 @@ fn brand(ui: &mut Ui, daemon_alive: bool) {
             dot,
             5.5,
             if daemon_alive { theme::STATUS_DONE } else { theme::STATUS_FAILED },
-            Stroke::new(2.5, theme::BG_SIDEBAR),
+            Stroke::new(2.5_f32, theme::BG_SIDEBAR),
         );
         resp.on_hover_text(status)
             .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, status));
@@ -219,7 +219,7 @@ fn nav_item(
         painter.rect_stroke(
             rect,
             10,
-            Stroke::new(1.0, theme::BORDER),
+            Stroke::new(1.0_f32, theme::BORDER),
             egui::StrokeKind::Inside,
         );
     }
@@ -379,12 +379,12 @@ pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
             ui.painter().hline(
                 bar_rect.x_range(),
                 bar_rect.bottom() - 0.5,
-                Stroke::new(1.0, theme::BORDER_SUBTLE),
+                Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
             );
             ui.horizontal_centered(|ui| {
                 Frame::new()
                     .fill(theme::BG_CARD)
-                    .stroke(Stroke::new(1.0, theme::BORDER_CONTROL))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER_CONTROL))
                     .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                     .inner_margin(Margin::symmetric(12, 3))
                     .show(ui, |ui| {
@@ -442,7 +442,7 @@ fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
     let mut open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     let button = egui::Button::image(icon_image("settings", 16.0, theme::TEXT_SECONDARY))
         .fill(if open { theme::BG_HOVER } else { theme::BG_ELEVATED })
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .min_size(Vec2::splat(34.0));
     let resp = ui.add(button).on_hover_text(tr("Settings"));
@@ -457,7 +457,7 @@ fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
             .show(ui.ctx(), |ui| {
                 Frame::new()
                     .fill(theme::BG_ELEVATED)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
                     .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                     .inner_margin(Margin::same(16))
                     .shadow(egui::Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(77) })
@@ -512,7 +512,7 @@ fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
         rect,
         theme::RADIUS_CONTROL,
         theme::lerp_color(theme::BG_HOVER, theme::ACCENT_STRONG, t),
-        Stroke::new(1.0, theme::lerp_color(theme::BORDER_CONTROL, theme::ACCENT_STRONG, t)),
+        Stroke::new(1.0_f32, theme::lerp_color(theme::BORDER_CONTROL, theme::ACCENT_STRONG, t)),
         egui::StrokeKind::Inside,
     );
     painter.rect_filled(
@@ -577,7 +577,7 @@ pub fn window_resize_edges(ctx: &egui::Context) {
         .fixed_pos(screen.min)
         .interactable(false)
         .show(ctx, |ui| {
-            ui.painter().rect_stroke(screen, 0, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(screen, 0, Stroke::new(1.0_f32, theme::BORDER), egui::StrokeKind::Inside);
         });
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
     let m = 6.0;
@@ -896,7 +896,7 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
 fn modal_frame() -> Frame {
     Frame::new()
         .fill(theme::BG_CARD)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::same(24))
         .shadow(egui::Shadow {
@@ -939,7 +939,7 @@ pub fn render_toast(ctx: &egui::Context, app: &mut LocalFactoryApp) {
             ui.multiply_opacity(k);
             Frame::new()
                 .fill(theme::BG_ELEVATED)
-                .stroke(Stroke::new(1.0, theme::alpha(color, 120)))
+                .stroke(Stroke::new(1.0_f32, theme::alpha(color, 120)))
                 .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                 .inner_margin(Margin::symmetric(14, 10))
                 .shadow(egui::Shadow {
@@ -1391,7 +1391,7 @@ fn run_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord, width: f32) -> 
     painter.rect_stroke(
         card,
         theme::RADIUS_CARD,
-        Stroke::new(1.0, theme::lerp_color(theme::BORDER_SUBTLE, theme::alpha(color, 120), hover)),
+        Stroke::new(1.0_f32, theme::lerp_color(theme::BORDER_SUBTLE, theme::alpha(color, 120), hover)),
         egui::StrokeKind::Inside,
     );
 
@@ -1477,7 +1477,7 @@ fn run_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord, width: f32) -> 
     );
 
     if resp.has_focus() {
-        painter.rect_stroke(card, theme::RADIUS_CARD, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+        painter.rect_stroke(card, theme::RADIUS_CARD, Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
     }
     resp.widget_info(|| {
         WidgetInfo::labeled(WidgetType::Button, true, format!("{}, {}", run.task, run.status))
@@ -1552,7 +1552,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
         }
         ui.painter().line_segment(
             [head.left_bottom(), head.right_bottom()],
-            Stroke::new(1.0, theme::BORDER_SUBTLE),
+            Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
         );
 
         if rows.is_empty() {
@@ -1697,7 +1697,7 @@ fn segmented(ui: &mut Ui, value: &mut Option<&'static str>) {
                 });
                 let btn = egui::Button::new(text)
                     .fill(if selected { theme::BG_CARD_HOVER } else { Color32::TRANSPARENT })
-                    .stroke(if selected { Stroke::new(1.0, theme::BORDER) } else { Stroke::NONE })
+                    .stroke(if selected { Stroke::new(1.0_f32, theme::BORDER) } else { Stroke::NONE })
                     .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                     .min_size(Vec2::new(0.0, 26.0));
                 if ui.add(btn).clicked() {
@@ -1737,7 +1737,7 @@ fn pending_gates_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
         for gate in pending.iter().take(4) {
             Frame::new()
                 .fill(theme::lerp_color(theme::BG_CARD, theme::AMBER, 0.06))
-                .stroke(Stroke::new(1.0, theme::alpha(theme::AMBER, (70.0 + 90.0 * p) as u8)))
+                .stroke(Stroke::new(1.0_f32, theme::alpha(theme::AMBER, (70.0 + 90.0 * p) as u8)))
                 .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
@@ -1879,7 +1879,7 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             let active = id == &active_id;
             Frame::new()
                 .fill(if active { theme::BG_ELEVATED } else { theme::BG_CARD })
-                .stroke(Stroke::new(1.0, if active { theme::BORDER } else { theme::BORDER_SUBTLE }))
+                .stroke(Stroke::new(1.0_f32, if active { theme::BORDER } else { theme::BORDER_SUBTLE }))
                 .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                 .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
@@ -2111,7 +2111,7 @@ fn render_blueprint_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                     }
                     draw_node(ui.ctx(), &painter, rect, stage, &bp, i, &state, resp.hovered());
                     if resp.has_focus() {
-                        painter.rect_stroke(rect, theme::RADIUS_CARD, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Outside);
+                        painter.rect_stroke(rect, theme::RADIUS_CARD, Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Outside);
                     }
                     resp.widget_info(|| {
                         WidgetInfo::selected(
@@ -2233,11 +2233,11 @@ fn draw_edges(
     let reached = |s: &str| entered.contains(s) || current == Some(s);
 
     painter.circle_filled(layout.start, 9.0, theme::BG_ELEVATED);
-    painter.circle_stroke(layout.start, 9.0, Stroke::new(1.5, theme::TEXT_MUTED));
+    painter.circle_stroke(layout.start, 9.0, Stroke::new(1.5_f32, theme::TEXT_MUTED));
     painter.text(layout.start + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, tr("start"), FontId::proportional(11.0), theme::TEXT_MUTED);
     let end_color = if run_done { theme::EMERALD } else { theme::TEXT_MUTED };
     painter.circle_filled(layout.end, 9.0, theme::BG_ELEVATED);
-    painter.circle_stroke(layout.end, 9.0, Stroke::new(1.5, end_color));
+    painter.circle_stroke(layout.end, 9.0, Stroke::new(1.5_f32, end_color));
     painter.circle_filled(layout.end, 4.0, end_color);
     painter.text(layout.end + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, tr("end"), FontId::proportional(11.0), theme::TEXT_MUTED);
 
@@ -2364,7 +2364,7 @@ fn draw_node(
     };
     painter.rect_filled(rect, theme::RADIUS_CARD, theme::alpha(fill, (255.0 * appear) as u8));
     let border = if state.selected { theme::TEXT_SECONDARY } else { accent };
-    painter.rect_stroke(rect, theme::RADIUS_CARD, Stroke::new(if state.current || state.selected { 1.5 } else { 1.0 }, border), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, theme::RADIUS_CARD, Stroke::new(if state.current || state.selected { 1.5_f32 } else { 1.0_f32 }, border), egui::StrokeKind::Inside);
 
     let inner = rect.shrink(14.0);
     painter.text(
@@ -2389,7 +2389,7 @@ fn draw_node(
         theme::TEXT_PRIMARY,
     );
     let worker = stage.worker.as_deref().or(bp.worker.as_deref()).unwrap_or("-");
-    painter.circle_stroke(Pos2::new(inner.left() + 4.0, inner.bottom() - 7.0), 3.5, Stroke::new(1.2, theme::TEXT_MUTED));
+    painter.circle_stroke(Pos2::new(inner.left() + 4.0, inner.bottom() - 7.0), 3.5, Stroke::new(1.2_f32, theme::TEXT_MUTED));
     painter.text(
         Pos2::new(inner.left() + 13.0, inner.bottom()),
         Align2::LEFT_BOTTOM,
@@ -2508,7 +2508,7 @@ fn render_gates_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             let appear = fx::reveal(ui.ctx(), Id::new(("gate_in", &gate.id)), 0.4 + 0.1 * i as f32);
             ui.add_space((1.0 - appear) * 12.0);
             let resp = theme::card_frame()
-                .stroke(Stroke::new(1.0, theme::alpha(theme::AMBER, (80.0 + 110.0 * p) as u8)))
+                .stroke(Stroke::new(1.0_f32, theme::alpha(theme::AMBER, (80.0 + 110.0 * p) as u8)))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -2671,7 +2671,7 @@ fn render_scores_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         let y = rect.bottom() - 6.0 - (rect.height() - 12.0) * k as f32 / 4.0;
                         ui.painter().line_segment(
                             [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-                            Stroke::new(1.0, theme::alpha(Color32::WHITE, 8)),
+                            Stroke::new(1.0_f32, theme::alpha(Color32::WHITE, 8)),
                         );
                     }
                     if values.is_empty() {
@@ -2764,7 +2764,7 @@ fn render_bench_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             labeled(ui, "Factory", |ui| {
                 Frame::new()
                     .fill(theme::BG_ELEVATED)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
                     .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                     .inner_margin(Margin::symmetric(12, 6))
                     .show(ui, |ui| {
@@ -2976,7 +2976,7 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
 
     Frame::new()
         .fill(theme::BG_CARD)
-        .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
         .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
@@ -3150,7 +3150,7 @@ fn chip_inner(ui: &mut Ui, lead: Option<(&str, bool)>, label: &str, selected: bo
     let label = tr(label);
     let resp = Frame::new()
         .fill(if selected { theme::ACCENT_SUBTLE } else { theme::BG_ELEVATED })
-        .stroke(Stroke::new(1.0, if selected { theme::ACCENT_BORDER } else { theme::BORDER_SUBTLE }))
+        .stroke(Stroke::new(1.0_f32, if selected { theme::ACCENT_BORDER } else { theme::BORDER_SUBTLE }))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .inner_margin(Margin { left: if lead.is_some() { 5 } else { 12 }, right: 12, top: 5, bottom: 5 })
         .show(ui, |ui| {
@@ -3185,7 +3185,7 @@ fn chip_inner(ui: &mut Ui, lead: Option<(&str, bool)>, label: &str, selected: bo
 
 fn focus_ring(ui: &Ui, resp: &egui::Response, rect: Rect, radius: u8) {
     if resp.has_focus() {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, radius, Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
     }
 }
 
@@ -3214,7 +3214,7 @@ fn avatar(painter: &egui::Painter, center: Pos2, radius: f32, name: &str) {
         Rect::from_center_size(center, Vec2::splat(radius * 2.0)),
         theme::RADIUS_CONTROL,
         theme::BG_ELEVATED,
-        Stroke::new(1.0, theme::BORDER_CONTROL),
+        Stroke::new(1.0_f32, theme::BORDER_CONTROL),
         egui::StrokeKind::Inside,
     );
     let initial = name.chars().next().map(|c| c.to_ascii_uppercase()).unwrap_or('?');
@@ -3253,7 +3253,7 @@ fn styled_input(ui: &mut Ui, value: &mut String, width: f32, hint: &str) -> egui
 fn compact_button(label: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(label).size(12.5).color(theme::TEXT_PRIMARY))
         .fill(theme::BG_ELEVATED)
-        .stroke(Stroke::new(1.0, theme::BORDER_CONTROL))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER_CONTROL))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .min_size(Vec2::new(28.0, 26.0))
 }
@@ -3265,7 +3265,7 @@ fn browse_button(ui: &mut Ui) -> egui::Response {
             RichText::new(tr("Browse")).size(12.0).color(theme::TEXT_PRIMARY),
         )
         .fill(theme::BG_ELEVATED)
-        .stroke(Stroke::new(1.0, theme::BORDER_CONTROL))
+        .stroke(Stroke::new(1.0_f32, theme::BORDER_CONTROL))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .min_size(Vec2::new(0.0, CONTROL_H)),
     )
@@ -3702,7 +3702,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                                     !loading,
                                                     egui::Button::image(icon_image("refresh-cw", 14.0, theme::TEXT_SECONDARY))
                                                         .fill(theme::BG_ELEVATED)
-                                                        .stroke(Stroke::new(1.0, theme::BORDER_CONTROL))
+                                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_CONTROL))
                                                         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                                                         .min_size(Vec2::splat(CONTROL_H)),
                                                 )
@@ -4303,13 +4303,13 @@ fn tree_guides(ui: &Ui, rect: Rect, depth: usize) {
         let x = rect.left() + 10.0 + level as f32 * TREE_INDENT;
         ui.painter().line_segment(
             [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
-            Stroke::new(1.0, theme::BORDER),
+            Stroke::new(1.0_f32, theme::BORDER),
         );
     }
 }
 
 fn tree_icon(painter: &egui::Painter, center: Pos2, is_dir: bool, color: Color32) {
-    let stroke = Stroke::new(1.2, color);
+    let stroke = Stroke::new(1.2_f32, color);
     if is_dir {
         let body = Rect::from_center_size(center + Vec2::new(0.0, 1.0), Vec2::new(13.0, 9.0));
         painter.rect_stroke(body, 2, stroke, egui::StrokeKind::Middle);
@@ -4322,7 +4322,7 @@ fn tree_icon(painter: &egui::Painter, center: Pos2, is_dir: bool, color: Color32
         for dy in [-1.5, 1.5] {
             painter.line_segment(
                 [Pos2::new(body.left() + 2.5, center.y + dy), Pos2::new(body.right() - 2.5, center.y + dy)],
-                Stroke::new(1.0, color),
+                Stroke::new(1.0_f32, color),
             );
         }
     }
@@ -4607,7 +4607,7 @@ fn icon_button(name: &str, text: &str, primary: bool) -> egui::Button<'static> {
     let (fg, fill, stroke) = if primary {
         (theme::TEXT_ON_ACCENT, theme::ACCENT_STRONG, Stroke::NONE)
     } else {
-        (theme::TEXT_PRIMARY, theme::BG_ELEVATED, Stroke::new(1.0, theme::BORDER_CONTROL))
+        (theme::TEXT_PRIMARY, theme::BG_ELEVATED, Stroke::new(1.0_f32, theme::BORDER_CONTROL))
     };
     egui::Button::image_and_text(
         icon_image(name, 14.0, theme::TEXT_SECONDARY),

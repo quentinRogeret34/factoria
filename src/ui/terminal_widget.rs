@@ -207,7 +207,7 @@ fn paint_snapshot(
     painter.rect_stroke(
         rect,
         CornerRadius::same(theme::RADIUS_CARD),
-        Stroke::new(1.0, border_color),
+        Stroke::new(1.0_f32, border_color),
         StrokeKind::Inside,
     );
 
@@ -265,7 +265,7 @@ fn paint_snapshot(
                 let uy = y + cell_h - 1.5;
                 painter.line_segment(
                     [Pos2::new(x, uy), Pos2::new(x + run_w, uy)],
-                    Stroke::new(1.0, fg),
+                    Stroke::new(1.0_f32, fg),
                 );
             }
         }
@@ -286,7 +286,7 @@ fn paint_snapshot(
             painter.rect_stroke(
                 cursor_rect,
                 CornerRadius::same(1),
-                Stroke::new(1.0, theme::TEXT_SECONDARY),
+                Stroke::new(1.0_f32, theme::TEXT_SECONDARY),
                 StrokeKind::Inside,
             );
         }
@@ -307,7 +307,7 @@ fn paint_snapshot(
         painter.rect_stroke(
             badge_rect,
             CornerRadius::same(theme::RADIUS_CARD),
-            Stroke::new(1.0, theme::STATUS_BLOCKED),
+            Stroke::new(1.0_f32, theme::STATUS_BLOCKED),
             StrokeKind::Inside,
         );
         painter.text(

@@ -59,8 +59,8 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.override_text_color = Some(TEXT_PRIMARY);
     visuals.hyperlink_color = ACCENT;
     visuals.selection.bg_fill = alpha(ACCENT, 60);
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
-    visuals.window_stroke = Stroke::new(1.0, BORDER);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
     visuals.window_corner_radius = CornerRadius::same(RADIUS_CARD);
     visuals.window_shadow = Shadow {
         offset: [0, 18],
@@ -79,26 +79,26 @@ pub fn apply_theme(ctx: &egui::Context) {
     let radius = CornerRadius::same(RADIUS_CONTROL);
     visuals.widgets.noninteractive.bg_fill = BG_CARD;
     visuals.widgets.noninteractive.weak_bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_SECONDARY);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_SECONDARY);
     visuals.widgets.noninteractive.corner_radius = radius;
 
     visuals.widgets.inactive.bg_fill = BG_ELEVATED;
     visuals.widgets.inactive.weak_bg_fill = BG_ELEVATED;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_CONTROL);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_CONTROL);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.inactive.corner_radius = radius;
 
     visuals.widgets.hovered.bg_fill = BG_HOVER;
     visuals.widgets.hovered.weak_bg_fill = BG_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT_BORDER);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_BORDER);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.hovered.corner_radius = radius;
 
     visuals.widgets.active.bg_fill = BG_HOVER;
     visuals.widgets.active.weak_bg_fill = BG_HOVER;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.active.corner_radius = radius;
 
     visuals.widgets.open = visuals.widgets.hovered;
@@ -261,7 +261,7 @@ pub fn score_color(score: f64, max: f64) -> Color32 {
 pub fn card_frame() -> Frame {
     Frame::new()
         .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
         .corner_radius(CornerRadius::same(RADIUS_CARD))
         .inner_margin(Margin::same(18))
 }
@@ -269,7 +269,7 @@ pub fn card_frame() -> Frame {
 pub fn inset_frame() -> Frame {
     Frame::new()
         .fill(BG_ELEVATED)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(12, 10))
 }
@@ -360,7 +360,7 @@ pub fn primary_button(text: &str) -> egui::Button<'static> {
 pub fn ghost_button(text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(tr(text).to_string()).color(TEXT_PRIMARY).size(13.0))
         .fill(BG_ELEVATED)
-        .stroke(Stroke::new(1.0, BORDER_CONTROL))
+        .stroke(Stroke::new(1.0_f32, BORDER_CONTROL))
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .min_size(egui::vec2(0.0, 34.0))
 }
@@ -368,7 +368,7 @@ pub fn ghost_button(text: &str) -> egui::Button<'static> {
 pub fn tinted_button(text: &str, color: Color32) -> egui::Button<'static> {
     egui::Button::new(RichText::new(tr(text).to_string()).color(color).size(13.0))
         .fill(alpha(color, 30))
-        .stroke(Stroke::new(1.0, alpha(color, 90)))
+        .stroke(Stroke::new(1.0_f32, alpha(color, 90)))
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .min_size(egui::vec2(0.0, 34.0))
 }

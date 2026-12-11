@@ -150,17 +150,17 @@ pub fn area_chart(
         mesh.add_triangle(a + 1, a + 3, a + 2);
     }
     painter.add(Shape::mesh(mesh));
-    painter.add(PathShape::line(visible.clone(), Stroke::new(1.8, color)));
+    painter.add(PathShape::line(visible.clone(), Stroke::new(1.8_f32, color)));
 
     if let Some(i) = marker {
         if i < pts.len() && progress >= 0.999 {
             let p = pts[i];
             painter.line_segment(
                 [Pos2::new(p.x, rect.top()), Pos2::new(p.x, rect.bottom())],
-                Stroke::new(1.0, theme::alpha(Color32::WHITE, 70)),
+                Stroke::new(1.0_f32, theme::alpha(Color32::WHITE, 70)),
             );
             painter.circle_filled(p, 4.5, theme::BG_CARD);
-            painter.circle_stroke(p, 4.5, Stroke::new(2.0, Color32::WHITE));
+            painter.circle_stroke(p, 4.5, Stroke::new(2.0_f32, Color32::WHITE));
         }
     } else if let Some(last) = visible.last() {
         painter.circle_filled(*last, 3.0, color);
