@@ -1,0 +1,1578 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::ofs::{Factory, SkillDoc, StageConfig, StringOrList, WorkerDoc};
+
+// ---------------------------------------------------------------------------
+// Public data types
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeInfo {
+    pub path: PathBuf,
+    pub branch: String,
+    pub base_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneratedConfig {
+    pub cache_dir: PathBuf,
+    pub plugin_dir: PathBuf,
+    pub mcp_config: PathBuf,
+    pub settings_file: PathBuf,
+    pub system_prompt_file: PathBuf,
+    /// Extra environment for `claude` (launch profile). An empty value unsets the variable.
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+    /// Launch-profile model, overriding the factory's `--model`.
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InteractiveCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub display_command: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GatePolicy {
+    Approve,
+    Fail,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeadlessStageEvent {
+    pub stage: String,
+    pub outputs: String,
+    pub next_stage: String,
+    pub reason: String,
+    pub cost_usd: f64,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeadlessRunResult {
+    pub status: String,
+    pub session_id: String,
+    pub transcript_path: Option<PathBuf>,
+    pub stage_events: Vec<HeadlessStageEvent>,
+    pub cost_usd: f64,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+}
+
+// ---------------------------------------------------------------------------
+// 1. Worktree management
+// ---------------------------------------------------------------------------
+
+fn fold_accent(c: char) -> Vec<char> {
+    let base = match c.to_lowercase().next().unwrap_or(c) {
+        'à' | 'â' | 'ä' | 'á' | 'ã' => "a",
+        'é' | 'è' | 'ê' | 'ë' => "e",
+        'î' | 'ï' | 'í' => "i",
+        'ô' | 'ö' | 'ó' | 'õ' => "o",
+        'ù' | 'û' | 'ü' | 'ú' => "u",
+        'ç' => "c",
+        'ñ' => "n",
+        'œ' => "oe",
+        'æ' => "ae",
+        'ÿ' => "y",
+        _ => return vec![c],
+    };
+    base.chars().collect()
+}
+
+/// Text to build the branch slug from: the slug of a Trello card URL when the task has
+/// one (`trello.com/c/<id>/<number>-<title>`), else the task without its URLs.
+pub fn branch_source(task: &str) -> String {
+    let trello = task.split_whitespace().find_map(|w| {
+        let rest = w.split("trello.com/c/").nth(1)?;
+        let title = rest.split('/').nth(1)?.split(['?', '#']).next()?;
+        (!title.is_empty()).then(|| {
+            title.replace("%20", "-").split('%').next().unwrap_or(title).to_string()
+        })
+    });
+    trello.unwrap_or_else(|| {
+        task.split_whitespace()
+            .filter(|w| !w.starts_with("http://") && !w.starts_with("https://"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+/// Turn a free-form task description into a safe git branch slug.
+pub fn slugify_branch(task: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+
+    for ch in task.chars().flat_map(fold_accent) {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !slug.is_empty() && !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+
+    let trimmed = slug.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "task".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn git_ref_exists(repo: &Path, rev: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "--verify", "--quiet", rev])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+pub const BRANCH_KINDS: [&str; 3] = ["feat", "fix", "chore"];
+
+/// Branch name and base ref for a run. Branch: `<kind>/<slug>`, the slug coming from
+/// `name` when given, else from the task (see [`branch_source`]); suffixed with the run id
+/// only when that branch already exists. Base: `base` if given, else the selected
+/// repository's `defaultBranch`, else HEAD; a name missing locally falls back to
+/// `origin/<name>`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_branch_for_repo(
+    factory: &Factory,
+    repo: &Path,
+    repo_name: Option<&str>,
+    task: &str,
+    run_id: &str,
+    base: Option<&str>,
+    kind: &str,
+    name: Option<&str>,
+) -> (String, Option<String>) {
+    let kind = slugify_branch(kind);
+    let slug = match name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => slugify_branch(n.strip_prefix(&format!("{kind}/")).unwrap_or(n)),
+        None => slugify_branch(&branch_source(task)),
+    };
+    let mut branch = format!("{kind}/{slug}");
+    if git_ref_exists(repo, &format!("refs/heads/{branch}")) {
+        branch = format!("{branch}-{}", &run_id[..8]);
+    }
+    let base = base
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .map(str::to_string)
+        .or_else(|| factory.repo_default_branch(repo_name).map(str::to_string))
+        .map(|b| {
+            let remote = format!("origin/{b}");
+            if !git_ref_exists(repo, &format!("{b}^{{commit}}")) && git_ref_exists(repo, &format!("{remote}^{{commit}}")) {
+                remote
+            } else {
+                b
+            }
+        });
+    (branch, base)
+}
+
+/// Convenience wrapper for [`run_branch_for_repo`] targeting the factory's primary repository.
+pub fn run_branch(
+    factory: &Factory,
+    repo: &Path,
+    task: &str,
+    run_id: &str,
+    base: Option<&str>,
+    kind: &str,
+    name: Option<&str>,
+) -> (String, Option<String>) {
+    run_branch_for_repo(factory, repo, None, task, run_id, base, kind, name)
+}
+
+/// Create a git worktree for `repo_path` at `worktree_dir` on a new `branch`
+/// starting from `base_ref` (or `HEAD`). Never writes any file into `repo_path`.
+pub fn create_worktree(
+    repo_path: &Path,
+    worktree_dir: &Path,
+    branch: &str,
+    base_ref: Option<&str>,
+) -> Result<WorktreeInfo> {
+    let target_ref = base_ref.unwrap_or("HEAD");
+
+    let rev_spec = format!("{target_ref}^{{commit}}");
+    let rev_out = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args(["rev-parse", "--verify", &rev_spec])
+        .output()
+        .with_context(|| {
+            format!(
+                "failed to run git rev-parse in {}",
+                repo_path.display()
+            )
+        })?;
+
+    if !rev_out.status.success() {
+        bail!(
+            "git rev-parse failed for '{}' in {}: {}",
+            target_ref,
+            repo_path.display(),
+            String::from_utf8_lossy(&rev_out.stderr).trim()
+        );
+    }
+
+    let base_sha = String::from_utf8_lossy(&rev_out.stdout).trim().to_string();
+
+    if let Some(parent) = worktree_dir.parent() {
+        fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "failed to create parent directory for worktree {}",
+                worktree_dir.display()
+            )
+        })?;
+    }
+
+    let add_out = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args(["worktree", "add", "-b", branch])
+        .arg(worktree_dir)
+        .arg(target_ref)
+        .output()
+        .with_context(|| {
+            format!(
+                "failed to run git worktree add in {}",
+                repo_path.display()
+            )
+        })?;
+
+    if !add_out.status.success() {
+        bail!(
+            "git worktree add failed for branch '{}' at {}: {}",
+            branch,
+            worktree_dir.display(),
+            String::from_utf8_lossy(&add_out.stderr).trim()
+        );
+    }
+
+    Ok(WorktreeInfo {
+        path: worktree_dir.to_path_buf(),
+        branch: branch.to_string(),
+        base_sha,
+    })
+}
+
+/// Remove a git worktree and prune stale worktree metadata.
+pub fn remove_worktree(repo_path: &Path, worktree_dir: &Path) -> Result<()> {
+    let rm_out = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args(["worktree", "remove", "--force"])
+        .arg(worktree_dir)
+        .output()
+        .with_context(|| {
+            format!(
+                "failed to run git worktree remove in {}",
+                repo_path.display()
+            )
+        })?;
+
+    if !rm_out.status.success() && worktree_dir.exists() {
+        bail!(
+            "git worktree remove failed for {}: {}",
+            worktree_dir.display(),
+            String::from_utf8_lossy(&rm_out.stderr).trim()
+        );
+    }
+
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args(["worktree", "prune"])
+        .output();
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 2. Claude Code config / plugin generation
+// ---------------------------------------------------------------------------
+
+/// Generate the per-run Claude Code plugin directory, MCP config, hooks
+/// settings, and foreman system prompt under `cache_root/<factory.name>/<run_id>/`.
+pub fn generate_run_config(
+    factory: &Factory,
+    run_id: &str,
+    session_id: &str,
+    lfactory_bin: &Path,
+    cache_root: &Path,
+) -> Result<GeneratedConfig> {
+    let cache_dir = cache_root.join(&factory.name).join(run_id);
+    if cache_dir.exists() {
+        fs::remove_dir_all(&cache_dir).with_context(|| {
+            format!(
+                "failed to clean previous cache dir {}",
+                cache_dir.display()
+            )
+        })?;
+    }
+
+    let plugin_dir = cache_dir.join("plugin");
+    let manifest_dir = plugin_dir.join(".claude-plugin");
+    let skills_dir = plugin_dir.join("skills");
+    let agents_dir = plugin_dir.join("agents");
+
+    fs::create_dir_all(&manifest_dir)?;
+    fs::create_dir_all(&skills_dir)?;
+    fs::create_dir_all(&agents_dir)?;
+
+    // 1. plugin/.claude-plugin/plugin.json
+    let plugin_name = format!("lfactory-{}", sanitize_slug(&factory.name));
+    let mut manifest = json!({
+        "name": plugin_name,
+        "version": "0.1.0",
+    });
+    if let Some(desc) = &factory.description {
+        manifest["description"] = json!(desc);
+    }
+    fs::write(
+        manifest_dir.join("plugin.json"),
+        serde_json::to_string_pretty(&manifest)?,
+    )?;
+
+    // 2. plugin/skills/<skill>/SKILL.md (factory-level + worker-level skills)
+    let mut all_skills: BTreeMap<String, &SkillDoc> = BTreeMap::new();
+    for (name, skill) in &factory.skills {
+        all_skills.insert(name.clone(), skill);
+    }
+    for worker in factory.workers.values() {
+        for (name, skill) in &worker.skills {
+            all_skills.entry(name.clone()).or_insert(skill);
+        }
+    }
+    for (skill_name, skill) in all_skills {
+        let dest_dir = skills_dir.join(&skill_name);
+        fs::create_dir_all(&dest_dir)?;
+        let content = render_skill_markdown(factory, &skill_name, skill)?;
+        fs::write(dest_dir.join("SKILL.md"), content)?;
+    }
+
+    // 3. plugin/agents/<worker>.md (all non-foreman workers)
+    for (worker_name, worker) in &factory.workers {
+        if is_foreman(worker_name, worker) {
+            continue;
+        }
+        let content = render_agent_markdown(factory, worker_name, worker)?;
+        fs::write(agents_dir.join(format!("{worker_name}.md")), content)?;
+    }
+
+    // 4. mcp.json
+    let bin_str = lfactory_bin.to_string_lossy().to_string();
+    let mcp_config_path = cache_dir.join("mcp.json");
+    let mcp_json = json!({
+        "mcpServers": {
+            "lfactory": {
+                "type": "stdio",
+                "command": bin_str,
+                "args": ["mcp", "--run", run_id],
+                "timeout": 3600000
+            }
+        }
+    });
+    fs::write(&mcp_config_path, serde_json::to_string_pretty(&mcp_json)?)?;
+
+    // 5. settings.json (env timeouts + hooks)
+    let settings_path = cache_dir.join("settings.json");
+    let hook_cmd = |event: &str| {
+        if bin_str.contains(char::is_whitespace) {
+            format!("{} hook {event} --run {}", shell_quote(&bin_str), shell_quote(run_id))
+        } else {
+            format!("{bin_str} hook {event} --run {run_id}")
+        }
+    };
+    let settings_json = json!({
+        "env": {
+            "MCP_TOOL_TIMEOUT": "3600000",
+            "MCP_TIMEOUT": "30000"
+        },
+        "hooks": {
+            "PostToolUse": [
+                {
+                    "matcher": ".*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": hook_cmd("PostToolUse")
+                        }
+                    ]
+                }
+            ],
+            "Stop": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": hook_cmd("Stop")
+                        }
+                    ]
+                }
+            ],
+            "SubagentStop": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": hook_cmd("SubagentStop")
+                        }
+                    ]
+                }
+            ],
+            "Notification": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": hook_cmd("Notification")
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+    fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&settings_json)?,
+    )?;
+
+    // 6. system-prompt.md (foreman body + blueprint summary + MCP instructions)
+    let system_prompt_path = cache_dir.join("system-prompt.md");
+    let system_prompt = build_system_prompt(factory, run_id, session_id)?;
+    fs::write(&system_prompt_path, system_prompt)?;
+
+    Ok(GeneratedConfig {
+        cache_dir,
+        plugin_dir,
+        mcp_config: mcp_config_path,
+        settings_file: settings_path,
+        system_prompt_file: system_prompt_path,
+        env: Vec::new(),
+        model: None,
+    })
+}
+
+/// Build the `claude` CLI arguments (excluding the `"claude"` executable name)
+/// for a run session and optional worker override.
+pub fn build_claude_args(
+    factory: &Factory,
+    session_id: &str,
+    config: &GeneratedConfig,
+    worker_name: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
+        "--session-id".to_string(),
+        session_id.to_string(),
+        "--plugin-dir".to_string(),
+        config.plugin_dir.to_string_lossy().to_string(),
+        "--mcp-config".to_string(),
+        config.mcp_config.to_string_lossy().to_string(),
+        "--settings".to_string(),
+        config.settings_file.to_string_lossy().to_string(),
+        "--append-system-prompt-file".to_string(),
+        config.system_prompt_file.to_string_lossy().to_string(),
+    ];
+
+    append_worker_policy_args(&mut args, factory, worker_name);
+    apply_model_override(&mut args, config);
+    args
+}
+
+fn apply_model_override(args: &mut Vec<String>, config: &GeneratedConfig) {
+    let Some(model) = &config.model else {
+        return;
+    };
+    if let Some(i) = args.iter().position(|a| a == "--model") {
+        args.drain(i..(i + 2).min(args.len()));
+    }
+    args.push("--model".to_string());
+    args.push(model.clone());
+}
+
+/// Applies the launch-profile environment to a `claude` command.
+pub fn apply_env(cmd: &mut Command, config: &GeneratedConfig) {
+    for (k, v) in &config.env {
+        if v.is_empty() {
+            cmd.env_remove(k);
+        } else {
+            cmd.env(k, v);
+        }
+    }
+}
+
+fn append_worker_policy_args(
+    args: &mut Vec<String>,
+    factory: &Factory,
+    worker_name: Option<&str>,
+) {
+    let worker = resolve_worker(factory, worker_name);
+
+    let model = worker
+        .and_then(|w| w.model.as_deref())
+        .or_else(|| factory.worker_defaults.as_ref().and_then(|d| d.model.as_deref()));
+
+    if let Some(m) = model {
+        if !m.trim().is_empty() {
+            args.push("--model".to_string());
+            args.push(m.to_string());
+        }
+    }
+
+    let permission_mode = worker
+        .and_then(|w| w.permission_mode.as_deref())
+        .or_else(|| {
+            factory
+                .governance
+                .as_ref()
+                .and_then(|g| g.permission_mode.as_deref())
+        })
+        .or_else(|| {
+            factory
+                .worker_defaults
+                .as_ref()
+                .and_then(|d| d.permission_mode.as_deref())
+        });
+
+    if let Some(pm) = permission_mode {
+        if !pm.trim().is_empty() {
+            args.push("--permission-mode".to_string());
+            args.push(pm.to_string());
+        }
+    }
+
+    let allowed_tools = worker
+        .and_then(|w| w.allowed_tools.as_ref().or(w.tools.as_ref()))
+        .or_else(|| {
+            factory
+                .governance
+                .as_ref()
+                .and_then(|g| g.allowed_tools.as_ref())
+        })
+        .or_else(|| {
+            factory
+                .worker_defaults
+                .as_ref()
+                .and_then(|d| d.allowed_tools.as_ref())
+        });
+
+    if let Some(tools) = allowed_tools {
+        if !tools.is_empty() {
+            args.push("--allowed-tools".to_string());
+            args.push(tools.join(","));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Interactive command preparation (standalone, no external terminal wrapper)
+// ---------------------------------------------------------------------------
+
+/// Agent harness CLI resolved from worker frontmatter or `workerDefaults.harness`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentHarness {
+    ClaudeCode,
+    Custom(String),
+}
+
+impl AgentHarness {
+    pub fn resolve(factory: &Factory, worker_name: Option<&str>) -> Self {
+        let raw = resolve_worker(factory, worker_name)
+            .and_then(|w| w.harness.as_deref())
+            .or_else(|| {
+                factory
+                    .worker_defaults
+                    .as_ref()
+                    .and_then(|d| d.harness.as_deref())
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match raw {
+            None | Some("claude") | Some("claude-code") | Some("claude_code") => Self::ClaudeCode,
+            Some(other) => Self::Custom(other.to_string()),
+        }
+    }
+
+    pub fn program(&self) -> &str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::Custom(bin) => bin.as_str(),
+        }
+    }
+}
+
+/// Prepare an interactive Claude Code command for a factory run.
+///
+/// The returned `InteractiveCommand` can be spawned directly in a PTY (desktop app),
+/// inherited-stdio terminal (`lfactory run --mode interactive`), or printed via
+/// `display_command` if `claude` is unavailable.
+pub fn prepare_interactive_command(
+    factory: &Factory,
+    _run_id: &str,
+    session_id: &str,
+    task: &str,
+    worktree: &Path,
+    config: &GeneratedConfig,
+) -> InteractiveCommand {
+    let mut args = build_claude_args(factory, session_id, config, None);
+    if !task.trim().is_empty() {
+        args.push(task.to_string());
+    }
+    let harness = AgentHarness::resolve(factory, None);
+    let program = harness.program().to_string();
+    let display_command = build_display_command(worktree, &program, &args);
+
+    InteractiveCommand {
+        program,
+        args,
+        cwd: worktree.to_path_buf(),
+        display_command,
+    }
+}
+
+fn build_display_command(worktree: &Path, program: &str, args: &[String]) -> String {
+    let mut cmd_parts = Vec::with_capacity(args.len() + 1);
+    cmd_parts.push(shell_quote(program));
+    cmd_parts.extend(args.iter().map(|a| shell_quote(a)));
+    format!(
+        "cd {} && {}",
+        shell_quote(&worktree.to_string_lossy()),
+        cmd_parts.join(" ")
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 4. Headless blueprint runner
+// ---------------------------------------------------------------------------
+
+/// Execute a factory blueprint headlessly by walking stages from `start.to`
+/// until `"end"`, invoking `claude -p --output-format stream-json` per stage.
+pub fn run_headless(
+    factory: &Factory,
+    run_id: &str,
+    session_id: &str,
+    task: &str,
+    worktree: &Path,
+    config: &GeneratedConfig,
+    gate_policy: GatePolicy,
+) -> Result<HeadlessRunResult> {
+    let blueprint = factory
+        .blueprint
+        .as_ref()
+        .ok_or_else(|| anyhow!("factory '{}' has no blueprint defined", factory.name))?;
+
+    let mut current_stage = blueprint
+        .start
+        .clone()
+        .ok_or_else(|| anyhow!("factory '{}' blueprint has no start stage", factory.name))?;
+
+    let max_iterations = (blueprint.stages.len() * 4).max(16);
+
+    let mut active_worker: Option<String> = None;
+    let mut active_session_id = session_id.to_string();
+    let mut has_started_session = false;
+    let mut previous_outputs: Vec<(String, String)> = Vec::new();
+    let mut stage_events: Vec<HeadlessStageEvent> = Vec::new();
+    let mut total_cost_usd = 0.0_f64;
+    let mut total_tokens_in = 0_u64;
+    let mut total_tokens_out = 0_u64;
+    let mut transcript_path: Option<PathBuf> = None;
+
+    for iteration in 0..max_iterations {
+        if current_stage == "end" {
+            break;
+        }
+
+        let stage_cfg = blueprint.stages.get(&current_stage).ok_or_else(|| {
+            anyhow!(
+                "blueprint stage '{}' not found in factory '{}'",
+                current_stage,
+                factory.name
+            )
+        })?;
+
+        let stage_worker = stage_cfg
+            .worker
+            .as_deref()
+            .or(blueprint.worker.as_deref())
+            .unwrap_or("foreman");
+
+        let is_resume = has_started_session && active_worker.as_deref() == Some(stage_worker);
+        if has_started_session && !is_resume {
+            // Worker changed: start a fresh Claude session for this worker.
+            active_session_id = uuid::Uuid::new_v4().to_string();
+        }
+
+        let prompt = build_headless_stage_prompt(
+            factory,
+            run_id,
+            task,
+            stage_cfg,
+            stage_worker,
+            &previous_outputs,
+        )?;
+
+        let mut args = vec![
+            "-p".to_string(),
+            prompt,
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--verbose".to_string(),
+            "--plugin-dir".to_string(),
+            config.plugin_dir.to_string_lossy().to_string(),
+            "--mcp-config".to_string(),
+            config.mcp_config.to_string_lossy().to_string(),
+            "--settings".to_string(),
+            config.settings_file.to_string_lossy().to_string(),
+            "--append-system-prompt-file".to_string(),
+            config.system_prompt_file.to_string_lossy().to_string(),
+        ];
+
+        if is_resume {
+            args.push("--resume".to_string());
+            args.push(active_session_id.clone());
+        } else {
+            args.push("--session-id".to_string());
+            args.push(active_session_id.clone());
+        }
+
+        append_worker_policy_args(&mut args, factory, Some(stage_worker));
+        apply_model_override(&mut args, config);
+
+        let harness = AgentHarness::resolve(factory, Some(stage_worker));
+        let mut cmd = Command::new(harness.program());
+        apply_env(&mut cmd, config);
+        let output = cmd
+            .current_dir(worktree)
+            .args(&args)
+            .output()
+            .with_context(|| {
+                format!(
+                    "failed to invoke claude for stage '{}' (iteration {})",
+                    current_stage, iteration
+                )
+            })?;
+
+        if !output.status.success() {
+            bail!(
+                "claude exited with {} on stage '{}': {}",
+                output.status,
+                current_stage,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let parsed_stream = parse_stream_json(&stdout).with_context(|| {
+            format!(
+                "failed to parse stream-json output on stage '{}'",
+                current_stage
+            )
+        })?;
+
+        if let Some(sid) = parsed_stream.session_id {
+            active_session_id = sid;
+        }
+        if let Some(tp) = parsed_stream.transcript_path {
+            transcript_path = Some(tp);
+        }
+
+        let decision = parse_stage_decision(&parsed_stream.result_text).with_context(|| {
+            format!(
+                "failed to parse stage decision JSON on stage '{}' from output: {}",
+                current_stage,
+                truncate_for_error(&parsed_stream.result_text, 300)
+            )
+        })?;
+
+        // Validate `next` against allowed transitions
+        let allowed_next: Vec<&str> = stage_cfg
+            .transitions
+            .iter()
+            .map(|t| t.stage.as_str())
+            .collect();
+        if !allowed_next.contains(&decision.next.as_str()) {
+            bail!(
+                "invalid transition from stage '{}' to '{}'; allowed transitions: [{}]",
+                current_stage,
+                decision.next,
+                allowed_next.join(", ")
+            );
+        }
+
+        total_cost_usd += parsed_stream.cost_usd;
+        total_tokens_in += parsed_stream.tokens_in;
+        total_tokens_out += parsed_stream.tokens_out;
+
+        stage_events.push(HeadlessStageEvent {
+            stage: current_stage.clone(),
+            outputs: decision.outputs.clone(),
+            next_stage: decision.next.clone(),
+            reason: decision.reason.clone(),
+            cost_usd: parsed_stream.cost_usd,
+            tokens_in: parsed_stream.tokens_in,
+            tokens_out: parsed_stream.tokens_out,
+        });
+
+        previous_outputs.push((current_stage.clone(), decision.outputs));
+        active_worker = Some(stage_worker.to_string());
+        has_started_session = true;
+
+        // Handle stage gates via gate_policy
+        if !stage_cfg.gates.is_empty() {
+            match gate_policy {
+                GatePolicy::Approve => {}
+                GatePolicy::Fail => {
+                    return Ok(HeadlessRunResult {
+                        status: "failed".to_string(),
+                        session_id: active_session_id,
+                        transcript_path: transcript_path
+                            .or_else(|| detect_transcript_path(worktree, session_id, &config.env)),
+                        stage_events,
+                        cost_usd: total_cost_usd,
+                        tokens_in: total_tokens_in,
+                        tokens_out: total_tokens_out,
+                    });
+                }
+            }
+        }
+
+        current_stage = decision.next;
+
+        if let Some(budget) = factory.budget_usd() {
+            if total_cost_usd > budget && current_stage != "end" {
+                return Ok(HeadlessRunResult {
+                    status: "budget_exceeded".to_string(),
+                    session_id: active_session_id,
+                    transcript_path: transcript_path
+                        .or_else(|| detect_transcript_path(worktree, session_id, &config.env)),
+                    stage_events,
+                    cost_usd: total_cost_usd,
+                    tokens_in: total_tokens_in,
+                    tokens_out: total_tokens_out,
+                });
+            }
+        }
+
+        if iteration + 1 == max_iterations && current_stage != "end" {
+            return Ok(HeadlessRunResult {
+                status: "failed".to_string(),
+                session_id: active_session_id,
+                transcript_path: transcript_path
+                    .or_else(|| detect_transcript_path(worktree, session_id, &config.env)),
+                stage_events,
+                cost_usd: total_cost_usd,
+                tokens_in: total_tokens_in,
+                tokens_out: total_tokens_out,
+            });
+        }
+    }
+
+    Ok(HeadlessRunResult {
+        status: "done".to_string(),
+        session_id: active_session_id,
+        transcript_path: transcript_path
+            .or_else(|| detect_transcript_path(worktree, session_id, &config.env)),
+        stage_events,
+        cost_usd: total_cost_usd,
+        tokens_in: total_tokens_in,
+        tokens_out: total_tokens_out,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+fn is_foreman(name: &str, worker: &WorkerDoc) -> bool {
+    worker.worker_role.as_deref() == Some("foreman") || name == "foreman"
+}
+
+fn find_foreman(factory: &Factory) -> Option<&WorkerDoc> {
+    factory
+        .workers
+        .iter()
+        .find(|(name, w)| is_foreman(name, w))
+        .map(|(_, w)| w)
+}
+
+fn resolve_worker<'a>(factory: &'a Factory, worker_name: Option<&str>) -> Option<&'a WorkerDoc> {
+    match worker_name {
+        Some(name) => factory.workers.get(name),
+        None => find_foreman(factory),
+    }
+}
+
+fn sanitize_slug(input: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in input.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !out.is_empty() && !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "factory".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn resolve_factory_path(factory: &Factory, path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        factory.root.join(path)
+    }
+}
+
+fn render_skill_markdown(factory: &Factory, skill_name: &str, skill: &SkillDoc) -> Result<String> {
+    let full_path = resolve_factory_path(factory, &skill.source_file);
+    if full_path.is_file() {
+        let raw = fs::read_to_string(&full_path).with_context(|| {
+            format!("failed to read skill file {}", full_path.display())
+        })?;
+        return Ok(ensure_frontmatter_fields(
+            &raw,
+            skill_name,
+            skill.description.as_deref(),
+        ));
+    }
+
+    let desc = skill
+        .description
+        .as_deref()
+        .unwrap_or("Factory skill");
+    Ok(format!(
+        "---\nname: {}\ndescription: {}\n---\n{}\n",
+        yaml_scalar(skill_name),
+        yaml_scalar(desc),
+        skill.body.trim_end()
+    ))
+}
+
+fn render_agent_markdown(factory: &Factory, worker_name: &str, worker: &WorkerDoc) -> Result<String> {
+    let full_path = resolve_factory_path(factory, &worker.source_file);
+    if full_path.is_file() {
+        let raw = fs::read_to_string(&full_path).with_context(|| {
+            format!(
+                "failed to read worker file {}",
+                full_path.display()
+            )
+        })?;
+        return Ok(ensure_frontmatter_fields(
+            &raw,
+            worker_name,
+            worker.description.as_deref(),
+        ));
+    }
+
+    let desc = worker
+        .description
+        .as_deref()
+        .unwrap_or("Factory specialist worker");
+    Ok(format!(
+        "---\nname: {}\ndescription: {}\n---\n{}\n",
+        yaml_scalar(worker_name),
+        yaml_scalar(desc),
+        worker.prompt.trim_end()
+    ))
+}
+
+/// Preserve original YAML frontmatter + Markdown body while ensuring `name`
+/// and `description` are present for `claude plugin validate`.
+fn ensure_frontmatter_fields(raw: &str, default_name: &str, default_desc: Option<&str>) -> String {
+    let normalized = raw.replace("\r\n", "\n");
+    if let Some(rest) = normalized.strip_prefix("---\n") {
+        if let Some(end_idx) = rest.find("\n---") {
+            let fm = &rest[..end_idx];
+            let after = &rest[end_idx + 4..];
+
+            let has_name = fm.lines().any(|l| l.trim_start().starts_with("name:"));
+            let has_desc = fm
+                .lines()
+                .any(|l| l.trim_start().starts_with("description:"));
+
+            let mut new_fm = String::new();
+            if !has_name {
+                new_fm.push_str(&format!("name: {}\n", yaml_scalar(default_name)));
+            }
+            if !has_desc {
+                let desc = default_desc.unwrap_or("Factory component");
+                new_fm.push_str(&format!("description: {}\n", yaml_scalar(desc)));
+            }
+            new_fm.push_str(fm);
+
+            return format!("---\n{new_fm}\n---{after}");
+        }
+    }
+
+    let desc = default_desc.unwrap_or("Factory component");
+    format!(
+        "---\nname: {}\ndescription: {}\n---\n{}",
+        yaml_scalar(default_name),
+        yaml_scalar(desc),
+        normalized
+    )
+}
+
+fn yaml_scalar(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| format!("\"{}\"", s.replace('"', "\\\"")))
+}
+
+fn build_system_prompt(factory: &Factory, run_id: &str, session_id: &str) -> Result<String> {
+    let mut out = String::new();
+
+    if let Some(foreman) = find_foreman(factory) {
+        let body = foreman.prompt.trim();
+        if !body.is_empty() {
+            out.push_str(body);
+            out.push_str("\n\n");
+        }
+    }
+
+    out.push_str(&format!(
+        "# Local Factory Runtime Context\n\n- Factory: `{}`\n",
+        factory.name
+    ));
+    if let Some(client) = factory.client() {
+        out.push_str(&format!("- Client: `{client}`\n"));
+    }
+    if let Some(budget) = factory.budget_usd() {
+        out.push_str(&format!("- Budget cap: `${budget:.2}`\n"));
+    }
+    out.push_str(&format!(
+        "- Run ID: `{run_id}`\n- Session ID: `{session_id}`\n\n"
+    ));
+    if let Some(targets) = &factory.targets {
+        if targets.repositories.len() > 1 {
+            out.push_str("## Workspace Repositories\n\n");
+            for (rname, rpath) in &targets.repositories {
+                out.push_str(&format!("- `{rname}`: `{}`\n", rpath.display()));
+            }
+            out.push('\n');
+        }
+    }
+
+    if let Some(bp) = &factory.blueprint {
+        out.push_str("## Blueprint Summary\n\n");
+        if let Some(start) = &bp.start {
+            out.push_str(&format!("- Start stage: `{start}`\n"));
+        }
+        if let Some(worker) = &bp.worker {
+            out.push_str(&format!("- Default worker: `{worker}`\n"));
+        }
+        out.push('\n');
+
+        for (stage_name, stage) in &bp.stages {
+            out.push_str(&format!("### Stage `{stage_name}`\n"));
+            if let Some(w) = &stage.worker {
+                out.push_str(&format!("- Worker: `{w}`\n"));
+            }
+            if let Some(inputs) = &stage.inputs {
+                out.push_str(&format!("- Inputs: {}\n", format_string_or_list(inputs)));
+            }
+            if let Some(prompt) = resolve_stage_prompt(factory, stage)? {
+                out.push_str(&format!("- Instructions: {}\n", prompt.trim()));
+            }
+            if let Some(outputs) = &stage.outputs {
+                out.push_str(&format!("- Outputs: {}\n", format_string_or_list(outputs)));
+            }
+            if !stage.gates.is_empty() {
+                out.push_str("- Gates:\n");
+                for (gate_name, gate) in &stage.gates {
+                    let when = gate
+                        .when
+                        .as_deref()
+                        .map(|w| format!(" (when: {w})"))
+                        .unwrap_or_default();
+                    let gprompt = gate
+                        .prompt
+                        .as_deref()
+                        .map(|p| format!(" — {p}"))
+                        .unwrap_or_default();
+                    out.push_str(&format!("  - `{gate_name}`{when}{gprompt}\n"));
+                }
+            }
+            if !stage.transitions.is_empty() {
+                out.push_str("- Transitions:\n");
+                for tr in &stage.transitions {
+                    match &tr.when {
+                        Some(w) => out.push_str(&format!("  - -> `{}` (when: {})\n", tr.stage, w)),
+                        None => out.push_str(&format!("  - -> `{}`\n", tr.stage)),
+                    }
+                }
+            }
+            out.push('\n');
+        }
+    }
+
+    out.push_str(
+        "## Factory MCP Tools\n\n\
+You have access to the `lfactory` MCP server tools. Use them throughout the run:\n\
+- `factory_get_blueprint`: inspect stages, allowed transitions, gates, and current stage.\n\
+- `factory_enter_stage`: call before starting each blueprint stage (validates transitions).\n\
+- `factory_report_output`: record stage outputs and artifacts when a stage completes.\n\
+- `factory_request_gate`: request human approval whenever a stage gate condition applies. \
+If it returns `{\"status\": \"pending\"}`, poll `factory_gate_status` until resolved.\n\
+- `factory_complete`: call once the final stage reaches `end` to finalize the run and trigger scorers.\n",
+    );
+
+    Ok(out)
+}
+
+fn resolve_stage_prompt(factory: &Factory, stage: &StageConfig) -> Result<Option<String>> {
+    if let Some(inline) = &stage.prompt {
+        if !inline.trim().is_empty() {
+            return Ok(Some(inline.clone()));
+        }
+    }
+    if let Some(path) = &stage.prompt_file {
+        let full = if path.is_absolute() {
+            path.clone()
+        } else {
+            factory.root.join(path)
+        };
+        let content = fs::read_to_string(&full)
+            .with_context(|| format!("failed to read stage prompt file {}", full.display()))?;
+        return Ok(Some(content));
+    }
+    Ok(None)
+}
+
+fn format_string_or_list(val: &StringOrList) -> String {
+    match val {
+        StringOrList::Single(s) => s.clone(),
+        StringOrList::List(items) => items.join("; "),
+    }
+}
+
+fn build_headless_stage_prompt(
+    factory: &Factory,
+    run_id: &str,
+    task: &str,
+    stage: &StageConfig,
+    worker_name: &str,
+    previous_outputs: &[(String, String)],
+) -> Result<String> {
+    let mut prompt = String::new();
+    prompt.push_str(&format!(
+        "Factory: {} | Run: {} | Stage: {} | Worker: {}\n\n",
+        factory.name, run_id, stage.name, worker_name
+    ));
+    prompt.push_str(&format!("## Task\n{}\n\n", task));
+
+    if let Some(worker) = factory.workers.get(worker_name) {
+        let wp = worker.prompt.trim();
+        if !wp.is_empty() {
+            prompt.push_str(&format!("## Worker Role ({worker_name})\n{wp}\n\n"));
+        }
+    }
+
+    prompt.push_str(&format!("## Current Stage: `{}`\n", stage.name));
+    if let Some(desc) = &stage.description {
+        prompt.push_str(&format!("{desc}\n\n"));
+    }
+    if let Some(inputs) = &stage.inputs {
+        prompt.push_str(&format!("Inputs: {}\n", format_string_or_list(inputs)));
+    }
+    if let Some(body) = resolve_stage_prompt(factory, stage)? {
+        prompt.push_str(&format!("\n{}\n", body.trim()));
+    }
+    if let Some(outputs) = &stage.outputs {
+        prompt.push_str(&format!(
+            "\nExpected outputs: {}\n",
+            format_string_or_list(outputs)
+        ));
+    }
+
+    if !previous_outputs.is_empty() {
+        prompt.push_str("\n## Previous Stage Outputs\n");
+        for (st, out) in previous_outputs {
+            prompt.push_str(&format!("- `{st}`: {out}\n"));
+        }
+    }
+
+    prompt.push_str("\n## Allowed Next Stages\n");
+    for tr in &stage.transitions {
+        match &tr.when {
+            Some(when) => prompt.push_str(&format!("- `{}`: when {when}\n", tr.stage)),
+            None => prompt.push_str(&format!("- `{}`\n", tr.stage)),
+        }
+    }
+
+    prompt.push_str(
+        "\n## Required Final Response Format\n\
+End your response with a single valid JSON object matching:\n\
+```json\n\
+{\"outputs\": \"<summary of stage outputs>\", \"next\": \"<one of the allowed next stages>\", \"reason\": \"<why this next stage was chosen>\"}\n\
+```\n",
+    );
+
+    Ok(prompt)
+}
+
+#[derive(Debug, Default)]
+struct ParsedStreamJson {
+    result_text: String,
+    cost_usd: f64,
+    tokens_in: u64,
+    tokens_out: u64,
+    session_id: Option<String>,
+    transcript_path: Option<PathBuf>,
+}
+
+fn parse_stream_json(stdout: &str) -> Result<ParsedStreamJson> {
+    let mut parsed = ParsedStreamJson::default();
+    let mut assistant_texts: Vec<String> = Vec::new();
+    let mut assistant_tokens_in = 0_u64;
+    let mut assistant_tokens_out = 0_u64;
+    let mut saw_result_usage = false;
+    let mut saw_any_json = false;
+
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        saw_any_json = true;
+
+        if let Some(sid) = val.get("session_id").and_then(Value::as_str) {
+            if !sid.is_empty() {
+                parsed.session_id = Some(sid.to_string());
+            }
+        }
+        if let Some(tp) = val.get("transcript_path").and_then(Value::as_str) {
+            if !tp.is_empty() {
+                parsed.transcript_path = Some(PathBuf::from(tp));
+            }
+        }
+
+        match val.get("type").and_then(Value::as_str) {
+            Some("assistant") => {
+                if let Some(msg) = val.get("message") {
+                    if let Some(content) = msg.get("content").and_then(Value::as_array) {
+                        for block in content {
+                            if block.get("type").and_then(Value::as_str) == Some("text") {
+                                if let Some(text) = block.get("text").and_then(Value::as_str) {
+                                    assistant_texts.push(text.to_string());
+                                }
+                            }
+                        }
+                    }
+                    if let Some(usage) = msg.get("usage") {
+                        let (in_tok, out_tok) = extract_usage_tokens(usage);
+                        assistant_tokens_in += in_tok;
+                        assistant_tokens_out += out_tok;
+                    }
+                }
+            }
+            Some("result") => {
+                if val.get("is_error").and_then(Value::as_bool) == Some(true) {
+                    let err_msg = val
+                        .get("result")
+                        .and_then(Value::as_str)
+                        .unwrap_or("claude returned is_error=true");
+                    bail!("claude stream-json error: {err_msg}");
+                }
+                if let Some(res) = val.get("result").and_then(Value::as_str) {
+                    parsed.result_text = res.to_string();
+                }
+                if let Some(cost) = val
+                    .get("total_cost_usd")
+                    .or_else(|| val.get("cost_usd"))
+                    .and_then(Value::as_f64)
+                {
+                    parsed.cost_usd = cost;
+                }
+                if let Some(usage) = val.get("usage") {
+                    let (in_tok, out_tok) = extract_usage_tokens(usage);
+                    parsed.tokens_in = in_tok;
+                    parsed.tokens_out = out_tok;
+                    saw_result_usage = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !saw_any_json {
+        bail!("no valid JSON events found in claude stream-json output");
+    }
+
+    if !saw_result_usage {
+        parsed.tokens_in = assistant_tokens_in;
+        parsed.tokens_out = assistant_tokens_out;
+    }
+
+    if parsed.result_text.trim().is_empty() && !assistant_texts.is_empty() {
+        parsed.result_text = assistant_texts.join("\n");
+    }
+
+    Ok(parsed)
+}
+
+fn extract_usage_tokens(usage: &Value) -> (u64, u64) {
+    let base_in = usage
+        .get("input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_read = usage
+        .get("cache_read_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_create = usage
+        .get("cache_creation_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let out = usage
+        .get("output_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    (base_in + cache_read + cache_create, out)
+}
+
+#[derive(Debug, Deserialize)]
+struct StageDecision {
+    #[serde(default)]
+    outputs: String,
+    next: String,
+    #[serde(default)]
+    reason: String,
+}
+
+fn parse_stage_decision(text: &str) -> Result<StageDecision> {
+    let trimmed = text.trim();
+
+    // 1. Direct JSON object
+    if let Ok(d) = serde_json::from_str::<StageDecision>(trimmed) {
+        return Ok(d);
+    }
+
+    // 2. Last fenced markdown JSON block
+    if let Some(block) = extract_last_fenced_block(trimmed) {
+        if let Ok(d) = serde_json::from_str::<StageDecision>(block.trim()) {
+            return Ok(d);
+        }
+    }
+
+    // 3. Scan for balanced JSON objects from the end
+    let bytes = trimmed.as_bytes();
+    for end in (0..bytes.len()).rev() {
+        if bytes[end] != b'}' {
+            continue;
+        }
+        // Scan forward from each candidate '{' before `end`
+        for start in (0..=end).rev() {
+            if bytes[start] != b'{' {
+                continue;
+            }
+            let slice = &trimmed[start..=end];
+            // Quick balance check
+            let mut depth = 0usize;
+            let mut in_string = false;
+            let mut escaped = false;
+            let mut valid = true;
+            for ch in slice.chars() {
+                if in_string {
+                    if escaped {
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        in_string = false;
+                    }
+                } else {
+                    match ch {
+                        '"' => in_string = true,
+                        '{' => depth += 1,
+                        '}' => {
+                            if depth == 0 {
+                                valid = false;
+                                break;
+                            }
+                            depth -= 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if valid && depth == 0 {
+                if let Ok(d) = serde_json::from_str::<StageDecision>(slice) {
+                    return Ok(d);
+                }
+            }
+        }
+    }
+
+    bail!("no valid stage decision JSON object with 'next' field found")
+}
+
+fn extract_last_fenced_block(text: &str) -> Option<&str> {
+    let mut last_block = None;
+    let mut rest = text;
+    while let Some(open_idx) = rest.find("```") {
+        let after_open = &rest[open_idx + 3..];
+        let content_start = match after_open.find('\n') {
+            Some(nl) => nl + 1,
+            None => break,
+        };
+        let body = &after_open[content_start..];
+        if let Some(close_idx) = body.find("```") {
+            last_block = Some(&body[..close_idx]);
+            rest = &body[close_idx + 3..];
+        } else {
+            break;
+        }
+    }
+    last_block
+}
+
+fn detect_transcript_path(
+    worktree: &Path,
+    session_id: &str,
+    config_env: &[(String, String)],
+) -> Option<PathBuf> {
+    let claude_root = config_env
+        .iter()
+        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("CLAUDE_CONFIG_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))?;
+    let cwd_str = worktree.to_string_lossy();
+    let project_slug: String = cwd_str
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let candidate = claude_root
+        .join("projects")
+        .join(project_slug)
+        .join(format!("{session_id}.jsonl"));
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn shell_quote(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '=' | ','))
+    {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+fn truncate_for_error(s: &str, max_len: usize) -> String {
+    if s.len() <= max_len {
+        s.to_string()
+    } else {
+        format!("{}...", &s[..max_len])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugify_branch_handles_punctuation_and_length() {
+        assert_eq!(
+            slugify_branch("Migrate Billing SQL -> Doctrine ORM!"),
+            "migrate-billing-sql-doctrine-orm"
+        );
+        assert_eq!(slugify_branch("   ---   "), "task");
+        assert_eq!(slugify_branch("Résoudre l'export à SAP"), "resoudre-l-export-a-sap");
+        assert_eq!(
+            branch_source("Résous ce ticket https://trello.com/c/BIdGFVc6/429-redirections-changer-lexport-par-un-export-xlsx"),
+            "429-redirections-changer-lexport-par-un-export-xlsx"
+        );
+        assert_eq!(branch_source("Fix https://trello.com/c/bidgfvc6 le tri"), "Fix le tri");
+        let long = slugify_branch(&"a".repeat(80));
+        assert!(long.len() <= 48);
+    }
+
+    #[test]
+    fn parse_stage_decision_supports_raw_fenced_and_prose() {
+        let raw = r#"{"outputs":"done","next":"verify","reason":"tests green"}"#;
+        let d = parse_stage_decision(raw).unwrap();
+        assert_eq!(d.next, "verify");
+
+        let fenced = "Here is the summary.\n```json\n{\"outputs\":\"ok\",\"next\":\"handoff\",\"reason\":\"clean\"}\n```\n";
+        let d2 = parse_stage_decision(fenced).unwrap();
+        assert_eq!(d2.next, "handoff");
+
+        let prose = "All done! Final payload: {\"outputs\":\"ok\",\"next\":\"end\",\"reason\":\"complete\"} thanks.";
+        let d3 = parse_stage_decision(prose).unwrap();
+        assert_eq!(d3.next, "end");
+    }
+
+    #[test]
+    fn parse_stream_json_extracts_cost_tokens_and_result() {
+        let stream = r#"
+{"type":"system","subtype":"init","session_id":"sess-1"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Working..."}],"usage":{"input_tokens":50,"output_tokens":20}}}
+{"type":"result","subtype":"success","is_error":false,"session_id":"sess-1","result":"{\"outputs\":\"ok\",\"next\":\"migrate\",\"reason\":\"done\"}","total_cost_usd":0.042,"usage":{"input_tokens":120,"cache_read_input_tokens":30,"output_tokens":45}}
+"#;
+        let parsed = parse_stream_json(stream).unwrap();
+        assert_eq!(parsed.session_id.as_deref(), Some("sess-1"));
+        assert!((parsed.cost_usd - 0.042).abs() < 1e-9);
+        assert_eq!(parsed.tokens_in, 150);
+        assert_eq!(parsed.tokens_out, 45);
+        let d = parse_stage_decision(&parsed.result_text).unwrap();
+        assert_eq!(d.next, "migrate");
+    }
+
+    #[test]
+    fn detect_transcript_respects_claude_config_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let wt = Path::new("/tmp/acme/worktree-1");
+        let slug = "-tmp-acme-worktree-1";
+        let proj = dir.path().join("projects").join(slug);
+        fs::create_dir_all(&proj).unwrap();
+        let expected = proj.join("sess-42.jsonl");
+        fs::write(&expected, "{}\n").unwrap();
+
+        let env = vec![(
+            "CLAUDE_CONFIG_DIR".to_string(),
+            dir.path().to_string_lossy().to_string(),
+        )];
+        assert_eq!(detect_transcript_path(wt, "sess-42", &env), Some(expected));
+    }
+}

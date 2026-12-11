@@ -1,0 +1,432 @@
+use std::fmt::Display;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static FRENCH: AtomicBool = AtomicBool::new(false);
+
+pub fn set_french(on: bool) {
+    FRENCH.store(on, Ordering::Relaxed);
+}
+
+pub fn is_french() -> bool {
+    FRENCH.load(Ordering::Relaxed)
+}
+
+/// Translates an English UI string into the active language. Unknown strings
+/// (factory names, run data) come back unchanged.
+pub fn tr(s: &str) -> &str {
+    translate(s, is_french())
+}
+
+/// `tr` for a template whose `{}` placeholders are filled in order.
+pub fn trf(template: &str, args: &[&dyn Display]) -> String {
+    let mut parts = tr(template).split("{}");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for (i, part) in parts.enumerate() {
+        if let Some(arg) = args.get(i) {
+            out.push_str(&arg.to_string());
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+fn translate(s: &str, french: bool) -> &str {
+    if !french {
+        return s;
+    }
+    match s {
+        // Navigation and chrome
+        "Main menu" => "Menu principal",
+        "Dashboard" => "Tableau de bord",
+        "Projects" => "Projets",
+        "Gates" => "Validations",
+        "Improve" => "Amélioration",
+        "+ add" => "+ ajouter",
+        "All factories" => "Tous les projets",
+        "all factories" => "tous les projets",
+        "+  New run" => "+  Nouveau run",
+        "+  New project" => "+  Nouveau projet",
+        "New project" => "Nouveau projet",
+        "Create project" => "Créer le projet",
+        "Create a minimal Open Factory Spec project directory." => {
+            "Créer un dossier projet minimal Open Factory Spec."
+        }
+        "Project name" => "Nom du projet",
+        "Factory folder" => "Dossier de la factory",
+        "Target git repository" => "Dépôt git cible",
+        "Repository name" => "Nom du dépôt",
+        "Repository local path" => "Chemin local du dépôt",
+        "Default profile" => "Profil par défaut",
+        "Template to extend (optional)" => "Template à étendre (facultatif)",
+        "Group (optional)" => "Groupe (facultatif)",
+        "Browse" => "Parcourir",
+        "Sync workspaces" => "Synchroniser",
+        "Sync workspace factories" => "Synchroniser les dossiers de projets",
+        "⟳  Sync" => "⟳  Synchroniser",
+        "Projects overview: runs, spend, scores and repositories" => {
+            "Vue d'ensemble de vos projets : runs, dépenses, scores et dépôts"
+        }
+        "No project yet" => "Aucun projet",
+        "Create a new project or click Sync to discover existing factories." => {
+            "Créez un nouveau projet ou cliquez sur Synchroniser pour détecter vos factories existantes."
+        }
+        "Open" => "Ouvrir",
+        "Files" => "Fichiers",
+        "Archive factory" => "Archiver le projet",
+        "Archived factory '{}'" => "Projet '{}' archivé",
+        "Created project '{}'" => "Projet '{}' créé",
+        "Synced {} factor(ies)" => "{} projet(s) synchronisé(s)",
+        "Unassigned" => "Autres projets",
+        "Reduce motion" => "Réduire les animations",
+        "Daemon online" => "Daemon en ligne",
+        "Daemon offline" => "Daemon hors ligne",
+        "Search runs, tasks, stages..." => "Rechercher runs, tâches, étapes...",
+        "+  Add factory" => "+  Importer un projet",
+        "{} live run" => "{} run actif",
+        "{} live runs" => "{} runs actifs",
+        "Idle" => "Au repos",
+        "Settings" => "Réglages",
+        "Dismiss" => "Fermer",
+
+        // Settings & model presets
+        "Factory default" => "Par défaut (factory)",
+        "Claude Opus (latest)" => "Claude Opus (dernier)",
+        "Claude Sonnet (latest)" => "Claude Sonnet (dernier)",
+        "Claude Haiku (latest)" => "Claude Haiku (dernier)",
+        "Custom..." => "Personnalisé...",
+        "Custom model ID" => "ID de modèle personnalisé",
+        "Claude config folder" => "Dossier de config Claude",
+        "Leave empty to use default ~/.claude" => "Laisser vide pour utiliser ~/.claude par défaut",
+        "GitHub CLI config folder" => "Dossier de config GitHub (gh)",
+        "Optional — separate GitHub accounts per project" => {
+            "Facultatif — isoler plusieurs comptes GitHub"
+        }
+        "API gateway URL" => "URL passerelle API (proxy / local)",
+        "Optional — Ollama, LiteLLM or corporate gateway" => {
+            "Facultatif — Ollama, LiteLLM ou proxy d'entreprise"
+        }
+        "Model override" => "Modèle utilisé",
+        "Overrides the factory model for every session using this profile." => {
+            "Remplace le modèle par défaut de la factory pour ce profil."
+        }
+        "Each run launches `claude` and `gh` with the selected profile's model and folders." => {
+            "Chaque session lance `claude` et `gh` avec le modèle et les dossiers du profil choisi."
+        }
+        "Project folders" => "Dossiers de projets",
+        "Root folders scanned by Sync to auto-discover factories (e.g. ~/Developer/factories)." => {
+            "Dossiers racine scannés par Synchroniser pour détecter automatiquement vos projets (ex. ~/Developer/factories)."
+        }
+        "+  Add folder" => "+  Ajouter un dossier",
+        "Describe the task or paste a ticket URL..." => {
+            "Décrivez la tâche ou collez l'URL d'un ticket..."
+        }
+        "Repository" => "Dépôt",
+        "No folder picker found (install zenity or kdialog)." => {
+            "Aucun explorateur de dossiers trouvé (installez zenity ou kdialog)."
+        }
+
+        // Modals
+        "Add a factory" => "Ajouter une factory",
+        "Path to an Open Factory Spec directory (the one holding factory.yaml)." => {
+            "Chemin d'un dossier Open Factory Spec (celui qui contient factory.yaml)."
+        }
+        "Register" => "Enregistrer",
+        "Cancel" => "Annuler",
+        "New run" => "Nouveau run",
+        "Start a blueprint run on one of your factories." => {
+            "Lancer un run de blueprint sur une de vos factories."
+        }
+        "No factory registered yet. Add one first." => {
+            "Aucune factory enregistrée. Ajoutez-en une d'abord."
+        }
+        "Task" => "Tâche",
+        "Base branch" => "Branche de base",
+        "Branch" => "Branche",
+        "Default" => "Défaut",
+        "Close" => "Fermer",
+        "Maximize" => "Agrandir",
+        "Minimize" => "Réduire",
+        "✓ Factory is valid" => "✓ Factory valide",
+        "Problems ({})" => "Problèmes ({})",
+        "line {}" => "ligne {}",
+        "Drag to pan, Ctrl+scroll to zoom, drag a node to move it." => "Glisser pour se déplacer, Ctrl+molette pour zoomer, glisser une étape pour la déplacer.",
+        "Reset layout" => "Réinitialiser la disposition",
+        "Fit" => "Ajuster",
+        "+ File" => "+ Fichier",
+        "+ Folder" => "+ Dossier",
+        "New file" => "Nouveau fichier",
+        "New folder" => "Nouveau dossier",
+        "Rename" => "Renommer",
+        "Delete" => "Supprimer",
+        "Delete {}?" => "Supprimer {} ?",
+        "The file is removed from disk. This factory folder is not a git repository unless you made it one, so it may not be recoverable." => "Le fichier est supprimé du disque. Si le dossier de la factory n'est pas un dépôt git, il ne pourra pas être récupéré.",
+        "folder name" => "nom du dossier",
+        "file-name.md" => "nom-du-fichier.md",
+        "Invalid name: {}" => "Nom invalide : {}",
+        "Cannot create or rename {}: {}" => "Impossible de créer ou renommer {} : {}",
+        "Cannot delete {}: {}" => "Impossible de supprimer {} : {}",
+        "Factory files" => "Fichiers de la factory",
+        "Read and edit stages, workers, skills and config" => "Consulter et éditer stages, workers, skills et config",
+        "Register a factory to edit its files." => "Enregistre une factory pour éditer ses fichiers.",
+        "No file open" => "Aucun fichier ouvert",
+        "Pick a file on the left." => "Choisis un fichier à gauche.",
+        "Revert" => "Annuler les modifications",
+        "Edit" => "Éditer",
+        "Saved. Factory reloaded." => "Enregistré. Factory rechargée.",
+        "Saved, but the factory is invalid: {}" => "Enregistré, mais la factory est invalide : {}",
+        "Unsaved changes: save or revert first." => "Modifications non enregistrées : enregistre ou annule d'abord.",
+        "Cannot read {}: {}" => "Impossible de lire {} : {}",
+        "Cannot write {}: {}" => "Impossible d'écrire {} : {}",
+        "Migrate the City entity to Doctrine ORM..." => "Migrer l'entité City vers Doctrine ORM...",
+        "Interactive terminal" => "Terminal interactif",
+        "Launch run" => "Lancer le run",
+        "Claude profile" => "Profil Claude",
+        "Language" => "Langue",
+        "Profiles" => "Profils",
+        "Each run launches `claude` with the selected profile's environment." => {
+            "Chaque run lance `claude` avec l'environnement du profil choisi."
+        }
+        "Name" => "Nom",
+        "Icon" => "Icône",
+        "Model" => "Modèle",
+        "default" => "défaut",
+        "empty = unset" => "vide = non défini",
+        "+  Add profile" => "+  Ajouter un profil",
+        "Remove" => "Supprimer",
+        "Save" => "Enregistrer",
+        "Settings saved" => "Réglages enregistrés",
+        "Failed to save settings: {}" => "Échec de l'enregistrement des réglages : {}",
+
+        // Dashboard
+        "Live runs" => "Runs actifs",
+        "View all" => "Tout voir",
+        "Average score · {}" => "Score moyen · {}",
+        "{} pts  last 5 runs vs before" => "{} pts  5 derniers runs vs avant",
+        "{} scored run(s)" => "{} run(s) noté(s)",
+        "Pending gates" => "Validations en attente",
+        "Spend" => "Dépense",
+        "No runs yet" => "Aucun run",
+        "Register a factory, then launch a run to see it here." => {
+            "Enregistrez une factory puis lancez un run pour le voir ici."
+        }
+        "Stage" => "Étape",
+        "not started" => "non démarré",
+        "no scores yet" => "pas encore de score",
+        "Recent runs" => "Runs récents",
+        "Status" => "Statut",
+        "Cost" => "Coût",
+        "Started" => "Démarré",
+        "No run matches this filter." => "Aucun run ne correspond à ce filtre.",
+        "All" => "Tous",
+        "Working" => "En cours",
+        "Blocked" => "Bloqué",
+        "Done" => "Terminé",
+        "Failed" => "Échoué",
+        "Nothing is waiting on you." => "Rien ne vous attend.",
+        "✔ Approve" => "✔ Approuver",
+        "Review" => "Examiner",
+        "Score trend over runs" => "Tendance des scores par run",
+        "No factory registered." => "Aucune factory enregistrée.",
+
+        // Run and gate statuses (database values shown as-is in English)
+        "working" | "running" => "en cours",
+        "blocked" => "bloqué",
+        "done" => "terminé",
+        "failed" => "échoué",
+        "idle" => "inactif",
+        "approved" => "approuvé",
+        "revise" => "à reprendre",
+        "pending" => "en attente",
+        "killed" => "tué",
+        "resolved" => "résolu",
+        "active" => "actif",
+        "gate" => "validation",
+
+        // Sessions
+        "Interactive Claude Code terminals" => "Terminaux Claude Code interactifs",
+        "No active session" => "Aucune session active",
+        "Launch an interactive run to drive Claude Code from here." => {
+            "Lancez un run interactif pour piloter Claude Code d'ici."
+        }
+        "+  New interactive run" => "+  Nouveau run interactif",
+        "Kill" => "Tuer",
+        "Review gate" => "Examiner la validation",
+        "Killed session {}" => "Session {} tuée",
+        "Ctrl+Shift+Tab leaves the terminal" => "Ctrl+Maj+Tab pour quitter le terminal",
+        "Scroll +{} (jump ↓)" => "Défilement +{} (aller ↓)",
+        "Process exited with code {}" => "Processus terminé avec le code {}",
+        "Process exited" => "Processus terminé",
+
+        // Blueprint
+        "How work flows through the factory" => "Comment le travail traverse la factory",
+        "No factory" => "Aucune factory",
+        "Register a factory to see its blueprint." => {
+            "Enregistrez une factory pour voir son blueprint."
+        }
+        "Factory not loaded" => "Factory non chargée",
+        "Could not load '{}'." => "Impossible de charger '{}'.",
+        "No blueprint" => "Aucun blueprint",
+        "'{}' does not define a blueprint." => "'{}' ne définit pas de blueprint.",
+        "start" => "début",
+        "end" => "fin",
+        "(no prompt)" => "(pas de prompt)",
+        "Inputs" => "Entrées",
+        "Outputs" => "Sorties",
+
+        // Gates
+        "Human checkpoints waiting for a decision" => {
+            "Points de contrôle humains en attente de décision"
+        }
+        "All clear" => "Rien à signaler",
+        "No gate is waiting on you." => "Aucune validation ne vous attend.",
+        "Feedback for the agent (required to revise)" => {
+            "Retour pour l'agent (obligatoire pour reprendre)"
+        }
+        "✔  Approve" => "✔  Approuver",
+        "↺  Revise" => "↺  Reprendre",
+        "History" => "Historique",
+
+        // Scores
+        "Scorer results for a run" => "Résultats des scorers pour un run",
+        "Scoring{}" => "Notation{}",
+        "↻  Re-score" => "↻  Re-noter",
+        "No run selected" => "Aucun run sélectionné",
+        "Pick a run to inspect its scores." => "Choisissez un run pour voir ses scores.",
+        "Aggregate" => "Agrégat",
+        "Score history · {}" => "Historique des scores · {}",
+        "no scored runs yet" => "aucun run noté",
+        "No scores yet" => "Aucun score",
+        "Re-score the run to evaluate it." => "Re-notez le run pour l'évaluer.",
+        "Select a run" => "Choisir un run",
+
+        // Benchmarks
+        "Replay real tasks to compare factory versions" => {
+            "Rejouer des tâches réelles pour comparer des versions de factory"
+        }
+        "Run a suite" => "Lancer une suite",
+        "(none)" => "(aucune)",
+        "Ref B (optional)" => "Ref B (facultatif)",
+        "Running{}" => "En cours{}",
+        "▶  Run suite" => "▶  Lancer la suite",
+        "No benchmark results" => "Aucun résultat de benchmark",
+        "Run a suite to compare two factory refs." => {
+            "Lancez une suite pour comparer deux refs de factory."
+        }
+        "Comparison" => "Comparaison",
+        "Cost A" => "Coût A",
+        "Cost B" => "Coût B",
+        "Δ cost" => "Δ coût",
+
+        // Improve
+        "Proposals learned from low-scoring runs" => {
+            "Propositions tirées des runs les moins bien notés"
+        }
+        "Analyzing{}" => "Analyse{}",
+        "✨  Run improve" => "✨  Lancer l'amélioration",
+        "benchmark suite" => "suite de benchmark",
+        "Proposals only touch skills/, workers/ and stages/ on an improve/<date> branch. Nothing is merged for you." => {
+            "Les propositions ne touchent que skills/, workers/ et stages/ sur une branche improve/<date>. Rien n'est fusionné à votre place."
+        }
+        "No proposal yet" => "Aucune proposition",
+        "Run improve to analyze the lowest-scoring runs." => {
+            "Lancez l'amélioration pour analyser les runs les moins bien notés."
+        }
+        "from {} · {}" => "depuis {} · {}",
+        "Cost Δ" => "Coût Δ",
+        "Changed files" => "Fichiers modifiés",
+        "No file changes recorded." => "Aucune modification de fichier enregistrée.",
+        "Benchmark deltas" => "Écarts de benchmark",
+        "New" => "Nouveau",
+        "(no diff available)" => "(aucun diff disponible)",
+
+        // GitHub
+        "Pull requests and branch health" => "Pull requests et état des branches",
+        "Refresh" => "Rafraîchir",
+        "Loading{}" => "Chargement{}",
+        "Branches" => "Branches",
+        "Open pull requests" => "Pull requests ouvertes",
+        "No open pull request." => "Aucune pull request ouverte.",
+        "draft" => "brouillon",
+        "No workflow run" => "Aucune exécution de workflow",
+        "Branch not found" => "Branche introuvable",
+        "GitHub unavailable" => "GitHub indisponible",
+        "Track more branches (main, staging...) with x-github.branches in factory.yaml." => {
+            "Suivez d'autres branches (main, staging...) avec x-github.branches dans factory.yaml."
+        }
+        "passing" => "OK",
+        "failing" => "en échec",
+        "success" => "succès",
+        "failure" => "échec",
+        "cancelled" => "annulé",
+        "in_progress" => "en cours",
+        "queued" => "en file",
+        "APPROVED" => "approuvée",
+        "CHANGES_REQUESTED" => "modifs demandées",
+        "REVIEW_REQUIRED" => "revue requise",
+        "updated {}" => "mise à jour {}",
+
+        // Relative time
+        "just now" => "à l'instant",
+        "{}m ago" => "il y a {} min",
+        "{}h ago" => "il y a {} h",
+        "{}d ago" => "il y a {} j",
+        "{} in / {} out" => "{} entrée / {} sortie",
+
+        // Status messages
+        "Re-scored run {} ({} scorer(s))" => "Run {} re-noté ({} scorer(s))",
+        "Re-score failed: {}" => "Échec de la re-notation : {}",
+        "Benchmark failed: {}" => "Échec du benchmark : {}",
+        "Improve failed: {}" => "Échec de l'amélioration : {}",
+        "Headless run {} finished: {}" => "Run headless {} terminé : {}",
+        "Headless run {} failed: {}" => "Échec du run headless {} : {}",
+        "Failed to resolve gate {}: {}" => "Impossible de résoudre la validation {} : {}",
+        "Factory path cannot be empty" => "Le chemin de la factory est vide",
+        "Invalid factory: {}" => "Factory invalide : {}",
+        "Registered factory '{}'" => "Factory '{}' enregistrée",
+        "Task prompt cannot be empty" => "La tâche ne peut pas être vide",
+        "Unknown factory '{}'" => "Factory inconnue '{}'",
+        "Failed to load factory: {}" => "Échec du chargement de la factory : {}",
+        "Failed to create worktree: {}" => "Échec de création du worktree : {}",
+        "Failed to generate run config: {}" => "Échec de génération de la config du run : {}",
+        "Started interactive PTY run {} ({})" => "Run interactif {} lancé ({})",
+        "Failed to spawn PTY terminal: {}" => "Échec du lancement du terminal : {}",
+        "Started headless run {} in background ({})" => {
+            "Run headless {} lancé en arrière-plan ({})"
+        }
+        "Gate {} marked '{}'" => "Validation {} marquée '{}'",
+        "Gate {} marked '{}' (offline DB)" => "Validation {} marquée '{}' (base hors ligne)",
+        "Run not found" => "Run introuvable",
+        "Factory not found for run" => "Factory introuvable pour ce run",
+        "Run has no worktree on disk to score" => "Le run n'a pas de worktree à noter",
+        "Benchmark suite name cannot be empty" => "Le nom de la suite de benchmark est vide",
+        "Benchmark '{}' completed for {} ({} task(s))" => {
+            "Benchmark '{}' terminé pour {} ({} tâche(s))"
+        }
+        " and {}" => " et {}",
+        "Created improvement proposal branch '{}'" => {
+            "Branche de proposition d'amélioration '{}' créée"
+        }
+        _ => s,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_passes_through_and_french_translates() {
+        assert_eq!(translate("Dashboard", false), "Dashboard");
+        assert_eq!(translate("Dashboard", true), "Tableau de bord");
+        assert_eq!(translate("lamy", true), "lamy");
+    }
+
+    #[test]
+    fn trf_fills_placeholders_in_order() {
+        assert_eq!(
+            trf("Gate {} marked '{}'", &[&"ab12", &"approved"]),
+            "Gate ab12 marked 'approved'"
+        );
+        assert_eq!(trf("no placeholder", &[&1]), "no placeholder");
+    }
+}

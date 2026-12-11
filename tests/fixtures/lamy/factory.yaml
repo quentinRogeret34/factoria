@@ -1,0 +1,46 @@
+schemaVersion: "0.1"
+name: lamy
+description: Doctrine DBAL to ORM migration factory for Lamy
+x-team: backend
+unknownTopLevelField: should-be-ignored
+repositories:
+  - owner: lamy
+    name: lamy-bizy
+workerDefaults:
+  model: claude-sonnet-4-5
+  x-budget-usd: 5.0
+blueprint:
+  worker: foreman
+  start:
+    to: characterize
+  stages:
+    characterize:
+      worker: implementer
+      prompt: Write a functional test of the repository against the current DBAL code and make it pass.
+      outputs: Test file path and green test run output.
+      to: migrate
+    migrate:
+      worker: implementer
+      inputs: Test from characterize.
+      prompt: Migrate the entity and repository to Doctrine ORM without modifying the test.
+      outputs: Changed files and green test run output.
+      gates:
+        schema_signoff:
+          when: A Doctrine migration or SQL schema change is produced.
+          prompt: Review the schema change.
+          outputs: "'approved' or 'revise' with feedback."
+      to:
+        - stage: verify
+          when: Tests are green and the gate, if any, is approved.
+        - stage: migrate
+          when: The gate returned 'revise' or tests fail.
+    verify:
+      worker: implementer
+      prompt:
+        file: stages/verify.md
+      outputs: phpstan and test summaries.
+      to: handoff
+    handoff:
+      worker: foreman
+      prompt: Summarize the work and list the branch. Do not commit or push.
+      to: end

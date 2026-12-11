@@ -1,0 +1,14 @@
+pub mod bench;
+pub mod cli;
+pub mod daemon;
+pub mod db;
+pub mod hooks;
+pub mod improve;
+pub mod mcp;
+pub mod ofs;
+pub mod protocol;
+pub mod pty;
+pub mod runner;
+pub mod scorers;
+pub mod snapshots;
+pub mod ui;

@@ -1,0 +1,38 @@
+[package]
+name = "lfactory"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.84"
+description = "Local software-factory runtime driving Claude Code CLI with Open Factory Spec (OFS) v0.1"
+
+[lib]
+name = "lfactory"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lfactory"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "=4.5.61", features = ["derive"] }
+eframe = { version = "=0.31.1", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+egui = "=0.31.1"
+egui_extras = { version = "=0.31.1", default-features = false, features = ["svg"] }
+marked-yaml = "0.7"
+portable-pty = "=0.9.0"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+thiserror = "2"
+tokio = { version = "=1.53.3", features = ["full"] }
+uuid = { version = "=1.12.1", features = ["v4"] }
+vt100 = "=0.17.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["x11", "wayland"] }
+
+[dev-dependencies]
+tempfile = "=3.15.0"
