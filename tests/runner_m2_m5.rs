@@ -206,7 +206,7 @@ fn m2_worktree_config_plugin_and_interactive_launch_zero_client_writes() {
         &worktree_dir,
         &cfg,
     );
-    assert_eq!(cmd.program, "claude");
+    assert!(cmd.program == "claude" || cmd.program.ends_with("/claude"), "{}", cmd.program);
     assert_eq!(cmd.cwd, worktree_dir);
     assert!(cmd.args.contains(&"--session-id".to_string()));
     assert!(cmd.args.contains(&session_id.to_string()));

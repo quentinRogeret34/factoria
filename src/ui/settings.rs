@@ -4,27 +4,25 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-/// Logos offered for a profile; each maps to `assets/icons/<name>.svg`.
-pub const ICONS: [&str; 5] = ["claude", "antigravity", "gemini", "openai", "ollama"];
-
-/// Suggested Claude model identifiers for the Settings model selector.
-pub const MODEL_PRESETS: [(&str, &str); 7] = [
-    ("", "Factory default"),
-    ("opus", "Claude Opus (latest)"),
-    ("sonnet", "Claude Sonnet (latest)"),
-    ("haiku", "Claude Haiku (latest)"),
-    ("claude-opus-4-6", "claude-opus-4-6"),
-    ("claude-sonnet-4-6", "claude-sonnet-4-6"),
-    ("claude-haiku-4-5", "claude-haiku-4-5"),
-];
+use crate::harness;
 
 /// One way to launch `claude` and `gh` for a client/project: which account config it reads,
 /// which model it talks to, and any client-scoped environment variables.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Profile {
     pub name: String,
+    /// Logo of profiles saved before `harness` existed; the logo now follows the harness.
     #[serde(default)]
     pub icon: String,
+    /// Agent CLI id from `harness::HARNESSES`; empty means Claude Code.
+    #[serde(default)]
+    pub harness: String,
+    /// Model provider id from `harness::PROVIDERS` (Claude Code only); empty means the CLI's own account.
+    #[serde(default)]
+    pub provider: String,
+    /// Key sent as `ANTHROPIC_AUTH_TOKEN` to OpenRouter or a custom gateway.
+    #[serde(default)]
+    pub api_key: String,
     /// `CLAUDE_CONFIG_DIR`; empty unsets it so `claude` falls back to `~/.claude`.
     #[serde(default)]
     pub config_dir: String,
@@ -56,13 +54,28 @@ fn expand_tilde(raw: &str) -> String {
 impl Profile {
     /// Environment for the `claude` process. An empty value means "remove the variable".
     pub fn env(&self) -> Vec<(String, String)> {
+        let provider = harness::provider(&self.provider);
+        let base_url = match self.base_url.trim() {
+            "" => provider.default_base_url.to_string(),
+            url => url.to_string(),
+        };
         let mut vars = vec![
             ("CLAUDE_CONFIG_DIR".to_string(), expand_tilde(&self.config_dir)),
-            (
-                "ANTHROPIC_BASE_URL".to_string(),
-                self.base_url.trim().to_string(),
-            ),
+            ("ANTHROPIC_BASE_URL".to_string(), base_url),
+            ("LFACTORY_HARNESS".to_string(), harness::info(&self.harness).id.to_string()),
         ];
+        match provider.id {
+            "" => {}
+            // Gateways authenticate with a bearer token; a stray API key from the shell would take precedence.
+            id => {
+                let token = match (id, self.api_key.trim()) {
+                    ("ollama", "") => "ollama".to_string(),
+                    (_, key) => key.to_string(),
+                };
+                vars.push(("ANTHROPIC_AUTH_TOKEN".to_string(), token));
+                vars.push(("ANTHROPIC_API_KEY".to_string(), String::new()));
+            }
+        }
         if !self.gh_config_dir.trim().is_empty() {
             vars.push(("GH_CONFIG_DIR".to_string(), expand_tilde(&self.gh_config_dir)));
         }
@@ -93,6 +106,10 @@ impl Profile {
             }
         }
         vars
+    }
+
+    pub fn logo(&self) -> &'static str {
+        harness::logo(&self.harness, &self.provider)
     }
 
     pub fn model(&self) -> Option<String> {
@@ -136,15 +153,28 @@ impl Settings {
     }
 
     pub fn load(data_dir: &Path) -> Self {
-        std::fs::read_to_string(Self::path(data_dir))
+        let mut settings: Self = std::fs::read_to_string(Self::path(data_dir))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        for p in &mut settings.profiles {
+            if p.harness.is_empty() && p.icon == "antigravity" {
+                p.harness = harness::ANTIGRAVITY.to_string();
+            }
+        }
+        settings
     }
 
     pub fn save(&self, data_dir: &Path) -> Result<()> {
         std::fs::create_dir_all(data_dir)?;
-        std::fs::write(Self::path(data_dir), serde_json::to_string_pretty(self)?)?;
+        let path = Self::path(data_dir);
+        std::fs::write(&path, serde_json::to_string_pretty(self)?)?;
+        // Profiles can hold gateway API keys.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
         Ok(())
     }
 
@@ -196,7 +226,22 @@ mod tests {
         };
         assert_eq!(p.env()[0].1, format!("{home}/.claude-maeva"));
         assert_eq!(p.env()[1].1, "");
+        assert_eq!(p.env()[2], ("LFACTORY_HARNESS".to_string(), "claude".to_string()));
         assert_eq!(p.model(), None);
+    }
+
+    #[test]
+    fn openrouter_profile_targets_the_gateway_with_a_bearer_token() {
+        let p = Profile {
+            name: "or".into(),
+            provider: "openrouter".into(),
+            api_key: "sk-or-1".into(),
+            ..Default::default()
+        };
+        let env = p.env();
+        assert!(env.contains(&("ANTHROPIC_BASE_URL".into(), "https://openrouter.ai/api".into())));
+        assert!(env.contains(&("ANTHROPIC_AUTH_TOKEN".into(), "sk-or-1".into())));
+        assert!(env.contains(&("ANTHROPIC_API_KEY".into(), String::new())));
     }
 
     #[test]

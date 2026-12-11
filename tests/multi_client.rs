@@ -89,7 +89,9 @@ repositories:
     assert_eq!(factory.repo_names(), vec!["api", "worker"]);
     assert_eq!(factory.repo_default_branch(Some("api")), Some("develop"));
     assert_eq!(factory.repo_default_branch(Some("worker")), Some("main"));
-    assert_eq!(AgentHarness::resolve(&factory, None), AgentHarness::ClaudeCode);
+    assert_eq!(AgentHarness::resolve(&factory, None, None), AgentHarness::ClaudeCode);
+    assert_eq!(AgentHarness::resolve(&factory, None, Some("claude")), AgentHarness::ClaudeCode);
+    assert_eq!(AgentHarness::resolve(&factory, None, Some("agy")), AgentHarness::Antigravity);
 
     // Discovery skips `_templates` and finds `acme/api`
     let discovered = discover_factories(root);

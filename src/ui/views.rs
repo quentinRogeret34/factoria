@@ -17,7 +17,8 @@ use crate::ui::app::{
 };
 use crate::ui::editor;
 use crate::ui::i18n::{tr, trf};
-use crate::ui::settings::{Profile, ICONS, MODEL_PRESETS};
+use crate::harness;
+use crate::ui::settings::Profile;
 use crate::ui::{fx, github, terminal_widget, theme};
 
 const SIDEBAR_WIDTH: f32 = 240.0;
@@ -48,79 +49,77 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                 .inner_margin(Margin::symmetric(16, 20)),
         )
         .show(ctx, |ui| {
-            brand(ui);
-            ui.add_space(26.0);
-            ui.label(theme::muted("Main menu"));
-            ui.add_space(4.0);
-
-            let nav = [
-                (NavTab::Runs, "🏠", "Dashboard", None),
-                (NavTab::Projects, "📁", "Projects", None),
-                (
-                    NavTab::Terminal,
-                    "🖥",
-                    "Sessions",
-                    (active_ptys > 0).then_some((active_ptys, theme::SKY)),
-                ),
-                (NavTab::Blueprint, "🗺", "Blueprint", None),
-                (
-                    NavTab::Gates,
-                    "🚦",
-                    "Gates",
-                    (pending_gates > 0).then_some((pending_gates, theme::AMBER)),
-                ),
-                (NavTab::Scores, "📊", "Scores", None),
-                (NavTab::Bench, "🏁", "Benchmarks", None),
-                (NavTab::Improve, "✨", "Improve", None),
-                (NavTab::GitHub, "github", "GitHub", None),
-                (NavTab::Editor, "📝", "Factory files", None),
-            ];
-            for (tab, icon, label, badge) in nav {
-                if nav_item(ui, app.selected_tab == tab, icon, label, badge) {
-                    app.selected_tab = tab;
-                }
-            }
-
-            ui.add_space(14.0);
-            divider(ui);
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.label(theme::muted("Projects"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(egui::Button::new(theme::muted("+ add")).frame(false))
-                        .clicked()
-                    {
-                        app.open_new_project();
-                    }
-                    if ui
-                        .add(egui::Button::new(theme::muted("⟳")).frame(false))
-                        .on_hover_text(tr("Sync workspace factories"))
-                        .clicked()
-                    {
-                        app.sync_workspaces();
-                    }
-                });
-            });
-            ui.add_space(2.0);
-
-            let all_selected = app.selected_factory_name.is_none();
-            if factory_row(ui, None, all_selected, app.runs.len(), None) {
-                app.selected_factory_name = None;
-            }
-            let factories: Vec<(String, Option<String>)> = app
-                .factories
-                .iter()
-                .map(|f| (f.name.clone(), f.client.clone()))
-                .collect();
-            let has_clients = factories.iter().any(|(_, c)| c.is_some());
+            #[cfg(target_os = "macos")]
+            ui.add_space(28.0);
+            brand(ui, app.daemon_alive);
+            ui.add_space(18.0);
             let mut archive_req: Option<String> = None;
-            let list_h = (ui.available_height() - 170.0).max(80.0);
             ScrollArea::vertical()
-                .id_salt("sidebar_factories")
-                .max_height(list_h)
+                .id_salt("sidebar_menu")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    ui.label(theme::muted("Main menu"));
+
+                    let nav = [
+                        (NavTab::Runs, "house", "Dashboard", None),
+                        (NavTab::Projects, "folder", "Projects", None),
+                        (
+                            NavTab::Terminal,
+                            "monitor",
+                            "Sessions",
+                            (active_ptys > 0).then_some((active_ptys, theme::SKY)),
+                        ),
+                        (NavTab::Blueprint, "map", "Blueprint", None),
+                        (
+                            NavTab::Gates,
+                            "octagon-alert",
+                            "Gates",
+                            (pending_gates > 0).then_some((pending_gates, theme::AMBER)),
+                        ),
+                        (NavTab::Scores, "chart-column", "Scores", None),
+                        (NavTab::Bench, "flag", "Benchmarks", None),
+                        (NavTab::Improve, "sparkles", "Improve", None),
+                        (NavTab::GitHub, "github", "GitHub", None),
+                        (NavTab::Editor, "file-pen", "Factory files", None),
+                    ];
+                    for (tab, icon, label, badge) in nav {
+                        if nav_item(ui, app.selected_tab == tab, icon, label, badge) {
+                            app.selected_tab = tab;
+                        }
+                    }
+
+                    divider(ui);
+                    ui.horizontal(|ui| {
+                        ui.label(theme::muted("Projects"));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new(theme::muted("+ add")).frame(false))
+                                .clicked()
+                            {
+                                app.open_new_project();
+                            }
+                            let sync = ui
+                                .add(egui::Button::image(icon_image("refresh-cw", 12.0, theme::TEXT_MUTED)).frame(false))
+                                .on_hover_text(tr("Sync workspace factories"));
+                            sync.widget_info(|| {
+                                WidgetInfo::labeled(WidgetType::Button, true, tr("Sync workspace factories"))
+                            });
+                            if sync.clicked() {
+                                app.sync_workspaces();
+                            }
+                        });
+                    });
+
+                    let all_selected = app.selected_factory_name.is_none();
+                    if factory_row(ui, None, all_selected, app.runs.len(), None) {
+                        app.selected_factory_name = None;
+                    }
+                    let factories: Vec<(String, Option<String>)> = app
+                        .factories
+                        .iter()
+                        .map(|f| (f.name.clone(), f.client.clone()))
+                        .collect();
+                    let has_clients = factories.iter().any(|(_, c)| c.is_some());
                     let mut last_client: Option<Option<String>> = None;
                     for (name, client) in factories {
                         if has_clients && last_client.as_ref() != Some(&client) {
@@ -156,27 +155,33 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
             if let Some(name) = archive_req {
                 app.archive_factory(&name);
             }
-
-            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                daemon_card(ui, app);
-            });
         });
 }
 
-fn brand(ui: &mut Ui) {
+fn brand(ui: &mut Ui, daemon_alive: bool) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+        ui.spacing_mut().item_spacing.x = 12.0;
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(rect, 10, theme::ACCENT_STRONG);
+        painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::ACCENT_STRONG);
         let c = rect.center();
-        for (dx, dy, a) in [(-5.0, -5.0, 255u8), (5.0, -5.0, 150), (-5.0, 5.0, 150), (5.0, 5.0, 255)] {
+        for (dx, dy) in [(-5.0, -5.0), (5.0, -5.0), (-5.0, 5.0), (5.0, 5.0)] {
             painter.rect_filled(
                 Rect::from_center_size(c + Vec2::new(dx, dy), Vec2::splat(7.0)),
                 2,
-                theme::alpha(Color32::WHITE, a),
+                theme::TEXT_ON_ACCENT,
             );
         }
-        ui.add_space(4.0);
+        let status = tr(if daemon_alive { "Daemon online" } else { "Daemon offline" });
+        let dot = rect.min + Vec2::new(31.5, 34.5);
+        painter.circle(
+            dot,
+            5.5,
+            if daemon_alive { theme::STATUS_DONE } else { theme::STATUS_FAILED },
+            Stroke::new(2.5, theme::BG_SIDEBAR),
+        );
+        resp.on_hover_text(status)
+            .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, status));
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(RichText::new("Local Factory").size(16.5).color(theme::TEXT_PRIMARY));
@@ -208,7 +213,7 @@ fn nav_item(
         } else {
             theme::alpha(theme::BG_ELEVATED, (hover * 160.0) as u8)
         };
-        painter.rect_filled(rect, 10, fill);
+        painter.rect_filled(rect, theme::RADIUS_CONTROL, fill);
     }
     if selected {
         painter.rect_stroke(
@@ -223,17 +228,13 @@ fn nav_item(
     } else {
         theme::lerp_color(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover)
     };
-    let icon_color = if selected { theme::ACCENT } else { fg };
     let icon_pos = Pos2::new(rect.left() + 14.0 + hover * 2.0, rect.center().y);
-    match logo_source(icon) {
-        Some(src) => egui::Image::new(src).paint_at(
-            ui,
-            Rect::from_min_size(icon_pos - Vec2::new(0.0, 8.0), Vec2::splat(16.0)),
-        ),
-        None => {
-            painter.text(icon_pos, Align2::LEFT_CENTER, icon, FontId::proportional(14.0), icon_color);
-        }
-    }
+    paint_icon(
+        ui,
+        icon,
+        Rect::from_min_size(icon_pos - Vec2::new(0.0, 8.0), Vec2::splat(16.0)),
+        theme::TEXT_SECONDARY,
+    );
     painter.text(
         Pos2::new(rect.left() + 40.0 + hover * 2.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -245,10 +246,10 @@ fn nav_item(
         let text = count.to_string();
         let center = Pos2::new(rect.right() - 20.0, rect.center().y);
         let pill = Rect::from_center_size(center, Vec2::new(10.0 + 7.0 * text.len() as f32, 20.0));
-        painter.rect_filled(pill, 10, theme::alpha(color, 40));
+        painter.rect_filled(pill, theme::RADIUS_CONTROL, theme::alpha(color, 40));
         painter.text(center, Align2::CENTER_CENTER, text, FontId::proportional(11.5), color);
     }
-    focus_ring(ui, &resp, rect, 10);
+    focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
     resp.widget_info(|| {
         let name = match badge {
             Some((count, _)) => format!("{label}, {count}"),
@@ -304,20 +305,23 @@ fn factory_row_resp(
     );
     let painter = ui.painter();
     if hover > 0.01 {
-        painter.rect_filled(rect, 10, theme::alpha(theme::BG_ELEVATED, (hover * 200.0) as u8));
+        painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::alpha(theme::BG_ELEVATED, (hover * 200.0) as u8));
     }
     let avatar_center = Pos2::new(rect.left() + 22.0, rect.center().y);
     match name {
         Some(n) => avatar(painter, avatar_center, 13.0, n),
         None => {
-            painter.circle_filled(avatar_center, 13.0, theme::BG_ELEVATED);
-            for (dx, dy) in [(-3.0, -3.0), (3.0, -3.0), (-3.0, 3.0), (3.0, 3.0)] {
-                painter.rect_filled(
-                    Rect::from_center_size(avatar_center + Vec2::new(dx, dy), Vec2::splat(4.0)),
-                    1,
-                    theme::TEXT_SECONDARY,
-                );
-            }
+            painter.rect_filled(
+                Rect::from_center_size(avatar_center, Vec2::splat(26.0)),
+                theme::RADIUS_CONTROL,
+                theme::BG_ELEVATED,
+            );
+            paint_icon(
+                ui,
+                "layout-grid",
+                Rect::from_center_size(avatar_center, Vec2::splat(16.0)),
+                theme::TEXT_SECONDARY,
+            );
         }
     }
     painter.text(
@@ -343,7 +347,7 @@ fn factory_row_resp(
             theme::score_color(a as f64, 1.0),
         );
     }
-    focus_ring(ui, &resp, rect, 10);
+    focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
     resp.widget_info(|| {
         WidgetInfo::selected(
             WidgetType::SelectableLabel,
@@ -355,54 +359,14 @@ fn factory_row_resp(
     resp
 }
 
-fn daemon_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
-    let width = ui.available_width();
-    if ui
-        .add_sized(Vec2::new(width, 38.0), theme::primary_button("+  New run"))
-        .clicked()
-    {
-        open_new_run(app);
-    }
-    ui.add_space(10.0);
-    Frame::new()
-        .fill(theme::BG_CARD)
-        .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_width(width - 28.0);
-            // Inherits the sidebar's bottom-up layout: the first line added is drawn last.
-            ui.label(theme::muted(&format!(
-                "{} factor{} · {} run{}",
-                app.factories.len(),
-                if app.factories.len() == 1 { "y" } else { "ies" },
-                app.runs.len(),
-                if app.runs.len() == 1 { "" } else { "s" },
-            )));
-            let mut reduced = fx::reduced_motion();
-            if ui.checkbox(&mut reduced, theme::caption("Reduce motion")).changed() {
-                fx::set_reduced_motion(reduced);
-            }
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                let color = if app.daemon_alive { theme::EMERALD } else { theme::ROSE };
-                fx::status_dot(ui.ctx(), ui.painter(), rect.center(), color, false);
-                ui.label(
-                    RichText::new(tr(if app.daemon_alive { "Daemon online" } else { "Daemon offline" }))
-                        .size(13.0),
-                );
-            });
-        });
-}
-
 // Top bar
 
 pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     egui::TopBottomPanel::top("top_bar")
         .exact_height(64.0)
-        .frame(Frame::new().fill(theme::BG_BASE).inner_margin(Margin::symmetric(24, 14)))
+        .frame(Frame::new().fill(theme::BG_BASE).inner_margin(Margin::symmetric(24, 13)))
         .show(ctx, |ui| {
-            // The window has no system decorations: the empty part of this bar moves the window.
+            // Without system decorations (and under the transparent macOS title bar), the empty part of this bar moves the window.
             let bar = ui.interact(ui.max_rect().expand(14.0), Id::new("title_drag"), Sense::click_and_drag());
             let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             if bar.drag_started() {
@@ -411,39 +375,45 @@ pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
             if bar.double_clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             }
+            let bar_rect = ui.max_rect().expand2(Vec2::new(24.0, 13.0));
+            ui.painter().hline(
+                bar_rect.x_range(),
+                bar_rect.bottom() - 0.5,
+                Stroke::new(1.0, theme::BORDER_SUBTLE),
+            );
             ui.horizontal_centered(|ui| {
                 Frame::new()
                     .fill(theme::BG_CARD)
                     .stroke(Stroke::new(1.0, theme::BORDER_CONTROL))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::symmetric(12, 6))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                    .inner_margin(Margin::symmetric(12, 3))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("🔍").size(12.0).color(theme::TEXT_MUTED));
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            icon(ui, "search", 16.0, theme::TEXT_SECONDARY);
                             ui.add(
                                 TextEdit::singleline(&mut app.search_query)
                                     .frame(false)
-                                    .hint_text(tr("Search runs, tasks, stages..."))
-                                    .desired_width(300.0),
+                                    .margin(Margin::ZERO)
+                                    .hint_text(RichText::new(tr("Search runs, tasks, stages...")).color(theme::TEXT_SECONDARY))
+                                    .desired_width(304.0),
                             );
                         });
                     });
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    window_controls(ui, maximized);
-                    ui.add_space(12.0);
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        window_controls(ui, maximized);
+                        ui.add_space(12.0);
+                    }
                     if ui.add(theme::ghost_button("+  Add factory")).clicked() {
                         app.add_factory_open = true;
                     }
                     if ui.add(theme::ghost_button("+  New project")).clicked() {
                         app.open_new_project();
                     }
-                    let settings = ui.add(theme::ghost_button("⚙")).on_hover_text(tr("Settings"));
-                    settings.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tr("Settings")));
-                    if settings.clicked() {
-                        app.settings_draft = app.settings.clone();
-                        app.settings_open = true;
-                    }
+                    settings_popover(ui, app);
                     for (label, french) in [("EN", false), ("FR", true)] {
                         if chip(ui, None, label, app.settings.french == french) && app.settings.french != french {
                             app.settings_draft = app.settings.clone();
@@ -451,7 +421,7 @@ pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                             app.save_settings();
                         }
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(14.0);
                     let live = app.runs.iter().filter(|r| theme::is_live_status(&r.status)).count();
                     let text = match live {
                         0 => tr("Idle").to_string(),
@@ -467,6 +437,96 @@ pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
         });
 }
 
+fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
+    let id = Id::new("settings_popover");
+    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let button = egui::Button::image(icon_image("settings", 16.0, theme::TEXT_SECONDARY))
+        .fill(if open { theme::BG_HOVER } else { theme::BG_ELEVATED })
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+        .min_size(Vec2::splat(34.0));
+    let resp = ui.add(button).on_hover_text(tr("Settings"));
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tr("Settings")));
+    if resp.clicked() {
+        open = !open;
+    }
+    if open {
+        let area = egui::Area::new(id)
+            .order(egui::Order::Foreground)
+            .fixed_pos(Pos2::new(resp.rect.right() - 280.0, resp.rect.bottom() + 8.0))
+            .show(ui.ctx(), |ui| {
+                Frame::new()
+                    .fill(theme::BG_ELEVATED)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .inner_margin(Margin::same(16))
+                    .shadow(egui::Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(77) })
+                    .show(ui, |ui| {
+                        ui.set_width(248.0);
+                        ui.spacing_mut().item_spacing.y = 14.0;
+                        ui.label(
+                            RichText::new(tr("Appearance").to_uppercase())
+                                .font(theme::semibold(11.0))
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.label(RichText::new(tr("Reduce motion")).size(12.5).color(theme::TEXT_PRIMARY));
+                                ui.label(RichText::new(tr("Follows the system setting")).size(11.0).color(theme::TEXT_MUTED));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let mut reduced = fx::reduced_motion();
+                                if toggle(ui, &mut reduced, tr("Reduce motion")).changed() {
+                                    fx::set_reduced_motion(reduced);
+                                }
+                            });
+                        });
+                        divider(ui);
+                        if ui
+                            .add_sized(Vec2::new(ui.available_width(), 30.0), compact_button(tr("All settings")))
+                            .clicked()
+                        {
+                            app.settings_draft = app.settings.clone();
+                            app.settings_open = true;
+                            open = false;
+                        }
+                    });
+            });
+        if area.response.clicked_elsewhere() && !resp.clicked() {
+            open = false;
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(id, open));
+}
+
+fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(34.0, 18.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = fx::tween(ui.ctx(), resp.id.with("on"), if *on { 1.0 } else { 0.0 }, 0.15);
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        theme::RADIUS_CONTROL,
+        theme::lerp_color(theme::BG_HOVER, theme::ACCENT_STRONG, t),
+        Stroke::new(1.0, theme::lerp_color(theme::BORDER_CONTROL, theme::ACCENT_STRONG, t)),
+        egui::StrokeKind::Inside,
+    );
+    painter.rect_filled(
+        Rect::from_min_size(rect.min + Vec2::new(2.0 + 16.0 * t, 2.0), Vec2::splat(14.0)),
+        1,
+        theme::lerp_color(theme::TEXT_SECONDARY, theme::TEXT_ON_ACCENT, t),
+    );
+    focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
+    let checked = *on;
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, checked, label));
+    resp
+}
+
+#[cfg(not(target_os = "macos"))]
 fn window_controls(ui: &mut Ui, maximized: bool) {
     let ctx = ui.ctx().clone();
     for kind in 0..3 {
@@ -474,7 +534,7 @@ fn window_controls(ui: &mut Ui, maximized: bool) {
         let close = kind == 0;
         if resp.hovered() {
             let fill = if close { theme::alpha(theme::ROSE, 200) } else { theme::BG_HOVER };
-            ui.painter().rect_filled(rect, 8, fill);
+            ui.painter().rect_filled(rect, theme::RADIUS_CONTROL, fill);
         }
         let c = rect.center();
         let stroke = Stroke::new(1.3, if resp.hovered() { theme::TEXT_PRIMARY } else { theme::TEXT_SECONDARY });
@@ -503,6 +563,9 @@ fn window_controls(ui: &mut Ui, maximized: bool) {
 
 /// Resize zones on the window edges, since the window has no system decorations.
 pub fn window_resize_edges(ctx: &egui::Context) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
     use egui::viewport::ResizeDirection as D;
     use egui::CursorIcon as C;
     if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
@@ -801,7 +864,7 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                 ui.horizontal_wrapped(|ui| {
                     let profiles = app.settings.profiles.clone();
                     for p in profiles {
-                        if logo_chip(ui, &p.icon, &profile_label(&p), app.new_run_profile == p.name) {
+                        if logo_chip(ui, p.logo(), &profile_label(&p), app.new_run_profile == p.name) {
                             app.new_run_profile = p.name;
                         }
                     }
@@ -834,7 +897,7 @@ fn modal_frame() -> Frame {
     Frame::new()
         .fill(theme::BG_CARD)
         .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(CornerRadius::same(18))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::same(24))
         .shadow(egui::Shadow {
             offset: [0, 18],
@@ -877,7 +940,7 @@ pub fn render_toast(ctx: &egui::Context, app: &mut LocalFactoryApp) {
             Frame::new()
                 .fill(theme::BG_ELEVATED)
                 .stroke(Stroke::new(1.0, theme::alpha(color, 120)))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                 .inner_margin(Margin::symmetric(14, 10))
                 .shadow(egui::Shadow {
                     offset: [0, 10],
@@ -963,7 +1026,7 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             if ui.add(theme::primary_button("+  New project")).clicked() {
                 open_new = true;
             }
-            if ui.add(theme::ghost_button("⟳  Sync")).clicked() {
+            if ui.add(theme::ghost_button("Sync")).clicked() {
                 do_sync = true;
             }
         });
@@ -1055,8 +1118,8 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                                 theme::badge_pill(
                                                     ui,
                                                     prof,
-                                                    theme::ACCENT,
-                                                    theme::alpha(theme::ACCENT, 28),
+                                                    theme::TEXT_PRIMARY,
+                                                    theme::ACCENT_SUBTLE,
                                                 );
                                             }
                                         });
@@ -1169,7 +1232,7 @@ fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
 
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.label(theme::caption(&trf(
                     "Average score · {}",
@@ -1202,8 +1265,8 @@ fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
                     }
                 }
             });
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if ui.add(theme::ghost_button("🏁  Benchmark")).clicked() {
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(icon_button("flag", "Benchmark", false)).clicked() {
                     app.selected_tab = NavTab::Bench;
                 }
                 if ui.add(theme::primary_button("+  New run")).clicked() {
@@ -1225,16 +1288,16 @@ fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
             ui.spacing_mut().item_spacing.x = GAP;
             kpi(ui, w, "Live runs", fx::tween(&ctx, Id::new("kpi_live"), live as f32, 0.8), |v| {
                 format!("{:.0}", v)
-            }, theme::SKY);
+            }, theme::TEXT_PRIMARY);
             kpi(ui, w, "Pending gates", fx::tween(&ctx, Id::new("kpi_gates"), gates as f32, 0.8), |v| {
                 format!("{:.0}", v)
-            }, theme::AMBER);
+            }, theme::TEXT_SECONDARY);
             kpi(ui, w, "Spend", fx::tween(&ctx, Id::new("kpi_spend"), spend as f32, 1.0), |v| {
                 format!("${v:.2}")
-            }, theme::ACCENT);
+            }, theme::TEXT_MUTED);
             kpi(ui, w, "Tokens", fx::tween(&ctx, Id::new("kpi_tokens"), tokens as f32, 1.0), |v| {
                 theme::format_compact_int(v as i64)
-            }, theme::EMERALD);
+            }, theme::BORDER_CONTROL);
         });
 
         if !app.factories.is_empty() {
@@ -1322,12 +1385,12 @@ fn run_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord, width: f32) -> 
 
     if theme::is_live_status(&run.status) {
         let p = fx::pulse(&ctx, 2.4);
-        fx::glow(&painter, card, 16, theme::status_color(&run.status), 0.25 + 0.35 * p);
+        fx::glow(&painter, card, theme::RADIUS_CARD, theme::status_color(&run.status), 0.25 + 0.35 * p);
     }
-    painter.rect_filled(card, 16, theme::lerp_color(theme::BG_CARD, theme::BG_CARD_HOVER, hover));
+    painter.rect_filled(card, theme::RADIUS_CARD, theme::lerp_color(theme::BG_CARD, theme::BG_CARD_HOVER, hover));
     painter.rect_stroke(
         card,
-        16,
+        theme::RADIUS_CARD,
         Stroke::new(1.0, theme::lerp_color(theme::BORDER_SUBTLE, theme::alpha(color, 120), hover)),
         egui::StrokeKind::Inside,
     );
@@ -1414,7 +1477,7 @@ fn run_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord, width: f32) -> 
     );
 
     if resp.has_focus() {
-        painter.rect_stroke(card, 16, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+        painter.rect_stroke(card, theme::RADIUS_CARD, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
     }
     resp.widget_info(|| {
         WidgetInfo::labeled(WidgetType::Button, true, format!("{}, {}", run.task, run.status))
@@ -1451,7 +1514,7 @@ fn stage_progress(
         } else {
             theme::BG_ELEVATED
         };
-        painter.rect_filled(seg, 3, color);
+        painter.rect_filled(seg, theme::RADIUS_CONTROL, color);
     }
 }
 
@@ -1505,7 +1568,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
                 fx::tween(ui.ctx(), resp.id.with("hover"), if resp.hovered() { 1.0 } else { 0.0 }, 0.15);
             let painter = ui.painter();
             if hover > 0.01 {
-                painter.rect_filled(rect, 10, theme::alpha(theme::BG_ELEVATED, (hover * 200.0) as u8));
+                painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::alpha(theme::BG_ELEVATED, (hover * 200.0) as u8));
             }
             let y = rect.center().y;
             let mut x = rect.left();
@@ -1621,7 +1684,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
 fn segmented(ui: &mut Ui, value: &mut Option<&'static str>) {
     Frame::new()
         .fill(theme::BG_ELEVATED)
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .inner_margin(Margin::same(3))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -1635,7 +1698,7 @@ fn segmented(ui: &mut Ui, value: &mut Option<&'static str>) {
                 let btn = egui::Button::new(text)
                     .fill(if selected { theme::BG_CARD_HOVER } else { Color32::TRANSPARENT })
                     .stroke(if selected { Stroke::new(1.0, theme::BORDER) } else { Stroke::NONE })
-                    .corner_radius(CornerRadius::same(8))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                     .min_size(Vec2::new(0.0, 26.0));
                 if ui.add(btn).clicked() {
                     *value = *f;
@@ -1665,7 +1728,7 @@ fn pending_gates_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
         ui.add_space(10.0);
         if pending.is_empty() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("✔").color(theme::EMERALD));
+                icon(ui, "check", 14.0, theme::STATUS_DONE);
                 ui.label(theme::caption("Nothing is waiting on you."));
             });
             return;
@@ -1675,7 +1738,7 @@ fn pending_gates_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
             Frame::new()
                 .fill(theme::lerp_color(theme::BG_CARD, theme::AMBER, 0.06))
                 .stroke(Stroke::new(1.0, theme::alpha(theme::AMBER, (70.0 + 90.0 * p) as u8)))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1727,7 +1790,7 @@ fn top_factories_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
             let hover = fx::tween(ui.ctx(), resp.id.with("hover"), if resp.hovered() { 1.0 } else { 0.0 }, 0.15);
             let painter = ui.painter();
             if hover > 0.01 {
-                painter.rect_filled(rect, 10, theme::alpha(theme::BG_ELEVATED, (hover * 200.0) as u8));
+                painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::alpha(theme::BG_ELEVATED, (hover * 200.0) as u8));
             }
             avatar(painter, Pos2::new(rect.left() + 20.0, rect.center().y), 14.0, &f.name);
             painter.text(
@@ -1817,7 +1880,7 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             Frame::new()
                 .fill(if active { theme::BG_ELEVATED } else { theme::BG_CARD })
                 .stroke(Stroke::new(1.0, if active { theme::BORDER } else { theme::BORDER_SUBTLE }))
-                .corner_radius(CornerRadius::same(10))
+                .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                 .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -2048,7 +2111,7 @@ fn render_blueprint_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                     }
                     draw_node(ui.ctx(), &painter, rect, stage, &bp, i, &state, resp.hovered());
                     if resp.has_focus() {
-                        painter.rect_stroke(rect, 14, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Outside);
+                        painter.rect_stroke(rect, theme::RADIUS_CARD, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Outside);
                     }
                     resp.widget_info(|| {
                         WidgetInfo::selected(
@@ -2299,9 +2362,9 @@ fn draw_node(
     } else {
         theme::lerp_color(theme::BG_ELEVATED, theme::BG_CARD_HOVER, hover)
     };
-    painter.rect_filled(rect, 14, theme::alpha(fill, (255.0 * appear) as u8));
+    painter.rect_filled(rect, theme::RADIUS_CARD, theme::alpha(fill, (255.0 * appear) as u8));
     let border = if state.selected { theme::TEXT_SECONDARY } else { accent };
-    painter.rect_stroke(rect, 14, Stroke::new(if state.current || state.selected { 1.5 } else { 1.0 }, border), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, theme::RADIUS_CARD, Stroke::new(if state.current || state.selected { 1.5 } else { 1.0 }, border), egui::StrokeKind::Inside);
 
     let inner = rect.shrink(14.0);
     painter.text(
@@ -2696,13 +2759,13 @@ fn render_bench_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
 
     let mut start: Option<(String, String, String, String)> = None;
     theme::section_card(ui, Some("Run a suite"), |ui| {
-        ui.with_layout(Layout::left_to_right(Align::Max), |ui| {
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 0.0), Layout::left_to_right(Align::Max), |ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             labeled(ui, "Factory", |ui| {
                 Frame::new()
                     .fill(theme::BG_ELEVATED)
                     .stroke(Stroke::new(1.0, theme::BORDER))
-                    .corner_radius(CornerRadius::same(8))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                     .inner_margin(Margin::symmetric(12, 6))
                     .show(ui, |ui| {
                         ui.set_min_height(CONTROL_H - 12.0);
@@ -2895,10 +2958,10 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             let label = if running {
                 trf("Analyzing{}", &[&".".repeat(1 + (fx::time(ui.ctx()) * 3.0) as usize % 3)])
             } else {
-                "✨  Run improve".to_string()
+                "Run improve".to_string()
             };
             if ui
-                .add_enabled(can, theme::primary_button(&label).min_size(Vec2::new(0.0, CONTROL_H)))
+                .add_enabled(can, icon_button("sparkles", &label, true).min_size(Vec2::new(0.0, CONTROL_H)))
                 .clicked()
             {
                 let suite = (!app.improve_suite.trim().is_empty()).then(|| app.improve_suite.trim().to_string());
@@ -2912,9 +2975,9 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     }
 
     Frame::new()
-        .fill(theme::alpha(theme::ACCENT, 18))
-        .stroke(Stroke::new(1.0, theme::alpha(theme::ACCENT, 70)))
-        .corner_radius(CornerRadius::same(12))
+        .fill(theme::BG_CARD)
+        .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2987,8 +3050,8 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(120.0, 8.0), Sense::hover());
                         let ins = rect.width() * f.insertions as f32 / max;
                         let del = rect.width() * f.deletions as f32 / max;
-                        ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(ins, 8.0)), 3, theme::EMERALD);
-                        ui.painter().rect_filled(Rect::from_min_size(rect.min + Vec2::new(ins, 0.0), Vec2::new(del, 8.0)), 3, theme::ROSE);
+                        ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(ins, 8.0)), theme::RADIUS_CONTROL, theme::EMERALD);
+                        ui.painter().rect_filled(Rect::from_min_size(rect.min + Vec2::new(ins, 0.0), Vec2::new(del, 8.0)), theme::RADIUS_CONTROL, theme::ROSE);
                         ui.label(RichText::new(format!("-{}", f.deletions)).font(FontId::monospace(12.0)).color(theme::ROSE));
                         ui.label(RichText::new(format!("+{}", f.insertions)).font(FontId::monospace(12.0)).color(theme::EMERALD));
                     });
@@ -3055,18 +3118,16 @@ fn section_header(ui: &mut Ui, title: &str, right: impl FnOnce(&mut Ui)) {
 }
 
 fn empty_state(ui: &mut Ui, title: &str, body: &str) {
-    theme::card_frame().show(ui, |ui| {
+    theme::card_frame().inner_margin(Margin::symmetric(18, 22)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.vertical_centered(|ui| {
-            ui.add_space(22.0);
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
             let p = fx::pulse(ui.ctx(), 3.0);
-            ui.painter().circle_filled(rect.center(), 18.0 + 3.0 * p, theme::alpha(theme::ACCENT, 26));
+            ui.painter().circle_filled(rect.center(), 20.0 + 2.0 * p, theme::BG_ELEVATED);
             ui.painter().circle_filled(rect.center(), 6.0, theme::ACCENT);
             ui.add_space(8.0);
             ui.label(RichText::new(tr(title)).size(15.0));
             ui.label(theme::caption(body));
-            ui.add_space(22.0);
         });
     });
 }
@@ -3088,11 +3149,12 @@ fn logo_chip(ui: &mut Ui, icon: &str, label: &str, selected: bool) -> bool {
 fn chip_inner(ui: &mut Ui, lead: Option<(&str, bool)>, label: &str, selected: bool) -> bool {
     let label = tr(label);
     let resp = Frame::new()
-        .fill(if selected { theme::alpha(theme::ACCENT, 34) } else { theme::BG_ELEVATED })
-        .stroke(Stroke::new(1.0, if selected { theme::alpha(theme::ACCENT, 150) } else { theme::BORDER_SUBTLE }))
-        .corner_radius(CornerRadius::same(255))
+        .fill(if selected { theme::ACCENT_SUBTLE } else { theme::BG_ELEVATED })
+        .stroke(Stroke::new(1.0, if selected { theme::ACCENT_BORDER } else { theme::BORDER_SUBTLE }))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .inner_margin(Margin { left: if lead.is_some() { 5 } else { 12 }, right: 12, top: 5, bottom: 5 })
         .show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 18.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 match lead {
@@ -3116,7 +3178,7 @@ fn chip_inner(ui: &mut Ui, lead: Option<(&str, bool)>, label: &str, selected: bo
         })
         .response
         .interact(Sense::click());
-    focus_ring(ui, &resp, resp.rect, 255);
+    focus_ring(ui, &resp, resp.rect, theme::RADIUS_CONTROL);
     resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, label));
     resp.clicked()
 }
@@ -3148,11 +3210,15 @@ fn fit_text(ui: &Ui, s: &str, font: &FontId, max_width: f32) -> String {
 }
 
 fn avatar(painter: &egui::Painter, center: Pos2, radius: f32, name: &str) {
-    let color = theme::series_color(name);
-    painter.circle_filled(center, radius, theme::alpha(color, 40));
-    painter.circle_stroke(center, radius, Stroke::new(1.0, theme::alpha(color, 110)));
+    painter.rect(
+        Rect::from_center_size(center, Vec2::splat(radius * 2.0)),
+        theme::RADIUS_CONTROL,
+        theme::BG_ELEVATED,
+        Stroke::new(1.0, theme::BORDER_CONTROL),
+        egui::StrokeKind::Inside,
+    );
     let initial = name.chars().next().map(|c| c.to_ascii_uppercase()).unwrap_or('?');
-    painter.text(center, Align2::CENTER_CENTER, initial, FontId::proportional(radius * 1.05), color);
+    painter.text(center, Align2::CENTER_CENTER, initial, theme::semibold(radius * 1.05), theme::TEXT_PRIMARY);
 }
 
 fn diamond(painter: &egui::Painter, c: Pos2, d: f32, color: Color32) {
@@ -3180,7 +3246,7 @@ fn styled_input(ui: &mut Ui, value: &mut String, width: f32, hint: &str) -> egui
             .desired_width(width)
             .min_size(Vec2::new(width, CONTROL_H))
             .margin(Margin::symmetric(10, 6))
-            .hint_text(hint),
+            .hint_text(RichText::new(hint).color(theme::TEXT_MUTED)),
     )
 }
 
@@ -3188,20 +3254,19 @@ fn compact_button(label: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(label).size(12.5).color(theme::TEXT_PRIMARY))
         .fill(theme::BG_ELEVATED)
         .stroke(Stroke::new(1.0, theme::BORDER_CONTROL))
-        .corner_radius(CornerRadius::same(7))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .min_size(Vec2::new(28.0, 26.0))
 }
 
 fn browse_button(ui: &mut Ui) -> egui::Response {
     ui.add(
-        egui::Button::new(
-            RichText::new(format!("📁  {}", tr("Browse")))
-                .size(12.0)
-                .color(theme::TEXT_PRIMARY),
+        egui::Button::image_and_text(
+            icon_image("folder", 14.0, theme::TEXT_SECONDARY),
+            RichText::new(tr("Browse")).size(12.0).color(theme::TEXT_PRIMARY),
         )
         .fill(theme::BG_ELEVATED)
         .stroke(Stroke::new(1.0, theme::BORDER_CONTROL))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .min_size(Vec2::new(0.0, CONTROL_H)),
     )
 }
@@ -3394,6 +3459,9 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     let mut save = false;
     let mut cancel = false;
     let mut pick_req: Option<(FolderPickerTarget, String, String)> = None;
+    let mut fetch_req: Vec<(Profile, bool)> = Vec::new();
+    let detected = app.harnesses.as_deref();
+    let (models, models_loading) = (&app.models, &app.models_loading);
 
     let resp = egui::Modal::new(Id::new("settings_modal"))
         .backdrop_color(Color32::from_black_alpha(170))
@@ -3425,7 +3493,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                     ui.set_width(ui.available_width());
                     ui.label(theme::card_title("Profiles"));
                     ui.label(theme::caption(
-                        "Each run launches `claude` and `gh` with the selected profile's model and folders.",
+                        "Each run launches the profile's agent CLI and `gh` with its model and folders.",
                     ));
                     ui.add_space(10.0);
 
@@ -3435,7 +3503,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                         theme::inset_frame().show(ui, |ui| {
                             ui.set_width(ui.available_width());
 
-                            // Profile header row: default radio + icon + name + delete
+                            // Profile header row: default radio + logo + harness + name + delete
                             ui.horizontal(|ui| {
                                 ui.radio_value(
                                     &mut d.default_profile,
@@ -3443,19 +3511,37 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                     tr("Default"),
                                 );
                                 ui.add_space(8.0);
-                                logo(ui, &p.icon, 18.0);
-                                ComboBox::from_id_salt(("profile_icon", i))
-                                    .selected_text(p.icon.as_str())
-                                    .width(108.0)
+                                logo(ui, p.logo(), 18.0);
+                                let current = harness::info(&p.harness);
+                                ComboBox::from_id_salt(("profile_harness", i))
+                                    .selected_text(current.label)
+                                    .width(150.0)
                                     .show_ui(ui, |ui| {
-                                        for icon in ICONS {
-                                            ui.horizontal(|ui| {
-                                                logo(ui, icon, 16.0);
-                                                ui.selectable_value(
-                                                    &mut p.icon,
-                                                    icon.to_string(),
-                                                    icon,
-                                                );
+                                        for h in harness::HARNESSES {
+                                            let found = detected.map(|list| list.iter().find(|d| d.id == h.id));
+                                            let note = match (h.supported, found) {
+                                                (false, _) => tr("coming soon").to_string(),
+                                                (true, Some(Some(d))) => d.version.clone().unwrap_or_else(|| tr("installed").to_string()),
+                                                (true, Some(None)) => tr("not installed").to_string(),
+                                                (true, None) => String::new(),
+                                            };
+                                            ui.add_enabled_ui(h.supported, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    logo(ui, h.logo, 16.0);
+                                                    let label = if note.is_empty() {
+                                                        h.label.to_string()
+                                                    } else {
+                                                        format!("{}  ·  {note}", h.label)
+                                                    };
+                                                    if ui.selectable_label(current.id == h.id, label).clicked() && current.id != h.id {
+                                                        p.harness = h.id.to_string();
+                                                        p.icon = h.logo.to_string();
+                                                        p.model.clear();
+                                                        if h.id != harness::CLAUDE {
+                                                            p.provider.clear();
+                                                        }
+                                                    }
+                                                });
                                             });
                                         }
                                     });
@@ -3474,12 +3560,92 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                     }
                                 });
                             });
+                            let current = harness::info(&p.harness);
+                            let is_claude = current.id == harness::CLAUDE;
+                            if let Some(list) = detected {
+                                if !list.iter().any(|d| d.id == current.id) {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(trf("`{}` was not found on this machine.", &[&current.program]))
+                                            .size(12.0)
+                                            .color(theme::AMBER),
+                                    );
+                                }
+                            }
 
                             ui.add_space(10.0);
                             divider(ui);
                             ui.add_space(10.0);
 
-                            // Row 1: Model selector + Claude config folder
+                            // Row 1: provider + Claude config folder (Claude Code only)
+                            if is_claude {
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 18.0;
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(col_w, 0.0),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_width(col_w);
+                                            ui.label(theme::muted("Model provider"));
+                                            ui.add_space(3.0);
+                                            let prov = harness::provider(&p.provider);
+                                            ComboBox::from_id_salt(("profile_provider", i))
+                                                .selected_text(tr(prov.label))
+                                                .width(col_w)
+                                                .show_ui(ui, |ui| {
+                                                    for pr in harness::PROVIDERS {
+                                                        if ui.selectable_label(prov.id == pr.id, tr(pr.label)).clicked()
+                                                            && prov.id != pr.id
+                                                        {
+                                                            p.provider = pr.id.to_string();
+                                                            p.base_url.clear();
+                                                            p.model.clear();
+                                                        }
+                                                    }
+                                                });
+                                            ui.add_space(2.0);
+                                            ui.label(theme::caption(match prov.id {
+                                                "" => "Uses the Claude account of the config folder.",
+                                                "openrouter" => "Any OpenRouter model through its Anthropic-compatible API.",
+                                                "ollama" => "Local models served by Ollama.",
+                                                _ => "Any gateway that speaks the Anthropic Messages API (LiteLLM...).",
+                                            }));
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(col_w, 0.0),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_width(col_w);
+                                            ui.label(theme::muted("Claude config folder"));
+                                            ui.add_space(3.0);
+                                            ui.horizontal(|ui| {
+                                                styled_input(
+                                                    ui,
+                                                    &mut p.config_dir,
+                                                    col_w - 106.0,
+                                                    "~/.claude",
+                                                );
+                                                if browse_button(ui).clicked() {
+                                                    pick_req = Some((
+                                                        FolderPickerTarget::ProfileClaudeDir(i),
+                                                        tr("Claude config folder").to_string(),
+                                                        p.config_dir.clone(),
+                                                    ));
+                                                }
+                                            });
+                                            ui.add_space(2.0);
+                                            ui.label(theme::caption(
+                                                "Leave empty to use default ~/.claude",
+                                            ));
+                                        },
+                                    );
+                                });
+                                ui.add_space(10.0);
+                            }
+
+                            // Row 2: model + gateway access
+                            let prov = harness::provider(&p.provider);
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = 18.0;
                                 ui.allocate_ui_with_layout(
@@ -3489,139 +3655,148 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                         ui.set_width(col_w);
                                         ui.label(theme::muted("Model override"));
                                         ui.add_space(3.0);
-                                        let is_preset = MODEL_PRESETS
-                                            .iter()
-                                            .any(|(id, _)| *id == p.model.trim());
-                                        let selected_label = MODEL_PRESETS
-                                            .iter()
-                                            .find(|(id, _)| *id == p.model.trim())
-                                            .map(|(_, lbl)| tr(lbl).to_string())
-                                            .unwrap_or_else(|| {
-                                                format!("{} ({})", tr("Custom..."), p.model.trim())
-                                            });
-                                        ComboBox::from_id_salt(("profile_model_preset", i))
-                                            .selected_text(selected_label)
-                                            .width(col_w)
-                                            .show_ui(ui, |ui| {
-                                                for (id, lbl) in MODEL_PRESETS {
-                                                    if ui
-                                                        .selectable_label(
-                                                            p.model.trim() == id,
-                                                            tr(lbl),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        p.model = id.to_string();
+                                        let key = LocalFactoryApp::models_key(p);
+                                        let loading = models_loading.contains(&key);
+                                        let list: &[(String, String)] = match models.get(&key) {
+                                            Some(Ok(list)) => list,
+                                            _ => &[],
+                                        };
+                                        if !models.contains_key(&key) && !loading {
+                                            fetch_req.push((p.clone(), false));
+                                        }
+                                        let model = p.model.trim().to_string();
+                                        let known = model.is_empty() || list.iter().any(|(id, _)| *id == model);
+                                        let custom_open = Id::new(("profile_model_custom", i));
+                                        let mut picked_custom = ui.ctx().data(|d| d.get_temp::<bool>(custom_open)).unwrap_or(false);
+                                        let custom = picked_custom || (!known && !loading);
+                                        let selected_label = if model.is_empty() {
+                                            tr("Factory default").to_string()
+                                        } else {
+                                            list.iter()
+                                                .find(|(id, _)| *id == model)
+                                                .map(|(_, l)| tr(l).to_string())
+                                                .unwrap_or_else(|| format!("{} ({model})", tr("Custom...")))
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ComboBox::from_id_salt(("profile_model", i))
+                                                .selected_text(selected_label)
+                                                .width(col_w - 42.0)
+                                                .height(320.0)
+                                                .show_ui(ui, |ui| {
+                                                    if ui.selectable_label(model.is_empty() && !custom, tr("Factory default")).clicked() {
+                                                        p.model.clear();
+                                                        picked_custom = false;
                                                     }
-                                                }
-                                                if ui
-                                                    .selectable_label(!is_preset, tr("Custom..."))
-                                                    .clicked()
-                                                    && is_preset
-                                                {
-                                                    p.model = "claude-opus-4-6".to_string();
-                                                }
+                                                    for (id, lbl) in list {
+                                                        if ui.selectable_label(model == *id && !picked_custom, tr(lbl)).clicked() {
+                                                            p.model = id.clone();
+                                                            picked_custom = false;
+                                                        }
+                                                    }
+                                                    if ui.selectable_label(custom, tr("Custom...")).clicked() {
+                                                        picked_custom = true;
+                                                    }
+                                                });
+                                            let refresh = ui
+                                                .add_enabled(
+                                                    !loading,
+                                                    egui::Button::image(icon_image("refresh-cw", 14.0, theme::TEXT_SECONDARY))
+                                                        .fill(theme::BG_ELEVATED)
+                                                        .stroke(Stroke::new(1.0, theme::BORDER_CONTROL))
+                                                        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                                                        .min_size(Vec2::splat(CONTROL_H)),
+                                                )
+                                                .on_hover_text(tr("Reload the model list"));
+                                            refresh.widget_info(|| {
+                                                WidgetInfo::labeled(WidgetType::Button, true, tr("Reload the model list"))
                                             });
-                                        if !is_preset {
+                                            if refresh.clicked() {
+                                                fetch_req.push((p.clone(), true));
+                                            }
+                                        });
+                                        ui.ctx().data_mut(|d| d.insert_temp(custom_open, picked_custom));
+                                        if picked_custom || (!known && !loading) {
                                             ui.add_space(6.0);
-                                            styled_input(
-                                                ui,
-                                                &mut p.model,
-                                                col_w,
-                                                tr("Custom model ID"),
-                                            );
+                                            styled_input(ui, &mut p.model, col_w, tr("Custom model ID"));
                                         }
                                         ui.add_space(2.0);
-                                        ui.label(theme::caption(
-                                            "Overrides the factory model for every session using this profile.",
-                                        ));
+                                        match models.get(&key) {
+                                            _ if loading => {
+                                                ui.label(theme::caption("Loading models..."));
+                                            }
+                                            Some(Err(e)) => {
+                                                ui.label(RichText::new(truncate(e, 90)).size(12.0).color(theme::AMBER));
+                                            }
+                                            _ => {
+                                                ui.label(theme::caption(
+                                                    "Overrides the factory model for every session using this profile.",
+                                                ));
+                                            }
+                                        }
                                     },
                                 );
 
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(col_w, 0.0),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        ui.set_width(col_w);
-                                        ui.label(theme::muted("Claude config folder"));
-                                        ui.add_space(3.0);
-                                        ui.horizontal(|ui| {
-                                            styled_input(
-                                                ui,
-                                                &mut p.config_dir,
-                                                col_w - 106.0,
-                                                "~/.claude",
-                                            );
-                                            if browse_button(ui).clicked() {
-                                                pick_req = Some((
-                                                    FolderPickerTarget::ProfileClaudeDir(i),
-                                                    tr("Claude config folder").to_string(),
-                                                    p.config_dir.clone(),
-                                                ));
+                                if is_claude && !prov.id.is_empty() {
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(col_w, 0.0),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_width(col_w);
+                                            ui.label(theme::muted("API gateway URL"));
+                                            ui.add_space(3.0);
+                                            let hint = if prov.default_base_url.is_empty() { "https://..." } else { prov.default_base_url };
+                                            styled_input(ui, &mut p.base_url, col_w, hint);
+                                            if prov.needs_key {
+                                                ui.add_space(8.0);
+                                                ui.label(theme::muted("API key"));
+                                                ui.add_space(3.0);
+                                                ui.add(
+                                                    TextEdit::singleline(&mut p.api_key)
+                                                        .password(true)
+                                                        .desired_width(col_w)
+                                                        .min_size(Vec2::new(col_w, CONTROL_H))
+                                                        .margin(Margin::symmetric(10, 6))
+                                                        .hint_text(RichText::new("sk-...").color(theme::TEXT_MUTED)),
+                                                );
+                                                ui.add_space(2.0);
+                                                ui.label(theme::caption("Stored in the settings file, readable by your user only."));
                                             }
-                                        });
-                                        ui.add_space(2.0);
-                                        ui.label(theme::caption(
-                                            "Leave empty to use default ~/.claude",
-                                        ));
-                                    },
-                                );
+                                        },
+                                    );
+                                }
                             });
 
                             ui.add_space(10.0);
 
-                            // Row 2: GitHub config folder + API Gateway URL
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = 18.0;
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(col_w, 0.0),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        ui.set_width(col_w);
-                                        ui.label(theme::muted("GitHub CLI config folder"));
-                                        ui.add_space(3.0);
-                                        ui.horizontal(|ui| {
-                                            styled_input(
-                                                ui,
-                                                &mut p.gh_config_dir,
-                                                col_w - 106.0,
-                                                "~/.config/gh",
-                                            );
-                                            if browse_button(ui).clicked() {
-                                                pick_req = Some((
-                                                    FolderPickerTarget::ProfileGhDir(i),
-                                                    tr("GitHub CLI config folder").to_string(),
-                                                    p.gh_config_dir.clone(),
-                                                ));
-                                            }
-                                        });
-                                        ui.add_space(2.0);
-                                        ui.label(theme::caption(
-                                            "Optional — separate GitHub accounts per project",
-                                        ));
-                                    },
-                                );
-
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(col_w, 0.0),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        ui.set_width(col_w);
-                                        ui.label(theme::muted("API gateway URL"));
-                                        ui.add_space(3.0);
+                            // Row 3: GitHub config folder
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(col_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(col_w);
+                                    ui.label(theme::muted("GitHub CLI config folder"));
+                                    ui.add_space(3.0);
+                                    ui.horizontal(|ui| {
                                         styled_input(
                                             ui,
-                                            &mut p.base_url,
-                                            col_w,
-                                            "https://...",
+                                            &mut p.gh_config_dir,
+                                            col_w - 106.0,
+                                            "~/.config/gh",
                                         );
-                                        ui.add_space(2.0);
-                                        ui.label(theme::caption(
-                                            "Optional — Ollama, LiteLLM or corporate gateway",
-                                        ));
-                                    },
-                                );
-                            });
+                                        if browse_button(ui).clicked() {
+                                            pick_req = Some((
+                                                FolderPickerTarget::ProfileGhDir(i),
+                                                tr("GitHub CLI config folder").to_string(),
+                                                p.gh_config_dir.clone(),
+                                            ));
+                                        }
+                                    });
+                                    ui.add_space(2.0);
+                                    ui.label(theme::caption(
+                                        "Optional — separate GitHub accounts per project",
+                                    ));
+                                },
+                            );
                         });
                         ui.add_space(10.0);
                     }
@@ -3687,6 +3862,9 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
 
     if let Some((target, title, start)) = pick_req {
         app.pick_folder(target, &title, &start);
+    }
+    for (p, force) in fetch_req {
+        app.fetch_models(&p, force);
     }
     if save {
         app.save_settings();
@@ -3790,7 +3968,7 @@ fn render_editor_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         ui.add_space(((h - 180.0) * 0.4).max(32.0));
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
                         let p = fx::pulse(ui.ctx(), 3.0);
-                        ui.painter().circle_filled(rect.center(), 18.0 + 3.0 * p, theme::alpha(theme::ACCENT, 26));
+                        ui.painter().circle_filled(rect.center(), 20.0 + 2.0 * p, theme::BG_ELEVATED);
                         ui.painter().circle_filled(rect.center(), 6.0, theme::ACCENT);
                         ui.add_space(8.0);
                         ui.label(RichText::new(tr("No file open")).size(15.0));
@@ -4154,9 +4332,9 @@ fn tree_row(ui: &mut Ui, depth: usize, is_dir: bool, expanded: bool, name: &str,
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TREE_ROW), Sense::click());
     let painter = ui.painter();
     if selected {
-        painter.rect_filled(rect, 6, theme::ACCENT.gamma_multiply(0.16));
+        painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::ACCENT.gamma_multiply(0.16));
     } else if resp.hovered() {
-        painter.rect_filled(rect, 6, theme::BG_HOVER);
+        painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::BG_HOVER);
     }
     tree_guides(ui, rect, depth);
     let mut x = rect.left() + 4.0 + depth as f32 * TREE_INDENT;
@@ -4399,6 +4577,61 @@ fn open_url(url: &str) {
     let _ = std::process::Command::new(program).arg(url).spawn();
 }
 
+fn icon_source(name: &str) -> egui::ImageSource<'static> {
+    match name {
+        "house" => egui::include_image!("../../assets/icons/lucide/house.svg"),
+        "folder" => egui::include_image!("../../assets/icons/lucide/folder.svg"),
+        "monitor" => egui::include_image!("../../assets/icons/lucide/monitor.svg"),
+        "map" => egui::include_image!("../../assets/icons/lucide/map.svg"),
+        "octagon-alert" => egui::include_image!("../../assets/icons/lucide/octagon-alert.svg"),
+        "chart-column" => egui::include_image!("../../assets/icons/lucide/chart-column.svg"),
+        "flag" => egui::include_image!("../../assets/icons/lucide/flag.svg"),
+        "sparkles" => egui::include_image!("../../assets/icons/lucide/sparkles.svg"),
+        "file-pen" => egui::include_image!("../../assets/icons/lucide/file-pen.svg"),
+        "search" => egui::include_image!("../../assets/icons/lucide/search.svg"),
+        "plus" => egui::include_image!("../../assets/icons/lucide/plus.svg"),
+        "settings" => egui::include_image!("../../assets/icons/lucide/settings.svg"),
+        "check" => egui::include_image!("../../assets/icons/lucide/check.svg"),
+        "refresh-cw" => egui::include_image!("../../assets/icons/lucide/refresh-cw.svg"),
+        "play" => egui::include_image!("../../assets/icons/lucide/play.svg"),
+        "chevron-down" => egui::include_image!("../../assets/icons/lucide/chevron-down.svg"),
+        "chevron-right" => egui::include_image!("../../assets/icons/lucide/chevron-right.svg"),
+        "layout-grid" => egui::include_image!("../../assets/icons/lucide/layout-grid.svg"),
+        "github" => egui::include_image!("../../assets/icons/github.svg"),
+        _ => egui::include_image!("../../assets/icons/lucide/file.svg"),
+    }
+}
+
+/// `theme::primary_button` or `theme::ghost_button` with a 14 px icon before the label.
+fn icon_button(name: &str, text: &str, primary: bool) -> egui::Button<'static> {
+    let (fg, fill, stroke) = if primary {
+        (theme::TEXT_ON_ACCENT, theme::ACCENT_STRONG, Stroke::NONE)
+    } else {
+        (theme::TEXT_PRIMARY, theme::BG_ELEVATED, Stroke::new(1.0, theme::BORDER_CONTROL))
+    };
+    egui::Button::image_and_text(
+        icon_image(name, 14.0, theme::TEXT_SECONDARY),
+        RichText::new(tr(text).to_string()).color(fg).size(13.0),
+    )
+    .fill(fill)
+    .stroke(stroke)
+    .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+    .min_size(Vec2::new(0.0, 34.0))
+}
+
+/// Lucide icons are drawn white, so the tint gives them their color.
+fn icon_image(name: &str, size: f32, color: Color32) -> egui::Image<'static> {
+    egui::Image::new(icon_source(name)).tint(color).fit_to_exact_size(Vec2::splat(size))
+}
+
+fn paint_icon(ui: &Ui, name: &str, rect: Rect, color: Color32) {
+    egui::Image::new(icon_source(name)).tint(color).paint_at(ui, rect);
+}
+
+fn icon(ui: &mut Ui, name: &str, size: f32, color: Color32) {
+    ui.add(icon_image(name, size, color));
+}
+
 fn logo_source(name: &str) -> Option<egui::ImageSource<'static>> {
     Some(match name {
         "claude" => egui::include_image!("../../assets/icons/claude.svg"),
@@ -4564,7 +4797,7 @@ mod tests {
 
     #[test]
     fn every_logo_is_embedded_and_parses() {
-        for name in ICONS.iter().chain(&["github"]) {
+        for name in harness::HARNESSES.iter().map(|h| h.logo).filter(|l| !l.is_empty()).chain(["ollama", "github"]) {
             let Some(egui::ImageSource::Bytes { bytes, .. }) = logo_source(name) else {
                 panic!("no embedded logo for {name}");
             };

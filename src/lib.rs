@@ -2,6 +2,7 @@ pub mod bench;
 pub mod cli;
 pub mod daemon;
 pub mod db;
+pub mod harness;
 pub mod hooks;
 pub mod improve;
 pub mod mcp;

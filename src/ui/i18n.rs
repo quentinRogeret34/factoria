@@ -62,7 +62,7 @@ fn translate(s: &str, french: bool) -> &str {
         "Browse" => "Parcourir",
         "Sync workspaces" => "Synchroniser",
         "Sync workspace factories" => "Synchroniser les dossiers de projets",
-        "⟳  Sync" => "⟳  Synchroniser",
+        "Sync" => "Synchroniser",
         "Projects overview: runs, spend, scores and repositories" => {
             "Vue d'ensemble de vos projets : runs, dépenses, scores et dépôts"
         }
@@ -78,6 +78,25 @@ fn translate(s: &str, french: bool) -> &str {
         "Synced {} factor(ies)" => "{} projet(s) synchronisé(s)",
         "Unassigned" => "Autres projets",
         "Reduce motion" => "Réduire les animations",
+        "Appearance" => "Apparence",
+        "Follows the system setting" => "Suit le réglage système",
+        "All settings" => "Tous les réglages",
+        "coming soon" => "bientôt",
+        "installed" => "installé",
+        "not installed" => "non installé",
+        "`{}` was not found on this machine." => "`{}` est introuvable sur ce poste.",
+        "Model provider" => "Fournisseur de modèles",
+        "Harness account" => "Compte du harness",
+        "Custom gateway" => "Passerelle personnalisée",
+        "Uses the Claude account of the config folder." => "Utilise le compte Claude du dossier de config.",
+        "Any OpenRouter model through its Anthropic-compatible API." => "Tous les modèles OpenRouter via son API compatible Anthropic.",
+        "Local models served by Ollama." => "Modèles locaux servis par Ollama.",
+        "Any gateway that speaks the Anthropic Messages API (LiteLLM...)." => "Toute passerelle compatible avec l'API Messages d'Anthropic (LiteLLM...).",
+        "Reload the model list" => "Recharger la liste des modèles",
+        "Loading models..." => "Chargement des modèles...",
+        "API key" => "Clé API",
+        "Stored in the settings file, readable by your user only." => "Stockée dans le fichier de réglages, lisible par votre seul utilisateur.",
+        "Each run launches the profile's agent CLI and `gh` with its model and folders." => "Chaque run lance le CLI d'agent du profil et `gh` avec son modèle et ses dossiers.",
         "Daemon online" => "Daemon en ligne",
         "Daemon offline" => "Daemon hors ligne",
         "Search runs, tasks, stages..." => "Rechercher runs, tâches, étapes...",
@@ -322,7 +341,7 @@ fn translate(s: &str, french: bool) -> &str {
             "Propositions tirées des runs les moins bien notés"
         }
         "Analyzing{}" => "Analyse{}",
-        "✨  Run improve" => "✨  Lancer l'amélioration",
+        "Run improve" => "Lancer l'amélioration",
         "benchmark suite" => "suite de benchmark",
         "Proposals only touch skills/, workers/ and stages/ on an improve/<date> branch. Nothing is merged for you." => {
             "Les propositions ne touchent que skills/, workers/ et stages/ sur une branche improve/<date>. Rien n'est fusionné à votre place."

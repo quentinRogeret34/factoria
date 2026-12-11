@@ -9,6 +9,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::bench;
+use crate::harness;
 use crate::db::{
     default_cache_dir, now_iso, BenchResultRecord, Database, FactoryRecord, GateRecord,
     ImproveProposalRecord, NewRun, RunPatch, RunRecord, ScoreRecord, StageEventRecord,
@@ -20,7 +21,7 @@ use crate::pty::TerminalManager;
 use crate::runner::{self, GatePolicy};
 use crate::scorers::{self, ScoreOutput, Violation};
 use crate::ui::i18n::{tr, trf};
-use crate::ui::settings::Settings;
+use crate::ui::settings::{Profile, Settings};
 use crate::ui::{github, i18n, views, AppLaunchConfig};
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(300);
@@ -90,6 +91,11 @@ pub enum BgEvent {
     GitHub {
         key: String,
         result: Result<github::Snapshot, String>,
+    },
+    Harnesses(Vec<harness::Detected>),
+    Models {
+        key: String,
+        result: Result<Vec<(String, String)>, String>,
     },
     Lint {
         generation: u64,
@@ -265,6 +271,12 @@ pub struct LocalFactoryApp {
     pub github_fetched: HashMap<String, Instant>,
     pub github_repo: HashMap<String, String>,
 
+    /// Agent CLIs found on this machine; `None` until the first detection ends.
+    pub harnesses: Option<Vec<harness::Detected>>,
+    /// Model lists keyed by `models_key`.
+    pub models: HashMap<String, Result<Vec<(String, String)>, String>>,
+    pub models_loading: HashSet<String>,
+
     // View-specific state
     pub gate_feedback: HashMap<String, String>,
     pub bench_suite: String,
@@ -357,6 +369,9 @@ impl LocalFactoryApp {
             github_loading: HashSet::new(),
             github_fetched: HashMap::new(),
             github_repo: HashMap::new(),
+            harnesses: None,
+            models: HashMap::new(),
+            models_loading: HashSet::new(),
             gate_feedback: HashMap::new(),
             bench_suite: String::new(),
             bench_ref_a: "HEAD".to_string(),
@@ -386,6 +401,7 @@ impl LocalFactoryApp {
         app.new_run_profile = app.settings.default_profile.clone();
         app.refresh_from_db();
         app.check_daemon_health();
+        app.detect_harnesses();
         spawn_poller(
             app.db_path(),
             app.cfg.socket_path.clone(),
@@ -463,6 +479,10 @@ impl LocalFactoryApp {
         self.new_project_repo_path.clear();
         self.new_project_profile = self.settings.default_profile.clone();
         self.new_project_extends.clear();
+        let root = expand_home_path(&self.new_project_dir).unwrap_or_default();
+        if Path::new(&root).join("_templates/base/factory.yaml").is_file() {
+            self.new_project_extends = "../_templates/base".to_string();
+        }
         self.new_project_group.clear();
         self.new_project_open = true;
     }
@@ -638,6 +658,32 @@ impl LocalFactoryApp {
 
     /// Fetches PRs and branch health for a factory's selected repo on a background thread,
     /// using the factory's profile `GH_CONFIG_DIR` / `GH_HOST` when configured.
+    pub fn detect_harnesses(&self) {
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(BgEvent::Harnesses(harness::detect()));
+        });
+    }
+
+    pub fn models_key(p: &Profile) -> String {
+        let key_part = if p.provider == "custom" { p.api_key.trim() } else { "" };
+        format!("{}|{}|{}|{}", harness::info(&p.harness).id, p.provider, p.base_url.trim(), key_part)
+    }
+
+    /// Fetches the model list for a profile once; `force` refetches it.
+    pub fn fetch_models(&mut self, p: &Profile, force: bool) {
+        let key = Self::models_key(p);
+        if (!force && self.models.contains_key(&key)) || !self.models_loading.insert(key.clone()) {
+            return;
+        }
+        let (h, prov, base, api_key) = (p.harness.clone(), p.provider.clone(), p.base_url.clone(), p.api_key.clone());
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let result = harness::list_models(&h, &prov, &base, &api_key).map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::Models { key, result });
+        });
+    }
+
     pub fn refresh_github(&mut self, factory_name: &str, repo_name: Option<&str>) {
         let key = Self::github_key(factory_name, repo_name);
         if !self.github_loading.insert(key.clone()) {
@@ -1096,6 +1142,13 @@ impl LocalFactoryApp {
                     self.github_loading.remove(&key);
                     self.github_fetched.insert(key.clone(), Instant::now());
                     self.github.insert(key, result);
+                }
+                BgEvent::Harnesses(found) => {
+                    self.harnesses = Some(found);
+                }
+                BgEvent::Models { key, result } => {
+                    self.models_loading.remove(&key);
+                    self.models.insert(key, result);
                 }
                 BgEvent::RescoreDone { run_id, result } => {
                     need_refresh = true;

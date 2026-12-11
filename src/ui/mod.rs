@@ -41,11 +41,12 @@ pub fn launch_desktop_app(cfg: AppLaunchConfig) -> Result<()> {
 
     let launch_cfg = cfg.clone();
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Local Factory")
-            .with_decorations(false)
-            .with_inner_size([1360.0, 860.0])
-            .with_min_inner_size([960.0, 640.0]),
+        viewport: window_chrome(
+            egui::ViewportBuilder::default()
+                .with_title("Local Factory")
+                .with_inner_size([1360.0, 860.0])
+                .with_min_inner_size([960.0, 640.0]),
+        ),
         ..Default::default()
     };
 
@@ -65,6 +66,19 @@ pub fn launch_desktop_app(cfg: AppLaunchConfig) -> Result<()> {
     }
 
     run_result.map_err(|e| anyhow!("eframe error: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+fn window_chrome(builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    builder
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn window_chrome(builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    builder.with_decorations(false)
 }
 
 fn ensure_embedded_daemon(cfg: &AppLaunchConfig) -> Result<Option<oneshot::Sender<()>>> {

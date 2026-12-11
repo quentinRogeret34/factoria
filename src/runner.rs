@@ -7,6 +7,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::harness;
 use crate::ofs::{Factory, SkillDoc, StageConfig, StringOrList, WorkerDoc};
 
 // ---------------------------------------------------------------------------
@@ -538,26 +539,9 @@ fn append_worker_policy_args(
         }
     }
 
-    let permission_mode = worker
-        .and_then(|w| w.permission_mode.as_deref())
-        .or_else(|| {
-            factory
-                .governance
-                .as_ref()
-                .and_then(|g| g.permission_mode.as_deref())
-        })
-        .or_else(|| {
-            factory
-                .worker_defaults
-                .as_ref()
-                .and_then(|d| d.permission_mode.as_deref())
-        });
-
-    if let Some(pm) = permission_mode {
-        if !pm.trim().is_empty() {
-            args.push("--permission-mode".to_string());
-            args.push(pm.to_string());
-        }
+    if let Some(pm) = permission_mode(factory, worker_name) {
+        args.push("--permission-mode".to_string());
+        args.push(pm.to_string());
     }
 
     let allowed_tools = worker
@@ -587,17 +571,21 @@ fn append_worker_policy_args(
 // 3. Interactive command preparation (standalone, no external terminal wrapper)
 // ---------------------------------------------------------------------------
 
-/// Agent harness CLI resolved from worker frontmatter or `workerDefaults.harness`.
+/// Agent harness CLI: the launch profile's choice (`LFACTORY_HARNESS` in its environment) when it is
+/// not Claude Code, otherwise worker frontmatter or `workerDefaults.harness`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentHarness {
     ClaudeCode,
+    Antigravity,
     Custom(String),
 }
 
 impl AgentHarness {
-    pub fn resolve(factory: &Factory, worker_name: Option<&str>) -> Self {
-        let raw = resolve_worker(factory, worker_name)
-            .and_then(|w| w.harness.as_deref())
+    /// `profile` is the launch profile's harness, as `profile_harness` reads it from a run config.
+    pub fn resolve(factory: &Factory, worker_name: Option<&str>, profile: Option<&str>) -> Self {
+        let profile = profile.map(str::trim).filter(|v| !v.is_empty() && *v != harness::CLAUDE);
+        let raw = profile
+            .or_else(|| resolve_worker(factory, worker_name).and_then(|w| w.harness.as_deref()))
             .or_else(|| {
                 factory
                     .worker_defaults
@@ -608,16 +596,27 @@ impl AgentHarness {
             .filter(|s| !s.is_empty());
         match raw {
             None | Some("claude") | Some("claude-code") | Some("claude_code") => Self::ClaudeCode,
+            Some("agy") | Some("antigravity") => Self::Antigravity,
             Some(other) => Self::Custom(other.to_string()),
         }
     }
 
-    pub fn program(&self) -> &str {
+    /// Absolute path when the CLI is found, so runs work from an app started outside a shell.
+    pub fn program(&self) -> String {
         match self {
-            Self::ClaudeCode => "claude",
-            Self::Custom(bin) => bin.as_str(),
+            Self::ClaudeCode => harness::program_path("claude"),
+            Self::Antigravity => harness::program_path("agy"),
+            Self::Custom(bin) => harness::program_path(bin),
         }
     }
+}
+
+pub fn profile_harness(config: &GeneratedConfig) -> Option<&str> {
+    config
+        .env
+        .iter()
+        .find(|(k, _)| k == "LFACTORY_HARNESS")
+        .map(|(_, v)| v.as_str())
 }
 
 /// Prepare an interactive Claude Code command for a factory run.
@@ -633,12 +632,23 @@ pub fn prepare_interactive_command(
     worktree: &Path,
     config: &GeneratedConfig,
 ) -> InteractiveCommand {
-    let mut args = build_claude_args(factory, session_id, config, None);
-    if !task.trim().is_empty() {
-        args.push(task.to_string());
-    }
-    let harness = AgentHarness::resolve(factory, None);
-    let program = harness.program().to_string();
+    let harness = AgentHarness::resolve(factory, None, profile_harness(config));
+    let args = match harness {
+        AgentHarness::Antigravity => {
+            let system = fs::read_to_string(&config.system_prompt_file).unwrap_or_default();
+            let mut args = vec!["-i".to_string(), format!("{}\n\n{}", system.trim(), task.trim())];
+            append_agy_policy_args(&mut args, factory, None, config);
+            args
+        }
+        _ => {
+            let mut args = build_claude_args(factory, session_id, config, None);
+            if !task.trim().is_empty() {
+                args.push(task.to_string());
+            }
+            args
+        }
+    };
+    let program = harness.program();
     let display_command = build_display_command(worktree, &program, &args);
 
     InteractiveCommand {
@@ -731,34 +741,13 @@ pub fn run_headless(
             &previous_outputs,
         )?;
 
-        let mut args = vec![
-            "-p".to_string(),
-            prompt,
-            "--output-format".to_string(),
-            "stream-json".to_string(),
-            "--verbose".to_string(),
-            "--plugin-dir".to_string(),
-            config.plugin_dir.to_string_lossy().to_string(),
-            "--mcp-config".to_string(),
-            config.mcp_config.to_string_lossy().to_string(),
-            "--settings".to_string(),
-            config.settings_file.to_string_lossy().to_string(),
-            "--append-system-prompt-file".to_string(),
-            config.system_prompt_file.to_string_lossy().to_string(),
-        ];
-
-        if is_resume {
-            args.push("--resume".to_string());
-            args.push(active_session_id.clone());
+        let harness = AgentHarness::resolve(factory, Some(stage_worker), profile_harness(config));
+        let args = if harness == AgentHarness::Antigravity {
+            agy_headless_args(factory, stage_worker, config, prompt, is_resume.then_some(active_session_id.as_str()))
         } else {
-            args.push("--session-id".to_string());
-            args.push(active_session_id.clone());
-        }
+            claude_headless_args(factory, stage_worker, config, prompt, &active_session_id, is_resume)
+        };
 
-        append_worker_policy_args(&mut args, factory, Some(stage_worker));
-        apply_model_override(&mut args, config);
-
-        let harness = AgentHarness::resolve(factory, Some(stage_worker));
         let mut cmd = Command::new(harness.program());
         apply_env(&mut cmd, config);
         let output = cmd
@@ -767,14 +756,17 @@ pub fn run_headless(
             .output()
             .with_context(|| {
                 format!(
-                    "failed to invoke claude for stage '{}' (iteration {})",
-                    current_stage, iteration
+                    "failed to invoke {} for stage '{}' (iteration {})",
+                    harness.program(),
+                    current_stage,
+                    iteration
                 )
             })?;
 
         if !output.status.success() {
             bail!(
-                "claude exited with {} on stage '{}': {}",
+                "{} exited with {} on stage '{}': {}",
+                harness.program(),
                 output.status,
                 current_stage,
                 String::from_utf8_lossy(&output.stderr).trim()
@@ -782,13 +774,17 @@ pub fn run_headless(
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let parsed_stream = parse_stream_json(&stdout).with_context(|| {
+        let parsed = if harness == AgentHarness::Antigravity {
+            parse_agy_stream_json(&stdout)
+        } else {
+            parse_stream_json(&stdout)
+        };
+        let parsed_stream = parsed.with_context(|| {
             format!(
                 "failed to parse stream-json output on stage '{}'",
                 current_stage
             )
         })?;
-
         if let Some(sid) = parsed_stream.session_id {
             active_session_id = sid;
         }
@@ -902,6 +898,105 @@ pub fn run_headless(
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+fn claude_headless_args(
+    factory: &Factory,
+    stage_worker: &str,
+    config: &GeneratedConfig,
+    prompt: String,
+    session_id: &str,
+    is_resume: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_string(),
+        prompt,
+        "--output-format".to_string(),
+        "stream-json".to_string(),
+        "--verbose".to_string(),
+        "--plugin-dir".to_string(),
+        config.plugin_dir.to_string_lossy().to_string(),
+        "--mcp-config".to_string(),
+        config.mcp_config.to_string_lossy().to_string(),
+        "--settings".to_string(),
+        config.settings_file.to_string_lossy().to_string(),
+        "--append-system-prompt-file".to_string(),
+        config.system_prompt_file.to_string_lossy().to_string(),
+    ];
+    args.push(if is_resume { "--resume" } else { "--session-id" }.to_string());
+    args.push(session_id.to_string());
+    append_worker_policy_args(&mut args, factory, Some(stage_worker));
+    apply_model_override(&mut args, config);
+    args
+}
+
+/// Antigravity has no flag for a system prompt or a per-run MCP config: the system prompt opens the
+/// first message of each conversation, and a resumed conversation is named by the id `agy` returned.
+fn agy_headless_args(
+    factory: &Factory,
+    stage_worker: &str,
+    config: &GeneratedConfig,
+    prompt: String,
+    resume: Option<&str>,
+) -> Vec<String> {
+    let prompt = match resume {
+        Some(_) => prompt,
+        None => {
+            let system = fs::read_to_string(&config.system_prompt_file).unwrap_or_default();
+            format!("{}\n\n{prompt}", system.trim())
+        }
+    };
+    let mut args = vec![
+        "-p".to_string(),
+        prompt,
+        "--output-format".to_string(),
+        "stream-json".to_string(),
+    ];
+    if let Some(id) = resume {
+        args.push("--conversation".to_string());
+        args.push(id.to_string());
+    }
+    append_agy_policy_args(&mut args, factory, Some(stage_worker), config);
+    args
+}
+
+/// Factory models name Claude models, so only the profile's model reaches `agy`.
+fn append_agy_policy_args(
+    args: &mut Vec<String>,
+    factory: &Factory,
+    worker_name: Option<&str>,
+    config: &GeneratedConfig,
+) {
+    if let Some(model) = &config.model {
+        args.push("--model".to_string());
+        args.push(model.clone());
+    }
+    match permission_mode(factory, worker_name) {
+        Some("acceptEdits") => args.extend(["--mode".to_string(), "accept-edits".to_string()]),
+        Some("plan") => args.extend(["--mode".to_string(), "plan".to_string()]),
+        Some("auto") => args.extend(["--mode".to_string(), "auto".to_string()]),
+        Some("bypassPermissions") => args.push("--dangerously-skip-permissions".to_string()),
+        _ => {}
+    }
+}
+
+fn permission_mode<'a>(factory: &'a Factory, worker_name: Option<&str>) -> Option<&'a str> {
+    resolve_worker(factory, worker_name)
+        .and_then(|w| w.permission_mode.as_deref())
+        .or_else(|| {
+            factory
+                .governance
+                .as_ref()
+                .and_then(|g| g.permission_mode.as_deref())
+        })
+        .or_else(|| {
+            factory
+                .worker_defaults
+                .as_ref()
+                .and_then(|d| d.permission_mode.as_deref())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
 
 fn is_foreman(name: &str, worker: &WorkerDoc) -> bool {
     worker.worker_role.as_deref() == Some("foreman") || name == "foreman"
@@ -1339,6 +1434,58 @@ fn parse_stream_json(stdout: &str) -> Result<ParsedStreamJson> {
     Ok(parsed)
 }
 
+/// `agy -p --output-format stream-json`: an `init` event with the conversation id, `step_update`
+/// events streaming the answer, and a `result` event with the full response and token usage.
+fn parse_agy_stream_json(stdout: &str) -> Result<ParsedStreamJson> {
+    let mut parsed = ParsedStreamJson::default();
+    let mut streamed = String::new();
+    let mut saw_any_json = false;
+    for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Ok(val) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        saw_any_json = true;
+        match val.get("event").and_then(Value::as_str) {
+            Some("init") => {
+                if let Some(id) = val.get("conversation_id").and_then(Value::as_str) {
+                    parsed.session_id = Some(id.to_string());
+                }
+            }
+            Some("step_update") => {
+                let step = &val["step_update"];
+                if step["step_type"].as_str() == Some("agent_response") {
+                    if let Some(delta) = step["text_delta"].as_str() {
+                        streamed.push_str(delta);
+                    }
+                }
+            }
+            Some("result") => {
+                let res = &val["result"];
+                let status = res["status"].as_str().unwrap_or_default();
+                if status != "SUCCESS" {
+                    let detail = res["error"].as_str().or(res["response"].as_str()).unwrap_or(status);
+                    bail!("agy stream-json error: {detail}");
+                }
+                if let Some(text) = res["response"].as_str() {
+                    parsed.result_text = text.to_string();
+                }
+                let usage = &res["usage"];
+                parsed.tokens_in = usage["input_tokens"].as_u64().unwrap_or(0);
+                parsed.tokens_out = usage["output_tokens"].as_u64().unwrap_or(0)
+                    + usage["thinking_tokens"].as_u64().unwrap_or(0);
+            }
+            _ => {}
+        }
+    }
+    if !saw_any_json {
+        bail!("no valid JSON events found in agy stream-json output");
+    }
+    if parsed.result_text.trim().is_empty() {
+        parsed.result_text = streamed;
+    }
+    Ok(parsed)
+}
+
 fn extract_usage_tokens(usage: &Value) -> (u64, u64) {
     let base_in = usage
         .get("input_tokens")
@@ -1510,6 +1657,18 @@ fn truncate_for_error(s: &str, max_len: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_agy_stream_json() {
+        let out = r#"{"event":"init","conversation_id":"c-1","init":{"model":"m"}}
+{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"o"}}
+{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"ok\n","usage":{"input_tokens":10,"output_tokens":3,"thinking_tokens":2}}}"#;
+        let parsed = parse_agy_stream_json(out).unwrap();
+        assert_eq!(parsed.session_id.as_deref(), Some("c-1"));
+        assert_eq!(parsed.result_text, "ok\n");
+        assert_eq!((parsed.tokens_in, parsed.tokens_out), (10, 5));
+        assert!(parse_agy_stream_json(r#"{"event":"result","result":{"status":"ERROR","error":"quota"}}"#).is_err());
+    }
 
     #[test]
     fn slugify_branch_handles_punctuation_and_length() {

@@ -793,12 +793,15 @@ fn load_workers(
         };
 
         if let Some(role) = raw_fm.worker_role.as_deref() {
-            if role != "foreman" && role != "custom" {
+            const ROLES: [&str; 7] =
+                ["foreman", "triage", "spec", "implement", "review", "verify", "custom"];
+            if !ROLES.contains(&role) {
                 errors.push(ValidationError {
                     file: rel_file.clone(),
                     line: fm_idx.line_of("workerRole"),
                     message: format!(
-                        "invalid workerRole '{role}' (expected \"foreman\" or \"custom\")"
+                        "invalid workerRole '{role}' (expected one of: {})",
+                        ROLES.join(", ")
                     ),
                 });
             }

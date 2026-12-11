@@ -7,41 +7,48 @@ use egui::{
 
 use crate::ui::i18n::{tr, trf};
 
-pub const BG_BASE: Color32 = Color32::from_rgb(9, 9, 11);
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(13, 13, 16);
-pub const BG_CARD: Color32 = Color32::from_rgb(18, 18, 22);
-pub const BG_CARD_HOVER: Color32 = Color32::from_rgb(24, 24, 29);
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(28, 28, 34);
-pub const BG_TERMINAL: Color32 = Color32::from_rgb(10, 10, 13);
+pub const BG_BASE: Color32 = Color32::from_rgb(10, 10, 11);
+pub const BG_SIDEBAR: Color32 = Color32::from_rgb(14, 14, 16);
+pub const BG_CARD: Color32 = Color32::from_rgb(17, 17, 19);
+pub const BG_CARD_HOVER: Color32 = Color32::from_rgb(24, 24, 27);
+pub const BG_ELEVATED: Color32 = Color32::from_rgb(24, 24, 27);
+pub const BG_TERMINAL: Color32 = Color32::from_rgb(9, 9, 11);
 
-pub const BORDER: Color32 = Color32::from_rgb(38, 38, 44);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(29, 29, 34);
-/// 3:1 against BG_BASE and BG_CARD, for edges that identify a control (WCAG 1.4.11).
-pub const BORDER_CONTROL: Color32 = Color32::from_rgb(97, 97, 104);
-pub const BG_HOVER: Color32 = Color32::from_rgb(36, 36, 43);
+pub const BORDER: Color32 = Color32::from_rgb(39, 39, 42);
+pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(31, 31, 35);
+pub const BORDER_CONTROL: Color32 = Color32::from_rgb(63, 63, 70);
+pub const BG_HOVER: Color32 = Color32::from_rgb(39, 39, 42);
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 244, 246);
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(250, 250, 250);
 pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(161, 161, 170);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(131, 131, 140);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(113, 113, 122);
+pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(9, 9, 11);
 
-pub const ACCENT: Color32 = Color32::from_rgb(139, 124, 246);
-pub const ACCENT_STRONG: Color32 = Color32::from_rgb(115, 99, 228);
-pub const SKY: Color32 = Color32::from_rgb(56, 189, 248);
-pub const AMBER: Color32 = Color32::from_rgb(245, 181, 68);
-pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
-pub const ROSE: Color32 = Color32::from_rgb(251, 113, 133);
-pub const TEAL: Color32 = Color32::from_rgb(45, 212, 191);
+pub const ACCENT: Color32 = Color32::from_rgb(228, 228, 231);
+pub const ACCENT_STRONG: Color32 = Color32::from_rgb(250, 250, 250);
+pub const ACCENT_SUBTLE: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 20);
+pub const ACCENT_BORDER: Color32 = Color32::from_rgba_premultiplied(51, 51, 51, 51);
+pub const SKY: Color32 = Color32::from_rgb(148, 163, 184);
+pub const AMBER: Color32 = Color32::from_rgb(212, 180, 131);
+pub const EMERALD: Color32 = Color32::from_rgb(134, 197, 155);
+pub const ROSE: Color32 = Color32::from_rgb(224, 152, 155);
+pub const TEAL: Color32 = Color32::from_rgb(143, 191, 184);
 
 pub const STATUS_WORKING: Color32 = SKY;
 pub const STATUS_BLOCKED: Color32 = AMBER;
 pub const STATUS_DONE: Color32 = EMERALD;
 pub const STATUS_FAILED: Color32 = ROSE;
-pub const STATUS_IDLE: Color32 = Color32::from_rgb(135, 135, 144);
+pub const STATUS_IDLE: Color32 = TEXT_MUTED;
+
+pub const RADIUS_CARD: u8 = 4;
+pub const RADIUS_CONTROL: u8 = 2;
 
 const SERIES: [Color32; 6] = [ACCENT, SKY, AMBER, EMERALD, ROSE, TEAL];
 
 pub fn apply_theme(ctx: &egui::Context) {
     install_fonts(ctx);
+    // set_visuals and set_style only touch the active theme: pin Dark so a light system appearance keeps this palette.
+    ctx.set_theme(egui::Theme::Dark);
 
     let mut visuals = Visuals::dark();
     visuals.panel_fill = BG_BASE;
@@ -51,10 +58,10 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.code_bg_color = BG_ELEVATED;
     visuals.override_text_color = Some(TEXT_PRIMARY);
     visuals.hyperlink_color = ACCENT;
-    visuals.selection.bg_fill = alpha(ACCENT, 70);
+    visuals.selection.bg_fill = alpha(ACCENT, 60);
     visuals.selection.stroke = Stroke::new(1.0, ACCENT);
     visuals.window_stroke = Stroke::new(1.0, BORDER);
-    visuals.window_corner_radius = CornerRadius::same(16);
+    visuals.window_corner_radius = CornerRadius::same(RADIUS_CARD);
     visuals.window_shadow = Shadow {
         offset: [0, 18],
         blur: 48,
@@ -67,9 +74,9 @@ pub fn apply_theme(ctx: &egui::Context) {
         spread: 0,
         color: Color32::from_black_alpha(140),
     };
-    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.menu_corner_radius = CornerRadius::same(RADIUS_CARD);
 
-    let radius = CornerRadius::same(8);
+    let radius = CornerRadius::same(RADIUS_CONTROL);
     visuals.widgets.noninteractive.bg_fill = BG_CARD;
     visuals.widgets.noninteractive.weak_bg_fill = BG_CARD;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_SUBTLE);
@@ -84,14 +91,14 @@ pub fn apply_theme(ctx: &egui::Context) {
 
     visuals.widgets.hovered.bg_fill = BG_HOVER;
     visuals.widgets.hovered.weak_bg_fill = BG_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, alpha(ACCENT, 140));
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT_BORDER);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
     visuals.widgets.hovered.corner_radius = radius;
 
-    visuals.widgets.active.bg_fill = alpha(ACCENT, 90);
-    visuals.widgets.active.weak_bg_fill = alpha(ACCENT, 90);
+    visuals.widgets.active.bg_fill = BG_HOVER;
+    visuals.widgets.active.weak_bg_fill = BG_HOVER;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
     visuals.widgets.active.corner_radius = radius;
 
     visuals.widgets.open = visuals.widgets.hovered;
@@ -114,19 +121,27 @@ pub fn apply_theme(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-/// Inter ships in the binary so the UI reads the same on every machine; JetBrains Mono is used when
+/// Geist ships in the binary so the UI reads the same on every machine; JetBrains Mono is used when
 /// fontconfig finds it, egui's bundled monospace otherwise.
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
-        "Inter".to_string(),
-        Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Inter-Regular.ttf"))),
+        "Geist".to_string(),
+        Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Geist-Regular.ttf"))),
     );
+    fonts.font_data.insert(
+        "Geist SemiBold".to_string(),
+        Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Geist-SemiBold.ttf"))),
+    );
+    let fallbacks = fonts.families[&FontFamily::Proportional].clone();
     fonts
         .families
         .entry(FontFamily::Proportional)
         .or_default()
-        .insert(0, "Inter".to_string());
+        .insert(0, "Geist".to_string());
+    let mut semibold = vec!["Geist SemiBold".to_string()];
+    semibold.extend(fallbacks);
+    fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), semibold);
     if let Some(bytes) = find_font("JetBrains Mono", "jetbrains") {
         fonts
             .font_data
@@ -176,8 +191,17 @@ fn find_font(query: &str, needle: &str) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
+pub const SEMIBOLD: &str = "semibold";
+
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
+}
+
+/// Premultiplies in gamma space, as the design tool blends: egui's `from_rgba_unmultiplied` works in
+/// linear space and makes low-alpha tints much lighter.
 pub fn alpha(c: Color32, a: u8) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+    let m = |x: u8| ((x as u16 * a as u16 + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(m(c.r()), m(c.g()), m(c.b()), a)
 }
 
 pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -238,7 +262,7 @@ pub fn card_frame() -> Frame {
     Frame::new()
         .fill(BG_CARD)
         .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(16))
+        .corner_radius(CornerRadius::same(RADIUS_CARD))
         .inner_margin(Margin::same(18))
 }
 
@@ -246,7 +270,7 @@ pub fn inset_frame() -> Frame {
     Frame::new()
         .fill(BG_ELEVATED)
         .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(12, 10))
 }
 
@@ -282,7 +306,7 @@ pub fn muted(text: &str) -> RichText {
 pub fn badge_pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     Frame::new()
         .fill(bg)
-        .corner_radius(CornerRadius::same(255))
+        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(9, 3))
         .show(ui, |ui| {
             ui.label(RichText::new(tr(text)).size(11.5).color(fg));
@@ -290,15 +314,29 @@ pub fn badge_pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
 }
 
 pub fn status_pill(ui: &mut Ui, status: &str) {
-    badge_pill(ui, status, status_color(status), status_bg_color(status));
+    let color = status_color(status);
+    Frame::new()
+        .fill(BG_ELEVATED)
+        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 14.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
+                ui.painter().circle_filled(rect.center(), 3.0, color);
+                ui.label(RichText::new(tr(status)).size(11.5).color(color));
+            });
+        });
 }
 
 pub fn metric_badge(ui: &mut Ui, label: &str, value: &str, accent: Option<Color32>) {
     Frame::new()
         .fill(BG_ELEVATED)
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(9, 4))
         .show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 16.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(RichText::new(tr(label)).size(11.5).color(TEXT_MUTED));
@@ -312,10 +350,10 @@ pub fn metric_badge(ui: &mut Ui, label: &str, value: &str, accent: Option<Color3
 }
 
 pub fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(tr(text).to_string()).color(Color32::WHITE).size(13.0))
+    egui::Button::new(RichText::new(tr(text).to_string()).color(TEXT_ON_ACCENT).size(13.0))
         .fill(ACCENT_STRONG)
         .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .min_size(egui::vec2(0.0, 34.0))
 }
 
@@ -323,7 +361,7 @@ pub fn ghost_button(text: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(tr(text).to_string()).color(TEXT_PRIMARY).size(13.0))
         .fill(BG_ELEVATED)
         .stroke(Stroke::new(1.0, BORDER_CONTROL))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .min_size(egui::vec2(0.0, 34.0))
 }
 
@@ -331,7 +369,7 @@ pub fn tinted_button(text: &str, color: Color32) -> egui::Button<'static> {
     egui::Button::new(RichText::new(tr(text).to_string()).color(color).size(13.0))
         .fill(alpha(color, 30))
         .stroke(Stroke::new(1.0, alpha(color, 90)))
-        .corner_radius(CornerRadius::same(10))
+        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .min_size(egui::vec2(0.0, 34.0))
 }
 

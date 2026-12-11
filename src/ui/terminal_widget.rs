@@ -202,11 +202,11 @@ fn paint_snapshot(
     let painter = ui.painter_at(rect);
 
     // Terminal background & focus border
-    painter.rect_filled(rect, CornerRadius::same(6), theme::BG_TERMINAL);
+    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_CARD), theme::BG_TERMINAL);
     let border_color = if focused { theme::ACCENT } else { theme::BORDER };
     painter.rect_stroke(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::same(theme::RADIUS_CARD),
         Stroke::new(1.0, border_color),
         StrokeKind::Inside,
     );
@@ -301,12 +301,12 @@ fn paint_snapshot(
         let badge_resp = ui.interact(badge_rect, ui.id().with("scrollback_reset"), Sense::click());
         painter.rect_filled(
             badge_rect,
-            CornerRadius::same(6),
+            CornerRadius::same(theme::RADIUS_CARD),
             Color32::from_rgba_unmultiplied(30, 36, 46, 235),
         );
         painter.rect_stroke(
             badge_rect,
-            CornerRadius::same(6),
+            CornerRadius::same(theme::RADIUS_CARD),
             Stroke::new(1.0, theme::STATUS_BLOCKED),
             StrokeKind::Inside,
         );
