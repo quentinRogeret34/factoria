@@ -51,7 +51,11 @@ impl YamlLineIndex {
         let mut current = path;
         while let Some(pos) = current.rfind(['.', '[']) {
             current = &current[..pos];
-            if let Some(&line) = self.key_lines.get(current).or_else(|| self.lines.get(current)) {
+            if let Some(&line) = self
+                .key_lines
+                .get(current)
+                .or_else(|| self.lines.get(current))
+            {
                 return line;
             }
         }
@@ -167,8 +171,8 @@ pub fn split_frontmatter(input: &str) -> Result<MarkdownParts<'_>, (usize, Strin
 
     // Scan line by line for closing `---` or `...`.
     let mut offset = 0usize;
-    let mut line_num = 2usize; // 1-based line number of current line in `after_first`
-    for segment in after_first.split_inclusive('\n') {
+    // 1-based line number of current line in `after_first`
+    for (line_num, segment) in (2usize..).zip(after_first.split_inclusive('\n')) {
         let trimmed = segment.trim_end_matches(['\r', '\n']).trim_end();
         if trimmed == "---" || trimmed == "..." {
             let fm = &after_first[..offset];
@@ -181,7 +185,6 @@ pub fn split_frontmatter(input: &str) -> Result<MarkdownParts<'_>, (usize, Strin
             });
         }
         offset += segment.len();
-        line_num += 1;
     }
 
     Err((

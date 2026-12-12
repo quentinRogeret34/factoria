@@ -174,9 +174,7 @@ pub(crate) struct RawBlueprintConfig {
 #[serde(untagged)]
 pub(crate) enum RawStartTransition {
     Stage(String),
-    Object {
-        to: String,
-    },
+    Object { to: String },
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -403,10 +401,13 @@ impl Factory {
 
     /// Copy of the factory whose `blueprint` is the named one, so the runtime keeps reading `blueprint`.
     pub fn with_blueprint(&self, name: Option<&str>) -> Result<Factory, String> {
-        let bp = self
-            .blueprint_named(name)
-            .cloned()
-            .ok_or_else(|| format!("factory '{}' has no blueprint '{}'", self.name, name.unwrap_or(DEFAULT_BLUEPRINT)))?;
+        let bp = self.blueprint_named(name).cloned().ok_or_else(|| {
+            format!(
+                "factory '{}' has no blueprint '{}'",
+                self.name,
+                name.unwrap_or(DEFAULT_BLUEPRINT)
+            )
+        })?;
         let mut f = self.clone();
         f.blueprint = Some(bp);
         Ok(f)
@@ -510,7 +511,12 @@ impl Factory {
             .iter()
             .next()
             .map(|(k, v)| (k.clone(), v.clone()))
-            .ok_or_else(|| format!("targets.local.yaml for factory '{}' has no repository mappings", self.name))
+            .ok_or_else(|| {
+                format!(
+                    "targets.local.yaml for factory '{}' has no repository mappings",
+                    self.name
+                )
+            })
     }
 }
 

@@ -164,10 +164,7 @@ async fn daemon_writes_all_snapshots_and_persists_state_across_restart() {
 
     let improve_json: Value =
         serde_json::from_str(&fs::read_to_string(ui_dir.join("improve.json")).unwrap()).unwrap();
-    assert_eq!(
-        improve_json["proposals"][0]["branch"],
-        "improve/2026-12-11"
-    );
+    assert_eq!(improve_json["proposals"][0]["branch"], "improve/2026-12-11");
 
     // 2. Stop daemon #1
     let _ = shutdown_tx.send(());

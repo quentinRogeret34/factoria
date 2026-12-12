@@ -77,7 +77,8 @@ repositories:
     )
     .unwrap();
 
-    let factory = load_factory(&client_proj).expect("child factory inheriting template should validate");
+    let factory =
+        load_factory(&client_proj).expect("child factory inheriting template should validate");
     assert_eq!(factory.client(), Some("acme"));
     assert_eq!(factory.default_profile(), Some("acme-prod"));
     assert_eq!(factory.budget_usd(), Some(4.5));
@@ -89,9 +90,18 @@ repositories:
     assert_eq!(factory.repo_names(), vec!["api", "worker"]);
     assert_eq!(factory.repo_default_branch(Some("api")), Some("develop"));
     assert_eq!(factory.repo_default_branch(Some("worker")), Some("main"));
-    assert_eq!(AgentHarness::resolve(&factory, None, None), AgentHarness::ClaudeCode);
-    assert_eq!(AgentHarness::resolve(&factory, None, Some("claude")), AgentHarness::ClaudeCode);
-    assert_eq!(AgentHarness::resolve(&factory, None, Some("agy")), AgentHarness::Antigravity);
+    assert_eq!(
+        AgentHarness::resolve(&factory, None, None),
+        AgentHarness::ClaudeCode
+    );
+    assert_eq!(
+        AgentHarness::resolve(&factory, None, Some("claude")),
+        AgentHarness::ClaudeCode
+    );
+    assert_eq!(
+        AgentHarness::resolve(&factory, None, Some("agy")),
+        AgentHarness::Antigravity
+    );
 
     // Discovery skips `_templates` and finds `acme/api`
     let discovered = discover_factories(root);
@@ -115,7 +125,10 @@ repositories:
     .unwrap();
     let report = validate_factory(&cyc_a);
     assert!(!report.is_ok());
-    assert!(report.errors.iter().any(|e| e.message.contains("cyclic x-extends")));
+    assert!(report
+        .errors
+        .iter()
+        .any(|e| e.message.contains("cyclic x-extends")));
 }
 
 #[test]

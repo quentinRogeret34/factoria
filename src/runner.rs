@@ -42,6 +42,8 @@ pub struct InteractiveCommand {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub display_command: String,
+    /// Variables the harness needs on top of the profile environment.
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +102,12 @@ pub fn branch_source(task: &str) -> String {
         let rest = w.split("trello.com/c/").nth(1)?;
         let title = rest.split('/').nth(1)?.split(['?', '#']).next()?;
         (!title.is_empty()).then(|| {
-            title.replace("%20", "-").split('%').next().unwrap_or(title).to_string()
+            title
+                .replace("%20", "-")
+                .split('%')
+                .next()
+                .unwrap_or(title)
+                .to_string()
         })
     });
     trello.unwrap_or_else(|| {
@@ -180,7 +187,9 @@ pub fn run_branch_for_repo(
         .or_else(|| factory.repo_default_branch(repo_name).map(str::to_string))
         .map(|b| {
             let remote = format!("origin/{b}");
-            if !git_ref_exists(repo, &format!("{b}^{{commit}}")) && git_ref_exists(repo, &format!("{remote}^{{commit}}")) {
+            if !git_ref_exists(repo, &format!("{b}^{{commit}}"))
+                && git_ref_exists(repo, &format!("{remote}^{{commit}}"))
+            {
                 remote
             } else {
                 b
@@ -218,12 +227,7 @@ pub fn create_worktree(
         .arg(repo_path)
         .args(["rev-parse", "--verify", &rev_spec])
         .output()
-        .with_context(|| {
-            format!(
-                "failed to run git rev-parse in {}",
-                repo_path.display()
-            )
-        })?;
+        .with_context(|| format!("failed to run git rev-parse in {}", repo_path.display()))?;
 
     if !rev_out.status.success() {
         bail!(
@@ -252,12 +256,7 @@ pub fn create_worktree(
         .arg(worktree_dir)
         .arg(target_ref)
         .output()
-        .with_context(|| {
-            format!(
-                "failed to run git worktree add in {}",
-                repo_path.display()
-            )
-        })?;
+        .with_context(|| format!("failed to run git worktree add in {}", repo_path.display()))?;
 
     if !add_out.status.success() {
         bail!(
@@ -323,10 +322,7 @@ pub fn generate_run_config(
     let cache_dir = cache_root.join(&factory.name).join(run_id);
     if cache_dir.exists() {
         fs::remove_dir_all(&cache_dir).with_context(|| {
-            format!(
-                "failed to clean previous cache dir {}",
-                cache_dir.display()
-            )
+            format!("failed to clean previous cache dir {}", cache_dir.display())
         })?;
     }
 
@@ -393,12 +389,30 @@ pub fn generate_run_config(
         }
     });
     fs::write(&mcp_config_path, serde_json::to_string_pretty(&mcp_json)?)?;
+    let gemini_settings = json!({
+        "mcpServers": {
+            "lfactory": {
+                "command": bin_str,
+                "args": ["mcp", "--run", run_id],
+                "timeout": 3600000,
+                "trust": true
+            }
+        }
+    });
+    fs::write(
+        cache_dir.join(GEMINI_SETTINGS_FILE),
+        serde_json::to_string_pretty(&gemini_settings)?,
+    )?;
 
     // 5. settings.json (env timeouts + hooks)
     let settings_path = cache_dir.join("settings.json");
     let hook_cmd = |event: &str| {
         if bin_str.contains(char::is_whitespace) {
-            format!("{} hook {event} --run {}", shell_quote(&bin_str), shell_quote(run_id))
+            format!(
+                "{} hook {event} --run {}",
+                shell_quote(&bin_str),
+                shell_quote(run_id)
+            )
         } else {
             format!("{bin_str} hook {event} --run {run_id}")
         }
@@ -521,16 +535,15 @@ pub fn apply_env(cmd: &mut Command, config: &GeneratedConfig) {
     }
 }
 
-fn append_worker_policy_args(
-    args: &mut Vec<String>,
-    factory: &Factory,
-    worker_name: Option<&str>,
-) {
+fn append_worker_policy_args(args: &mut Vec<String>, factory: &Factory, worker_name: Option<&str>) {
     let worker = resolve_worker(factory, worker_name);
 
-    let model = worker
-        .and_then(|w| w.model.as_deref())
-        .or_else(|| factory.worker_defaults.as_ref().and_then(|d| d.model.as_deref()));
+    let model = worker.and_then(|w| w.model.as_deref()).or_else(|| {
+        factory
+            .worker_defaults
+            .as_ref()
+            .and_then(|d| d.model.as_deref())
+    });
 
     if let Some(m) = model {
         if !m.trim().is_empty() {
@@ -577,13 +590,18 @@ fn append_worker_policy_args(
 pub enum AgentHarness {
     ClaudeCode,
     Antigravity,
+    Codex,
+    Gemini,
+    OpenCode,
     Custom(String),
 }
 
 impl AgentHarness {
     /// `profile` is the launch profile's harness, as `profile_harness` reads it from a run config.
     pub fn resolve(factory: &Factory, worker_name: Option<&str>, profile: Option<&str>) -> Self {
-        let profile = profile.map(str::trim).filter(|v| !v.is_empty() && *v != harness::CLAUDE);
+        let profile = profile
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && *v != harness::CLAUDE);
         let raw = profile
             .or_else(|| resolve_worker(factory, worker_name).and_then(|w| w.harness.as_deref()))
             .or_else(|| {
@@ -597,6 +615,9 @@ impl AgentHarness {
         match raw {
             None | Some("claude") | Some("claude-code") | Some("claude_code") => Self::ClaudeCode,
             Some("agy") | Some("antigravity") => Self::Antigravity,
+            Some("codex") => Self::Codex,
+            Some("gemini") | Some("gemini-cli") => Self::Gemini,
+            Some("opencode") => Self::OpenCode,
             Some(other) => Self::Custom(other.to_string()),
         }
     }
@@ -606,6 +627,9 @@ impl AgentHarness {
         match self {
             Self::ClaudeCode => harness::program_path("claude"),
             Self::Antigravity => harness::program_path("agy"),
+            Self::Codex => harness::program_path("codex"),
+            Self::Gemini => harness::program_path("gemini"),
+            Self::OpenCode => harness::program_path("opencode"),
             Self::Custom(bin) => harness::program_path(bin),
         }
     }
@@ -635,9 +659,29 @@ pub fn prepare_interactive_command(
     let harness = AgentHarness::resolve(factory, None, profile_harness(config));
     let args = match harness {
         AgentHarness::Antigravity => {
-            let system = fs::read_to_string(&config.system_prompt_file).unwrap_or_default();
-            let mut args = vec!["-i".to_string(), format!("{}\n\n{}", system.trim(), task.trim())];
+            let mut args = vec!["-i".to_string(), with_system_prompt(config, task)];
             append_agy_policy_args(&mut args, factory, None, config);
+            args
+        }
+        AgentHarness::Codex => {
+            let mut args = codex_common_args(factory, None, config, false);
+            if !task.trim().is_empty() {
+                args.push(task.to_string());
+            }
+            args
+        }
+        AgentHarness::Gemini => {
+            let mut args = vec!["-i".to_string(), with_system_prompt(config, task)];
+            append_gemini_policy_args(&mut args, factory, None, config);
+            args
+        }
+        AgentHarness::OpenCode => {
+            let mut args = vec![
+                "--standalone".to_string(),
+                "--prompt".to_string(),
+                with_system_prompt(config, task),
+            ];
+            append_opencode_policy_args(&mut args, factory, None);
             args
         }
         _ => {
@@ -656,7 +700,60 @@ pub fn prepare_interactive_command(
         args,
         cwd: worktree.to_path_buf(),
         display_command,
+        env: harness_env(&harness, config),
     }
+}
+
+/// Harnesses without a system-prompt flag get the factory system prompt at the top of the first message.
+fn with_system_prompt(config: &GeneratedConfig, message: &str) -> String {
+    let system = fs::read_to_string(&config.system_prompt_file).unwrap_or_default();
+    format!("{}\n\n{}", system.trim(), message.trim())
+}
+
+const GEMINI_SETTINGS_FILE: &str = "gemini-settings.json";
+
+/// Wires the lfactory MCP server into CLIs that only read MCP servers from their own config.
+pub fn harness_env(harness: &AgentHarness, config: &GeneratedConfig) -> Vec<(String, String)> {
+    match harness {
+        // Gemini CLI has no per-run MCP flag; system settings take precedence over user settings.
+        AgentHarness::Gemini => vec![(
+            "GEMINI_CLI_SYSTEM_SETTINGS_PATH".to_string(),
+            config
+                .cache_dir
+                .join(GEMINI_SETTINGS_FILE)
+                .to_string_lossy()
+                .to_string(),
+        )],
+        AgentHarness::OpenCode => {
+            let mut content = json!({});
+            if let Some((command, args)) = lfactory_mcp_server(config) {
+                let mut cmd = vec![command];
+                cmd.extend(args);
+                content["mcp"] =
+                    json!({ "lfactory": { "type": "local", "command": cmd, "enabled": true } });
+            }
+            if let Some(model) = &config.model {
+                content["model"] = json!(model);
+            }
+            vec![("OPENCODE_CONFIG_CONTENT".to_string(), content.to_string())]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Command and arguments of the lfactory MCP server written to the run's `mcp.json`.
+fn lfactory_mcp_server(config: &GeneratedConfig) -> Option<(String, Vec<String>)> {
+    let raw = fs::read_to_string(&config.mcp_config).ok()?;
+    let json: Value = serde_json::from_str(&raw).ok()?;
+    let server = &json["mcpServers"]["lfactory"];
+    let command = server["command"].as_str()?.to_string();
+    let args = server["args"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str().map(str::to_string))
+        .collect();
+    Some((command, args))
 }
 
 fn build_display_command(worktree: &Path, program: &str, args: &[String]) -> String {
@@ -742,14 +839,34 @@ pub fn run_headless(
         )?;
 
         let harness = AgentHarness::resolve(factory, Some(stage_worker), profile_harness(config));
-        let args = if harness == AgentHarness::Antigravity {
-            agy_headless_args(factory, stage_worker, config, prompt, is_resume.then_some(active_session_id.as_str()))
-        } else {
-            claude_headless_args(factory, stage_cfg, stage_worker, config, prompt, &active_session_id, is_resume)
+        let resume = is_resume.then_some(active_session_id.as_str());
+        let args = match harness {
+            AgentHarness::Antigravity => {
+                agy_headless_args(factory, stage_worker, config, prompt, resume)
+            }
+            AgentHarness::Codex => {
+                codex_headless_args(factory, stage_worker, config, prompt, resume)
+            }
+            AgentHarness::Gemini => {
+                gemini_headless_args(factory, stage_worker, config, prompt, resume)
+            }
+            AgentHarness::OpenCode => {
+                opencode_headless_args(factory, stage_worker, config, prompt, resume)
+            }
+            _ => claude_headless_args(
+                factory,
+                stage_cfg,
+                stage_worker,
+                config,
+                prompt,
+                &active_session_id,
+                is_resume,
+            ),
         };
 
         let mut cmd = Command::new(harness.program());
         apply_env(&mut cmd, config);
+        cmd.envs(harness_env(&harness, config));
         let output = cmd
             .current_dir(worktree)
             .args(&args)
@@ -774,10 +891,12 @@ pub fn run_headless(
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let parsed = if harness == AgentHarness::Antigravity {
-            parse_agy_stream_json(&stdout)
-        } else {
-            parse_stream_json(&stdout)
+        let parsed = match harness {
+            AgentHarness::Antigravity => parse_agy_stream_json(&stdout),
+            AgentHarness::Codex => parse_codex_json(&stdout),
+            AgentHarness::Gemini => parse_gemini_stream_json(&stdout),
+            AgentHarness::OpenCode => parse_opencode_json(&stdout),
+            _ => parse_stream_json(&stdout),
         };
         let parsed_stream = parsed.with_context(|| {
             format!(
@@ -923,7 +1042,14 @@ fn claude_headless_args(
         "--append-system-prompt-file".to_string(),
         config.system_prompt_file.to_string_lossy().to_string(),
     ];
-    args.push(if is_resume { "--resume" } else { "--session-id" }.to_string());
+    args.push(
+        if is_resume {
+            "--resume"
+        } else {
+            "--session-id"
+        }
+        .to_string(),
+    );
     args.push(session_id.to_string());
     append_worker_policy_args(&mut args, factory, Some(stage_worker));
     if let Some(model) = stage.model() {
@@ -948,10 +1074,7 @@ fn agy_headless_args(
 ) -> Vec<String> {
     let prompt = match resume {
         Some(_) => prompt,
-        None => {
-            let system = fs::read_to_string(&config.system_prompt_file).unwrap_or_default();
-            format!("{}\n\n{prompt}", system.trim())
-        }
+        None => with_system_prompt(config, &prompt),
     };
     let mut args = vec![
         "-p".to_string(),
@@ -965,6 +1088,156 @@ fn agy_headless_args(
     }
     append_agy_policy_args(&mut args, factory, Some(stage_worker), config);
     args
+}
+
+/// `codex exec` options go before `resume`; `-c` values are parsed as TOML, which accepts JSON strings and arrays.
+fn codex_headless_args(
+    factory: &Factory,
+    stage_worker: &str,
+    config: &GeneratedConfig,
+    prompt: String,
+    resume: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
+        "exec".to_string(),
+        "--json".to_string(),
+        "--skip-git-repo-check".to_string(),
+    ];
+    args.extend(codex_common_args(factory, Some(stage_worker), config, true));
+    if let Some(id) = resume {
+        args.push("resume".to_string());
+        args.push(id.to_string());
+    }
+    args.push(prompt);
+    args
+}
+
+fn codex_common_args(
+    factory: &Factory,
+    worker_name: Option<&str>,
+    config: &GeneratedConfig,
+    headless: bool,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    let system = fs::read_to_string(&config.system_prompt_file).unwrap_or_default();
+    if !system.trim().is_empty() {
+        args.push("-c".to_string());
+        args.push(format!("developer_instructions={}", json!(system.trim())));
+    }
+    if let Some((command, server_args)) = lfactory_mcp_server(config) {
+        args.push("-c".to_string());
+        args.push(format!("mcp_servers.lfactory.command={}", json!(command)));
+        args.push("-c".to_string());
+        args.push(format!("mcp_servers.lfactory.args={}", json!(server_args)));
+        args.push("-c".to_string());
+        args.push("mcp_servers.lfactory.tool_timeout_sec=3600".to_string());
+    }
+    if let Some(model) = &config.model {
+        args.push("-m".to_string());
+        args.push(model.clone());
+    }
+    // `codex exec` defaults to a read-only sandbox, which cannot implement anything.
+    match permission_mode(factory, worker_name) {
+        Some("plan") => args.extend(["--sandbox".to_string(), "read-only".to_string()]),
+        Some("bypassPermissions") => {
+            args.push("--dangerously-bypass-approvals-and-sandbox".to_string())
+        }
+        Some("acceptEdits") | Some("auto") => {
+            args.extend(["--sandbox".to_string(), "workspace-write".to_string()])
+        }
+        _ if headless => args.extend(["--sandbox".to_string(), "workspace-write".to_string()]),
+        _ => {}
+    }
+    args
+}
+
+fn gemini_headless_args(
+    factory: &Factory,
+    stage_worker: &str,
+    config: &GeneratedConfig,
+    prompt: String,
+    resume: Option<&str>,
+) -> Vec<String> {
+    let prompt = match resume {
+        Some(_) => prompt,
+        None => with_system_prompt(config, &prompt),
+    };
+    let mut args = vec![
+        "-p".to_string(),
+        prompt,
+        "--output-format".to_string(),
+        "stream-json".to_string(),
+    ];
+    if let Some(id) = resume {
+        args.push("--resume".to_string());
+        args.push(id.to_string());
+    }
+    append_gemini_policy_args(&mut args, factory, Some(stage_worker), config);
+    args
+}
+
+/// A run worktree is a fresh folder, so Gemini CLI's folder-trust prompt is skipped.
+fn append_gemini_policy_args(
+    args: &mut Vec<String>,
+    factory: &Factory,
+    worker_name: Option<&str>,
+    config: &GeneratedConfig,
+) {
+    args.push("--skip-trust".to_string());
+    if let Some(model) = &config.model {
+        args.push("-m".to_string());
+        args.push(model.clone());
+    }
+    let mode = match permission_mode(factory, worker_name) {
+        Some("acceptEdits") | Some("auto") => Some("auto_edit"),
+        Some("plan") => Some("plan"),
+        Some("bypassPermissions") => Some("yolo"),
+        _ => None,
+    };
+    if let Some(mode) = mode {
+        args.push("--approval-mode".to_string());
+        args.push(mode.to_string());
+    }
+}
+
+/// `--standalone` makes OpenCode read `OPENCODE_CONFIG_CONTENT` instead of reusing its background service.
+fn opencode_headless_args(
+    factory: &Factory,
+    stage_worker: &str,
+    config: &GeneratedConfig,
+    prompt: String,
+    resume: Option<&str>,
+) -> Vec<String> {
+    let prompt = match resume {
+        Some(_) => prompt,
+        None => with_system_prompt(config, &prompt),
+    };
+    let mut args = vec![
+        "run".to_string(),
+        "--format".to_string(),
+        "json".to_string(),
+        "--standalone".to_string(),
+    ];
+    if let Some(id) = resume {
+        args.push("--session".to_string());
+        args.push(id.to_string());
+    }
+    append_opencode_policy_args(&mut args, factory, Some(stage_worker));
+    args.push(prompt);
+    args
+}
+
+fn append_opencode_policy_args(
+    args: &mut Vec<String>,
+    factory: &Factory,
+    worker_name: Option<&str>,
+) {
+    if matches!(
+        permission_mode(factory, worker_name),
+        Some("acceptEdits") | Some("auto") | Some("bypassPermissions")
+    ) {
+        args.push("--auto".to_string());
+    }
 }
 
 /// Factory models name Claude models, so only the profile's model reaches `agy`.
@@ -1056,9 +1329,8 @@ fn resolve_factory_path(factory: &Factory, path: &Path) -> PathBuf {
 fn render_skill_markdown(factory: &Factory, skill_name: &str, skill: &SkillDoc) -> Result<String> {
     let full_path = resolve_factory_path(factory, &skill.source_file);
     if full_path.is_file() {
-        let raw = fs::read_to_string(&full_path).with_context(|| {
-            format!("failed to read skill file {}", full_path.display())
-        })?;
+        let raw = fs::read_to_string(&full_path)
+            .with_context(|| format!("failed to read skill file {}", full_path.display()))?;
         return Ok(ensure_frontmatter_fields(
             &raw,
             skill_name,
@@ -1066,10 +1338,7 @@ fn render_skill_markdown(factory: &Factory, skill_name: &str, skill: &SkillDoc) 
         ));
     }
 
-    let desc = skill
-        .description
-        .as_deref()
-        .unwrap_or("Factory skill");
+    let desc = skill.description.as_deref().unwrap_or("Factory skill");
     Ok(format!(
         "---\nname: {}\ndescription: {}\n---\n{}\n",
         yaml_scalar(skill_name),
@@ -1078,15 +1347,15 @@ fn render_skill_markdown(factory: &Factory, skill_name: &str, skill: &SkillDoc) 
     ))
 }
 
-fn render_agent_markdown(factory: &Factory, worker_name: &str, worker: &WorkerDoc) -> Result<String> {
+fn render_agent_markdown(
+    factory: &Factory,
+    worker_name: &str,
+    worker: &WorkerDoc,
+) -> Result<String> {
     let full_path = resolve_factory_path(factory, &worker.source_file);
     if full_path.is_file() {
-        let raw = fs::read_to_string(&full_path).with_context(|| {
-            format!(
-                "failed to read worker file {}",
-                full_path.display()
-            )
-        })?;
+        let raw = fs::read_to_string(&full_path)
+            .with_context(|| format!("failed to read worker file {}", full_path.display()))?;
         return Ok(ensure_frontmatter_fields(
             &raw,
             worker_name,
@@ -1471,7 +1740,10 @@ fn parse_agy_stream_json(stdout: &str) -> Result<ParsedStreamJson> {
                 let res = &val["result"];
                 let status = res["status"].as_str().unwrap_or_default();
                 if status != "SUCCESS" {
-                    let detail = res["error"].as_str().or(res["response"].as_str()).unwrap_or(status);
+                    let detail = res["error"]
+                        .as_str()
+                        .or(res["response"].as_str())
+                        .unwrap_or(status);
                     bail!("agy stream-json error: {detail}");
                 }
                 if let Some(text) = res["response"].as_str() {
@@ -1491,6 +1763,129 @@ fn parse_agy_stream_json(stdout: &str) -> Result<ParsedStreamJson> {
     if parsed.result_text.trim().is_empty() {
         parsed.result_text = streamed;
     }
+    Ok(parsed)
+}
+
+/// `codex exec --json`: `thread.started` with the thread id, `item.completed` items (the answer is in
+/// `agent_message` items), `turn.completed` with token usage and `turn.failed` on failure. `error` events also
+/// report retried stream errors, so only `turn.failed` ends the stage.
+fn parse_codex_json(stdout: &str) -> Result<ParsedStreamJson> {
+    let mut parsed = ParsedStreamJson::default();
+    let mut messages: Vec<String> = Vec::new();
+    let mut saw_any_json = false;
+    for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Ok(val) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        saw_any_json = true;
+        match val["type"].as_str() {
+            Some("thread.started") => {
+                if let Some(id) = val["thread_id"].as_str() {
+                    parsed.session_id = Some(id.to_string());
+                }
+            }
+            Some("item.completed") if val["item"]["type"].as_str() == Some("agent_message") => {
+                if let Some(text) = val["item"]["text"].as_str() {
+                    messages.push(text.to_string());
+                }
+            }
+            Some("turn.completed") => {
+                let usage = &val["usage"];
+                parsed.tokens_in += usage["input_tokens"].as_u64().unwrap_or(0);
+                parsed.tokens_out += usage["output_tokens"].as_u64().unwrap_or(0);
+            }
+            Some("turn.failed") => {
+                let detail = val["error"]["message"].as_str().unwrap_or("turn failed");
+                bail!("codex json error: {detail}");
+            }
+            _ => {}
+        }
+    }
+    if !saw_any_json {
+        bail!("no valid JSON events found in codex json output");
+    }
+    parsed.result_text = messages.join("\n");
+    Ok(parsed)
+}
+
+/// `gemini -p --output-format stream-json`: `init` with the session id, assistant `message` deltas and a
+/// `result` event with the status and token stats.
+fn parse_gemini_stream_json(stdout: &str) -> Result<ParsedStreamJson> {
+    let mut parsed = ParsedStreamJson::default();
+    let mut saw_any_json = false;
+    for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Ok(val) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        saw_any_json = true;
+        match val["type"].as_str() {
+            Some("init") => {
+                if let Some(id) = val["session_id"].as_str() {
+                    parsed.session_id = Some(id.to_string());
+                }
+            }
+            Some("message") if val["role"].as_str() == Some("assistant") => {
+                if let Some(text) = val["content"].as_str() {
+                    parsed.result_text.push_str(text);
+                }
+            }
+            Some("result") => {
+                if val["status"].as_str() != Some("success") {
+                    let detail = val["error"]["message"].as_str().unwrap_or("run failed");
+                    bail!("gemini stream-json error: {detail}");
+                }
+                parsed.tokens_in = val["stats"]["input_tokens"].as_u64().unwrap_or(0);
+                parsed.tokens_out = val["stats"]["output_tokens"].as_u64().unwrap_or(0);
+            }
+            _ => {}
+        }
+    }
+    if !saw_any_json {
+        bail!("no valid JSON events found in gemini stream-json output");
+    }
+    Ok(parsed)
+}
+
+/// `opencode run --format json`: `text` parts, one `step_finish` per model step with its tokens and
+/// cost, and `error` events. Every event carries the `sessionID`.
+fn parse_opencode_json(stdout: &str) -> Result<ParsedStreamJson> {
+    let mut parsed = ParsedStreamJson::default();
+    let mut texts: Vec<String> = Vec::new();
+    let mut saw_any_json = false;
+    for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Ok(val) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        saw_any_json = true;
+        if let Some(id) = val["sessionID"].as_str() {
+            parsed.session_id = Some(id.to_string());
+        }
+        match val["type"].as_str() {
+            Some("text") => {
+                if let Some(text) = val["part"]["text"].as_str() {
+                    texts.push(text.to_string());
+                }
+            }
+            Some("step_finish") => {
+                let part = &val["part"];
+                let tokens = &part["tokens"];
+                parsed.tokens_in += tokens["input"].as_u64().unwrap_or(0)
+                    + tokens["cache"]["read"].as_u64().unwrap_or(0);
+                parsed.tokens_out += tokens["output"].as_u64().unwrap_or(0)
+                    + tokens["reasoning"].as_u64().unwrap_or(0);
+                parsed.cost_usd += part["cost"].as_f64().unwrap_or(0.0);
+            }
+            Some("error") => {
+                let detail = val["error"]["message"].as_str().unwrap_or("run failed");
+                bail!("opencode json error: {detail}");
+            }
+            _ => {}
+        }
+    }
+    if !saw_any_json {
+        bail!("no valid JSON events found in opencode json output");
+    }
+    parsed.result_text = texts.join("\n");
     Ok(parsed)
 }
 
@@ -1645,8 +2040,9 @@ fn detect_transcript_path(
 
 fn shell_quote(s: &str) -> String {
     if !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '=' | ','))
+        && s.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '=' | ',')
+        })
     {
         s.to_string()
     } else {
@@ -1675,7 +2071,111 @@ mod tests {
         assert_eq!(parsed.session_id.as_deref(), Some("c-1"));
         assert_eq!(parsed.result_text, "ok\n");
         assert_eq!((parsed.tokens_in, parsed.tokens_out), (10, 5));
-        assert!(parse_agy_stream_json(r#"{"event":"result","result":{"status":"ERROR","error":"quota"}}"#).is_err());
+        assert!(parse_agy_stream_json(
+            r#"{"event":"result","result":{"status":"ERROR","error":"quota"}}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn headless_args_resume_each_harness_session() {
+        let factory = crate::ofs::load_factory(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lamy"),
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let config = generate_run_config(
+            &factory,
+            "run-1",
+            "s",
+            Path::new("/bin/lfactory"),
+            dir.path(),
+        )
+        .unwrap();
+
+        let first = codex_headless_args(&factory, "implementer", &config, "go".into(), None);
+        assert_eq!(&first[..3], &["exec", "--json", "--skip-git-repo-check"]);
+        assert!(first
+            .windows(2)
+            .any(|w| w[0] == "--sandbox" && w[1] == "workspace-write"));
+        assert_eq!(first.last().map(String::as_str), Some("go"));
+        let resumed =
+            codex_headless_args(&factory, "implementer", &config, "next".into(), Some("t-1"));
+        assert_eq!(&resumed[resumed.len() - 3..], &["resume", "t-1", "next"]);
+
+        let gemini = gemini_headless_args(&factory, "implementer", &config, "go".into(), None);
+        assert!(gemini[1].contains("Lamy") && gemini[1].ends_with("go"));
+        let gemini =
+            gemini_headless_args(&factory, "implementer", &config, "next".into(), Some("s-1"));
+        assert_eq!(gemini[1], "next");
+        assert!(gemini
+            .windows(2)
+            .any(|w| w[0] == "--resume" && w[1] == "s-1"));
+
+        let opencode = opencode_headless_args(
+            &factory,
+            "implementer",
+            &config,
+            "next".into(),
+            Some("ses_1"),
+        );
+        assert_eq!(&opencode[..4], &["run", "--format", "json", "--standalone"]);
+        assert!(opencode
+            .windows(2)
+            .any(|w| w[0] == "--session" && w[1] == "ses_1"));
+        assert_eq!(opencode.last().map(String::as_str), Some("next"));
+    }
+
+    #[test]
+    fn parses_codex_json() {
+        let out = r#"{"type":"thread.started","thread_id":"t-1"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"ls"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"{\"outputs\":\"ok\",\"next\":\"end\"}"}}
+{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":80,"output_tokens":7}}"#;
+        let parsed = parse_codex_json(out).unwrap();
+        assert_eq!(parsed.session_id.as_deref(), Some("t-1"));
+        assert_eq!((parsed.tokens_in, parsed.tokens_out), (100, 7));
+        assert_eq!(
+            parse_stage_decision(&parsed.result_text).unwrap().next,
+            "end"
+        );
+        assert!(parse_codex_json(r#"{"type":"turn.failed","error":{"message":"quota"}}"#).is_err());
+    }
+
+    #[test]
+    fn parses_gemini_stream_json() {
+        let out = r#"{"type":"init","timestamp":"t","session_id":"s-1","model":"m"}
+{"type":"message","role":"user","content":"hi"}
+{"type":"message","role":"assistant","content":"o","delta":true}
+{"type":"message","role":"assistant","content":"k","delta":true}
+{"type":"result","status":"success","stats":{"total_tokens":15,"input_tokens":10,"output_tokens":5}}"#;
+        let parsed = parse_gemini_stream_json(out).unwrap();
+        assert_eq!(parsed.session_id.as_deref(), Some("s-1"));
+        assert_eq!(parsed.result_text, "ok");
+        assert_eq!((parsed.tokens_in, parsed.tokens_out), (10, 5));
+        assert!(parse_gemini_stream_json(
+            r#"{"type":"result","status":"error","error":{"type":"x","message":"auth"}}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn parses_opencode_json() {
+        let out = r#"{"type":"step_start","timestamp":1,"sessionID":"ses_1","part":{}}
+{"type":"text","timestamp":2,"sessionID":"ses_1","part":{"type":"text","text":"done"}}
+{"type":"step_finish","timestamp":3,"sessionID":"ses_1","part":{"type":"step-finish","cost":0.01,"tokens":{"input":20,"output":4,"reasoning":1,"cache":{"read":5,"write":0}}}}
+{"type":"step_finish","timestamp":4,"sessionID":"ses_1","part":{"type":"step-finish","cost":0.02,"tokens":{"input":30,"output":6}}}"#;
+        let parsed = parse_opencode_json(out).unwrap();
+        assert_eq!(parsed.session_id.as_deref(), Some("ses_1"));
+        assert_eq!(parsed.result_text, "done");
+        assert_eq!((parsed.tokens_in, parsed.tokens_out), (55, 11));
+        assert!((parsed.cost_usd - 0.03).abs() < 1e-9);
+        let err = r#"{"type":"error","sessionID":"ses_1","error":{"type":"provider.auth","message":"This API key has expired."}}"#;
+        assert!(parse_opencode_json(err)
+            .unwrap_err()
+            .to_string()
+            .contains("expired"));
     }
 
     #[test]
@@ -1685,12 +2185,18 @@ mod tests {
             "migrate-billing-sql-doctrine-orm"
         );
         assert_eq!(slugify_branch("   ---   "), "task");
-        assert_eq!(slugify_branch("Résoudre l'export à SAP"), "resoudre-l-export-a-sap");
+        assert_eq!(
+            slugify_branch("Résoudre l'export à SAP"),
+            "resoudre-l-export-a-sap"
+        );
         assert_eq!(
             branch_source("Résous ce ticket https://trello.com/c/BIdGFVc6/429-redirections-changer-lexport-par-un-export-xlsx"),
             "429-redirections-changer-lexport-par-un-export-xlsx"
         );
-        assert_eq!(branch_source("Fix https://trello.com/c/bidgfvc6 le tri"), "Fix le tri");
+        assert_eq!(
+            branch_source("Fix https://trello.com/c/bidgfvc6 le tri"),
+            "Fix le tri"
+        );
         let long = slugify_branch(&"a".repeat(80));
         assert!(long.len() <= 48);
     }

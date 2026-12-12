@@ -111,7 +111,11 @@ pub fn time(ctx: &Context) -> f32 {
 pub fn status_dot(ctx: &Context, painter: &Painter, center: Pos2, color: Color32, live: bool) {
     if live {
         let p = pulse(ctx, 1.6);
-        painter.circle_filled(center, 3.5 + 5.0 * p, theme::alpha(color, (70.0 * (1.0 - p)) as u8));
+        painter.circle_filled(
+            center,
+            3.5 + 5.0 * p,
+            theme::alpha(color, (70.0 * (1.0 - p)) as u8),
+        );
     }
     painter.circle_filled(center, 3.5, color);
 }
@@ -150,7 +154,10 @@ pub fn area_chart(
         mesh.add_triangle(a + 1, a + 3, a + 2);
     }
     painter.add(Shape::mesh(mesh));
-    painter.add(PathShape::line(visible.clone(), Stroke::new(1.8_f32, color)));
+    painter.add(PathShape::line(
+        visible.clone(),
+        Stroke::new(1.8_f32, color),
+    ));
 
     if let Some(i) = marker {
         if i < pts.len() && progress >= 0.999 {
@@ -232,13 +239,7 @@ pub fn bar(painter: &Painter, rect: Rect, ratio: f32, color: Color32) {
 }
 
 /// Cubic edge between two points; `flow` animates dashes and particles towards `to`.
-pub fn edge(
-    painter: &Painter,
-    points: [Pos2; 4],
-    color: Color32,
-    width: f32,
-    flow: Option<f32>,
-) {
+pub fn edge(painter: &Painter, points: [Pos2; 4], color: Color32, width: f32, flow: Option<f32>) {
     let curve =
         CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, PathStroke::NONE);
     let poly = curve.flatten(Some(0.5));
@@ -248,7 +249,10 @@ pub fn edge(
         return;
     };
 
-    painter.add(PathShape::line(poly.clone(), Stroke::new(width, theme::alpha(color, 60))));
+    painter.add(PathShape::line(
+        poly.clone(),
+        Stroke::new(width, theme::alpha(color, 60)),
+    ));
     let dash = 8.0;
     let gap = 7.0;
     let offset = (t * 40.0) % (dash + gap);
@@ -319,7 +323,11 @@ mod tests {
 
     #[test]
     fn clip_polyline_stops_at_progress() {
-        let pts = vec![Pos2::new(0.0, 0.0), Pos2::new(10.0, 0.0), Pos2::new(20.0, 10.0)];
+        let pts = vec![
+            Pos2::new(0.0, 0.0),
+            Pos2::new(10.0, 0.0),
+            Pos2::new(20.0, 10.0),
+        ];
         let half = clip_polyline(&pts, 0.5);
         assert_eq!(half.len(), 2);
         assert_eq!(half[1], Pos2::new(10.0, 0.0));

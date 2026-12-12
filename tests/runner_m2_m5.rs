@@ -94,7 +94,11 @@ fn m2_worktree_config_plugin_and_interactive_launch_zero_client_writes() {
     let (_repo_tmp, repo_path) = init_temp_git_repo();
     let work_tmp = TempDir::new().expect("create work tempdir");
 
-    let worktree_dir = work_tmp.path().join("worktrees").join("lamy").join("run-42");
+    let worktree_dir = work_tmp
+        .path()
+        .join("worktrees")
+        .join("lamy")
+        .join("run-42");
     let cache_root = work_tmp.path().join("cache");
 
     let branch = format!("lfactory/{}", slugify_branch("Migrate billing SQL to ORM"));
@@ -107,7 +111,7 @@ fn m2_worktree_config_plugin_and_interactive_launch_zero_client_writes() {
     // Generate run config (plugin, mcp.json, settings.json, system-prompt.md)
     let lfactory_bin = Path::new("/usr/local/bin/lfactory");
     let session_id = "11111111-2222-4333-8444-555555555555";
-    let cfg = generate_run_config(&factory, "run-42", session_id, lfactory_bin, &cache_root)
+    let mut cfg = generate_run_config(&factory, "run-42", session_id, lfactory_bin, &cache_root)
         .expect("generate_run_config");
 
     // Verify plugin layout
@@ -206,19 +210,93 @@ fn m2_worktree_config_plugin_and_interactive_launch_zero_client_writes() {
         &worktree_dir,
         &cfg,
     );
-    assert!(cmd.program == "claude" || cmd.program.ends_with("/claude"), "{}", cmd.program);
+    assert!(
+        cmd.program == "claude" || cmd.program.ends_with("/claude"),
+        "{}",
+        cmd.program
+    );
     assert_eq!(cmd.cwd, worktree_dir);
     assert!(cmd.args.contains(&"--session-id".to_string()));
     assert!(cmd.args.contains(&session_id.to_string()));
     assert!(cmd.args.contains(&"--plugin-dir".to_string()));
     assert!(cmd.args.contains(&"--mcp-config".to_string()));
     assert!(cmd.args.contains(&"--settings".to_string()));
-    assert!(cmd.args.contains(&"--append-system-prompt-file".to_string()));
-    assert_eq!(cmd.args.last().map(String::as_str), Some("Migrate billing repo"));
+    assert!(cmd
+        .args
+        .contains(&"--append-system-prompt-file".to_string()));
+    assert_eq!(
+        cmd.args.last().map(String::as_str),
+        Some("Migrate billing repo")
+    );
     assert!(cmd.display_command.contains("cd "));
     assert!(cmd.display_command.contains("claude "));
     assert!(cmd.display_command.contains("--plugin-dir"));
     assert!(cmd.display_command.contains("Migrate billing repo"));
+    assert!(cmd.env.is_empty());
+
+    // Other agent CLIs get the factory system prompt, the lfactory MCP server and the profile model.
+    cfg.model = Some("test-model".to_string());
+    let launch = |cfg: &lfactory::runner::GeneratedConfig, harness: &str| {
+        let mut cfg = cfg.clone();
+        cfg.env = vec![("LFACTORY_HARNESS".to_string(), harness.to_string())];
+        prepare_interactive_command(
+            &factory,
+            "run-42",
+            session_id,
+            "Migrate billing repo",
+            &worktree_dir,
+            &cfg,
+        )
+    };
+
+    let codex = launch(&cfg, "codex");
+    assert!(codex.program.ends_with("codex"), "{}", codex.program);
+    assert!(codex
+        .args
+        .iter()
+        .any(|a| a.starts_with("developer_instructions=") && a.contains("Lamy")));
+    assert!(codex
+        .args
+        .contains(&r#"mcp_servers.lfactory.command="/usr/local/bin/lfactory""#.to_string()));
+    assert!(codex
+        .args
+        .contains(&r#"mcp_servers.lfactory.args=["mcp","--run","run-42"]"#.to_string()));
+    assert!(codex
+        .args
+        .windows(2)
+        .any(|w| w[0] == "-m" && w[1] == "test-model"));
+    assert_eq!(
+        codex.args.last().map(String::as_str),
+        Some("Migrate billing repo")
+    );
+
+    let gemini = launch(&cfg, "gemini");
+    assert_eq!(gemini.args[0], "-i");
+    assert!(gemini.args[1].contains("You are the foreman for the Lamy factory."));
+    assert!(gemini.args[1].ends_with("Migrate billing repo"));
+    assert!(gemini.args.contains(&"--skip-trust".to_string()));
+    let (key, path) = &gemini.env[0];
+    assert_eq!(key, "GEMINI_CLI_SYSTEM_SETTINGS_PATH");
+    let gemini_settings: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        gemini_settings["mcpServers"]["lfactory"]["command"],
+        "/usr/local/bin/lfactory"
+    );
+    assert_eq!(gemini_settings["mcpServers"]["lfactory"]["trust"], true);
+
+    let opencode = launch(&cfg, "opencode");
+    assert_eq!(
+        &opencode.args[..2],
+        &["--standalone".to_string(), "--prompt".to_string()]
+    );
+    let (key, content) = &opencode.env[0];
+    assert_eq!(key, "OPENCODE_CONFIG_CONTENT");
+    let content: Value = serde_json::from_str(content).unwrap();
+    assert_eq!(
+        content["mcp"]["lfactory"]["command"],
+        serde_json::json!(["/usr/local/bin/lfactory", "mcp", "--run", "run-42"])
+    );
+    assert_eq!(content["model"], "test-model");
 
     // HARD CONSTRAINT: zero writes in the target client repo!
     let status_out = run_git(&repo_path, &["status", "--porcelain"]);
@@ -332,7 +410,9 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"%s"
         .map(ToString::to_string)
         .collect();
     assert_eq!(log_lines.len(), 4);
-    assert!(log_lines[0].starts_with("characterize|session-id|aaaa1111-bbbb-4ccc-8ddd-eeeeeeeeeeee"));
+    assert!(
+        log_lines[0].starts_with("characterize|session-id|aaaa1111-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+    );
     assert!(log_lines[1].starts_with("migrate|resume|aaaa1111-bbbb-4ccc-8ddd-eeeeeeeeeeee"));
     assert!(log_lines[2].starts_with("verify|resume|aaaa1111-bbbb-4ccc-8ddd-eeeeeeeeeeee"));
     assert!(log_lines[3].starts_with("handoff|session-id|"));
@@ -391,7 +471,7 @@ fn m5_headless_runner_rejects_invalid_transition() {
     write_executable(
         &fake_claude,
         r#"#!/bin/sh
-printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"{\"outputs\":\"bad\",\"next\":\"handoff\",\"reason\":\"skip\"}","total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":5}}\n'
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"{\\\"outputs\\\":\\\"bad\\\",\\\"next\\\":\\\"handoff\\\",\\\"reason\\\":\\\"skip\\\"}","total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":5}}\n'
 "#,
     );
 
@@ -408,8 +488,14 @@ printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1",
     .expect_err("invalid transition characterize -> handoff should fail");
 
     let msg = format!("{err:#}");
-    assert!(msg.contains("invalid transition"), "unexpected error: {msg}");
-    assert!(msg.contains("migrate"), "should list allowed stage 'migrate': {msg}");
+    assert!(
+        msg.contains("invalid transition"),
+        "unexpected error: {msg}"
+    );
+    assert!(
+        msg.contains("migrate"),
+        "should list allowed stage 'migrate': {msg}"
+    );
 
     remove_worktree(&repo_path, &worktree_dir).expect("remove_worktree");
 }
@@ -426,10 +512,26 @@ fn run_branch_uses_prefix_and_default_branch() {
     assert_eq!(branch, "feat/migrate-city");
     assert_eq!(base.as_deref(), Some("staging"));
 
-    let (_, base) = run_branch(&factory, &repo, "Migrate City", run_id, Some("main"), "feat", None);
+    let (_, base) = run_branch(
+        &factory,
+        &repo,
+        "Migrate City",
+        run_id,
+        Some("main"),
+        "feat",
+        None,
+    );
     assert_eq!(base.as_deref(), Some("main"));
 
-    let (branch, _) = run_branch(&factory, &repo, "ignored", run_id, None, "fix", Some("fix/Tri SAP"));
+    let (branch, _) = run_branch(
+        &factory,
+        &repo,
+        "ignored",
+        run_id,
+        None,
+        "fix",
+        Some("fix/Tri SAP"),
+    );
     assert_eq!(branch, "fix/tri-sap");
     run_git(&repo, &["branch", "chore/migrate-city"]);
     let (branch, _) = run_branch(&factory, &repo, "Migrate City", run_id, None, "chore", None);

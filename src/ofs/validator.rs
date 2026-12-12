@@ -329,10 +329,12 @@ fn load_and_validate_inner(
                 inherited_blueprints.insert(k, bp);
             }
             if let Some(wd) = parent.worker_defaults {
-                inherited_worker_defaults = Some(merge_worker_defaults(inherited_worker_defaults, wd));
+                inherited_worker_defaults =
+                    Some(merge_worker_defaults(inherited_worker_defaults, wd));
             }
             if let Some(sd) = parent.scorer_defaults {
-                inherited_scorer_defaults = Some(merge_scorer_defaults(inherited_scorer_defaults, sd));
+                inherited_scorer_defaults =
+                    Some(merge_scorer_defaults(inherited_scorer_defaults, sd));
             }
             if let Some(gov) = parent.governance {
                 inherited_governance = Some(merge_governance(inherited_governance, gov));
@@ -355,13 +357,7 @@ fn load_and_validate_inner(
         || !raw_factory.x_blueprints.is_empty()
         || inherited_blueprint.is_some()
         || !inherited_blueprints.is_empty();
-    let local_workers = load_workers(
-        root,
-        &repo_names,
-        &skills,
-        has_blueprint,
-        &mut errors,
-    );
+    let local_workers = load_workers(root, &repo_names, &skills, has_blueprint, &mut errors);
     let mut workers = inherited_workers;
     workers.extend(local_workers);
 
@@ -793,8 +789,15 @@ fn load_workers(
         };
 
         if let Some(role) = raw_fm.worker_role.as_deref() {
-            const ROLES: [&str; 7] =
-                ["foreman", "triage", "spec", "implement", "review", "verify", "custom"];
+            const ROLES: [&str; 7] = [
+                "foreman",
+                "triage",
+                "spec",
+                "implement",
+                "review",
+                "verify",
+                "custom",
+            ];
             if !ROLES.contains(&role) {
                 errors.push(ValidationError {
                     file: rel_file.clone(),
@@ -826,9 +829,7 @@ fn load_workers(
                 errors.push(ValidationError {
                     file: rel_file.clone(),
                     line: fm_idx.line_of(&format!("requiredRepos[{i}]")),
-                    message: format!(
-                        "worker '{slug}' references unknown requiredRepo '{repo}'"
-                    ),
+                    message: format!("worker '{slug}' references unknown requiredRepo '{repo}'"),
                 });
             }
         }
@@ -850,9 +851,7 @@ fn load_workers(
                 errors.push(ValidationError {
                     file: rel_file.clone(),
                     line: fm_idx.line_of(&format!("skills[{i}]")),
-                    message: format!(
-                        "worker '{slug}' references unknown skill '{skill_name}'"
-                    ),
+                    message: format!("worker '{slug}' references unknown skill '{skill_name}'"),
                 });
             }
         }
@@ -1215,11 +1214,14 @@ fn load_blueprint_and_stages(
                                 });
                             }
                         }
-                        RawTransitionItem::Conditional { stage: target, when, .. } => {
+                        RawTransitionItem::Conditional {
+                            stage: target,
+                            when,
+                            ..
+                        } => {
                             if target != "end" && !stage_names.contains(target) {
-                                let line = meta
-                                    .line_idx
-                                    .line_of(&path_for(&format!("to[{i}].stage")));
+                                let line =
+                                    meta.line_idx.line_of(&path_for(&format!("to[{i}].stage")));
                                 errors.push(ValidationError {
                                     file: meta.source_file.clone(),
                                     line,
@@ -1298,12 +1300,7 @@ fn load_blueprint_and_stages(
     })
 }
 
-fn validate_stage_name(
-    name: &str,
-    file: &Path,
-    line: usize,
-    errors: &mut Vec<ValidationError>,
-) {
+fn validate_stage_name(name: &str, file: &Path, line: usize, errors: &mut Vec<ValidationError>) {
     if matches!(name, "start" | "end" | "foreman") || name.contains('/') || name.trim().is_empty() {
         errors.push(ValidationError {
             file: file.to_path_buf(),
@@ -1846,9 +1843,7 @@ fn load_benchmark_task(
             errors.push(ValidationError {
                 file: rel_path.to_path_buf(),
                 line: idx.line_of("repository"),
-                message: format!(
-                    "benchmark task '{slug}' references unknown repository '{repo}'"
-                ),
+                message: format!("benchmark task '{slug}' references unknown repository '{repo}'"),
             });
         }
     }
@@ -1897,9 +1892,7 @@ fn load_benchmark_task(
 
 fn sorted_dir_entries(dir: &Path) -> Vec<PathBuf> {
     let mut entries: Vec<PathBuf> = match fs::read_dir(dir) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .collect(),
+        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
         Err(_) => Vec::new(),
     };
     entries.sort();

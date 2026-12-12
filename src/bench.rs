@@ -307,13 +307,8 @@ pub fn run_benchmark_suite_with_profile(
         let mut wt_guard =
             BenchWorktreeGuard::new(target_repo.clone(), wt_info.path.clone(), branch);
 
-        let mut gen_cfg = runner::generate_run_config(
-            &factory,
-            &run_id,
-            &session_id,
-            lfactory_bin,
-            cache_root,
-        )?;
+        let mut gen_cfg =
+            runner::generate_run_config(&factory, &run_id, &session_id, lfactory_bin, cache_root)?;
         gen_cfg.env = env.to_vec();
         gen_cfg.model = model_override
             .map(str::trim)
@@ -413,8 +408,12 @@ pub fn format_comparison_table(a: &BenchSuiteResult, b: &BenchSuiteResult) -> St
         let ra = a_map.get(task).copied();
         let rb = b_map.get(task).copied();
 
-        let (sa, ma, ca) = ra.map(|r| (r.score, r.max, r.cost_usd)).unwrap_or((0.0, 0.0, 0.0));
-        let (sb, mb, cb) = rb.map(|r| (r.score, r.max, r.cost_usd)).unwrap_or((0.0, 0.0, 0.0));
+        let (sa, ma, ca) = ra
+            .map(|r| (r.score, r.max, r.cost_usd))
+            .unwrap_or((0.0, 0.0, 0.0));
+        let (sb, mb, cb) = rb
+            .map(|r| (r.score, r.max, r.cost_usd))
+            .unwrap_or((0.0, 0.0, 0.0));
 
         tot_a_score += sa;
         tot_a_max += ma;
@@ -564,7 +563,10 @@ fn run_suite_scorers(
     )
 }
 
-fn resolve_task_target(factory: &Factory, task: &BenchmarkTask) -> Result<(PathBuf, Option<String>)> {
+fn resolve_task_target(
+    factory: &Factory,
+    task: &BenchmarkTask,
+) -> Result<(PathBuf, Option<String>)> {
     let mut repo_name = task.repository.clone();
     let mut base_sha = task.base_sha.clone();
 

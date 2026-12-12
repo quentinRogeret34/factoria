@@ -23,7 +23,7 @@ pub struct Profile {
     /// Key sent as `ANTHROPIC_AUTH_TOKEN` to OpenRouter or a custom gateway.
     #[serde(default)]
     pub api_key: String,
-    /// `CLAUDE_CONFIG_DIR`; empty unsets it so `claude` falls back to `~/.claude`.
+    /// Config folder of the harness (`HarnessInfo::config_env`); empty keeps the CLI's default.
     #[serde(default)]
     pub config_dir: String,
     /// `ANTHROPIC_BASE_URL`, for a gateway or local model server.
@@ -59,11 +59,21 @@ impl Profile {
             "" => provider.default_base_url.to_string(),
             url => url.to_string(),
         };
+        let h = harness::info(&self.harness);
+        let config_dir = expand_tilde(&self.config_dir);
+        let claude_dir = if h.id == harness::CLAUDE {
+            config_dir.clone()
+        } else {
+            String::new()
+        };
         let mut vars = vec![
-            ("CLAUDE_CONFIG_DIR".to_string(), expand_tilde(&self.config_dir)),
+            ("CLAUDE_CONFIG_DIR".to_string(), claude_dir),
             ("ANTHROPIC_BASE_URL".to_string(), base_url),
-            ("LFACTORY_HARNESS".to_string(), harness::info(&self.harness).id.to_string()),
+            ("LFACTORY_HARNESS".to_string(), h.id.to_string()),
         ];
+        if h.id != harness::CLAUDE && !h.config_env.is_empty() && !config_dir.is_empty() {
+            vars.push((h.config_env.to_string(), config_dir));
+        }
         match provider.id {
             "" => {}
             // Gateways authenticate with a bearer token; a stray API key from the shell would take precedence.
@@ -77,7 +87,10 @@ impl Profile {
             }
         }
         if !self.gh_config_dir.trim().is_empty() {
-            vars.push(("GH_CONFIG_DIR".to_string(), expand_tilde(&self.gh_config_dir)));
+            vars.push((
+                "GH_CONFIG_DIR".to_string(),
+                expand_tilde(&self.gh_config_dir),
+            ));
         }
         if !self.gh_host.trim().is_empty() {
             vars.push(("GH_HOST".to_string(), self.gh_host.trim().to_string()));
@@ -95,7 +108,10 @@ impl Profile {
     pub fn gh_env(&self) -> Vec<(String, String)> {
         let mut vars = Vec::new();
         if !self.gh_config_dir.trim().is_empty() {
-            vars.push(("GH_CONFIG_DIR".to_string(), expand_tilde(&self.gh_config_dir)));
+            vars.push((
+                "GH_CONFIG_DIR".to_string(),
+                expand_tilde(&self.gh_config_dir),
+            ));
         }
         if !self.gh_host.trim().is_empty() {
             vars.push(("GH_HOST".to_string(), self.gh_host.trim().to_string()));
@@ -229,8 +245,31 @@ mod tests {
         };
         assert_eq!(p.env()[0].1, format!("{home}/.claude-maeva"));
         assert_eq!(p.env()[1].1, "");
-        assert_eq!(p.env()[2], ("LFACTORY_HARNESS".to_string(), "claude".to_string()));
+        assert_eq!(
+            p.env()[2],
+            ("LFACTORY_HARNESS".to_string(), "claude".to_string())
+        );
         assert_eq!(p.model(), None);
+    }
+
+    #[test]
+    fn config_folder_follows_the_harness() {
+        let home = std::env::var("HOME").unwrap();
+        let p = Profile {
+            name: "c".into(),
+            harness: "codex".into(),
+            config_dir: "~/.codex-acme".into(),
+            ..Default::default()
+        };
+        let env = p.env();
+        assert!(env.contains(&("CODEX_HOME".into(), format!("{home}/.codex-acme"))));
+        assert!(env.contains(&("CLAUDE_CONFIG_DIR".into(), String::new())));
+        let agy = Profile {
+            harness: "agy".into(),
+            config_dir: "~/x".into(),
+            ..Default::default()
+        };
+        assert_eq!(agy.env().len(), 3);
     }
 
     #[test]
@@ -242,7 +281,10 @@ mod tests {
             ..Default::default()
         };
         let env = p.env();
-        assert!(env.contains(&("ANTHROPIC_BASE_URL".into(), "https://openrouter.ai/api".into())));
+        assert!(env.contains(&(
+            "ANTHROPIC_BASE_URL".into(),
+            "https://openrouter.ai/api".into()
+        )));
         assert!(env.contains(&("ANTHROPIC_AUTH_TOKEN".into(), "sk-or-1".into())));
         assert!(env.contains(&("ANTHROPIC_API_KEY".into(), String::new())));
     }
@@ -280,11 +322,15 @@ mod tests {
         let mut settings = Settings::default();
         settings.profiles.push(acme);
         assert_eq!(
-            settings.resolve_profile(None, Some("acme")).map(|p| p.name.as_str()),
+            settings
+                .resolve_profile(None, Some("acme"))
+                .map(|p| p.name.as_str()),
             Some("acme")
         );
         assert_eq!(
-            settings.resolve_profile(Some("Default"), Some("acme")).map(|p| p.name.as_str()),
+            settings
+                .resolve_profile(Some("Default"), Some("acme"))
+                .map(|p| p.name.as_str()),
             Some("Default")
         );
     }

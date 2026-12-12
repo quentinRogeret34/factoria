@@ -534,8 +534,10 @@ fn m6_improve_creates_branch_enforces_boundary_and_never_merges_main() {
     assert!(proposal.diff.contains("STRICT_NO_COMMENTS_V2"));
     assert!(!proposal.diff.contains("FORBIDDEN EDIT"));
 
-    let branch_factory_yaml =
-        run_git(&factory_repo, &["show", &format!("{}:factory.yaml", proposal.branch)]);
+    let branch_factory_yaml = run_git(
+        &factory_repo,
+        &["show", &format!("{}:factory.yaml", proposal.branch)],
+    );
     assert_eq!(main_factory_yaml_before, branch_factory_yaml);
 
     let evil_check = Command::new("git")

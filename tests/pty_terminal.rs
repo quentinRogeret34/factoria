@@ -76,8 +76,8 @@ fn ansi_green_hello_and_clean_exit() {
 
 #[test]
 fn interactive_cat_echo_resize_and_kill() {
-    let session = TerminalSession::spawn("cat", &[], Path::new("/tmp"), &[], 80, 24)
-        .expect("spawn cat");
+    let session =
+        TerminalSession::spawn("cat", &[], Path::new("/tmp"), &[], 80, 24).expect("spawn cat");
 
     assert!(session.is_alive());
 
@@ -180,12 +180,18 @@ fn egui_key_to_bytes_mappings() {
     assert_eq!(egui_key_to_bytes(egui::Key::C, none), None);
 
     // Control & navigation keys
-    assert_eq!(egui_key_to_bytes(egui::Key::Enter, none), Some(b"\r".to_vec()));
+    assert_eq!(
+        egui_key_to_bytes(egui::Key::Enter, none),
+        Some(b"\r".to_vec())
+    );
     assert_eq!(
         egui_key_to_bytes(egui::Key::Backspace, none),
         Some(b"\x7f".to_vec())
     );
-    assert_eq!(egui_key_to_bytes(egui::Key::Tab, none), Some(b"\t".to_vec()));
+    assert_eq!(
+        egui_key_to_bytes(egui::Key::Tab, none),
+        Some(b"\t".to_vec())
+    );
     assert_eq!(
         egui_key_to_bytes(egui::Key::Tab, shift),
         Some(b"\x1b[Z".to_vec())

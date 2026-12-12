@@ -45,8 +45,10 @@ pub fn launch_desktop_app(cfg: AppLaunchConfig) -> Result<()> {
             egui::ViewportBuilder::default()
                 .with_title("Factoria")
                 .with_icon(
-                    eframe::icon_data::from_png_bytes(include_bytes!("../../assets/logo/factoria-icon.png"))
-                        .unwrap_or_default(),
+                    eframe::icon_data::from_png_bytes(include_bytes!(
+                        "../../assets/logo/factoria-icon.png"
+                    ))
+                    .unwrap_or_default(),
                 )
                 .with_inner_size([1360.0, 860.0])
                 .with_min_inner_size([960.0, 640.0]),
@@ -140,7 +142,8 @@ fn is_daemon_healthy(socket_path: &Path) -> bool {
 }
 
 fn register_initial_factory(cfg: &AppLaunchConfig, factory_path: &Path) -> Result<()> {
-    let canonical = std::fs::canonicalize(factory_path).unwrap_or_else(|_| factory_path.to_path_buf());
+    let canonical =
+        std::fs::canonicalize(factory_path).unwrap_or_else(|_| factory_path.to_path_buf());
     let rpc_ok = protocol::call_daemon_blocking(
         &cfg.socket_path,
         "factory.register",

@@ -9,12 +9,47 @@ use crate::ui::theme;
 pub const FONT_SIZE: f32 = 13.0;
 
 const OFS_KEYS: &[&str] = &[
-    "schemaVersion", "name", "description", "repositories", "owner", "codeForge", "defaultBranch",
-    "workerDefaults", "scorerDefaults", "governance", "model", "harness", "permissionMode",
-    "allowedTools", "blueprint", "x-blueprints", "x-branch-prefix", "worker", "start", "stages",
-    "displayName", "inputs", "outputs", "prompt", "file", "gates", "when", "to", "stage", "end",
-    "workerRole", "skills", "passingScore", "labels", "value", "score", "suite", "tasks", "title",
-    "reference_ref", "samplingRate",
+    "schemaVersion",
+    "name",
+    "description",
+    "repositories",
+    "owner",
+    "codeForge",
+    "defaultBranch",
+    "workerDefaults",
+    "scorerDefaults",
+    "governance",
+    "model",
+    "harness",
+    "permissionMode",
+    "allowedTools",
+    "blueprint",
+    "x-blueprints",
+    "x-branch-prefix",
+    "worker",
+    "start",
+    "stages",
+    "displayName",
+    "inputs",
+    "outputs",
+    "prompt",
+    "file",
+    "gates",
+    "when",
+    "to",
+    "stage",
+    "end",
+    "workerRole",
+    "skills",
+    "passingScore",
+    "labels",
+    "value",
+    "score",
+    "suite",
+    "tasks",
+    "title",
+    "reference_ref",
+    "samplingRate",
 ];
 
 fn font() -> FontId {
@@ -25,7 +60,16 @@ fn push(job: &mut LayoutJob, s: &str, color: Color32, bg: Color32) {
     if s.is_empty() {
         return;
     }
-    job.append(s, 0.0, TextFormat { font_id: font(), color, background: bg, ..Default::default() });
+    job.append(
+        s,
+        0.0,
+        TextFormat {
+            font_id: font(),
+            color,
+            background: bg,
+            ..Default::default()
+        },
+    );
 }
 
 /// Colours YAML, or Markdown with an optional YAML frontmatter. Lines listed in
@@ -70,7 +114,11 @@ fn yaml_line(job: &mut LayoutJob, line: &str, bg: Color32) {
     }
     if let Some(colon) = key_end(rest) {
         let key = &rest[..colon];
-        let color = if key.starts_with("x-") { theme::teal() } else { theme::sky() };
+        let color = if key.starts_with("x-") {
+            theme::teal()
+        } else {
+            theme::sky()
+        };
         push(job, key, color, bg);
         push(job, ":", theme::text_muted(), bg);
         rest = &rest[colon + 1..];
@@ -96,8 +144,14 @@ fn yaml_line(job: &mut LayoutJob, line: &str, bg: Color32) {
 fn key_end(s: &str) -> Option<usize> {
     let colon = s.find(':')?;
     let key = &s[..colon];
-    let valid = !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || "-_.".contains(c));
-    let followed = s[colon + 1..].chars().next().is_none_or(char::is_whitespace);
+    let valid = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_alphanumeric() || "-_.".contains(c));
+    let followed = s[colon + 1..]
+        .chars()
+        .next()
+        .is_none_or(char::is_whitespace);
     (valid && followed).then_some(colon)
 }
 
@@ -122,7 +176,16 @@ fn markdown_line(job: &mut LayoutJob, line: &str, bg: Color32) {
             push(job, "`", theme::text_muted(), bg);
             in_code = !in_code;
         }
-        push(job, part, if in_code { theme::amber() } else { theme::text_primary() }, bg);
+        push(
+            job,
+            part,
+            if in_code {
+                theme::amber()
+            } else {
+                theme::text_primary()
+            },
+            bg,
+        );
     }
 }
 
@@ -133,7 +196,10 @@ fn is_word(c: char) -> bool {
 /// Char index where the word ending at `cursor` starts, and that word.
 pub fn word_before(text: &str, cursor: usize) -> (usize, String) {
     let chars: Vec<char> = text.chars().take(cursor).collect();
-    let start = chars.iter().rposition(|c| !is_word(*c)).map_or(0, |p| p + 1);
+    let start = chars
+        .iter()
+        .rposition(|c| !is_word(*c))
+        .map_or(0, |p| p + 1);
     (start, chars[start..].iter().collect())
 }
 
@@ -145,7 +211,12 @@ pub fn completions(factory: Option<&Factory>, prefix: &str) -> Vec<String> {
         names.extend(f.skills.keys().cloned());
         names.extend(f.workers.values().flat_map(|w| w.skills.keys().cloned()));
         names.extend(f.scorers.keys().cloned());
-        names.extend(f.blueprint.iter().chain(f.blueprints.values()).flat_map(|b| b.stages.keys().cloned()));
+        names.extend(
+            f.blueprint
+                .iter()
+                .chain(f.blueprints.values())
+                .flat_map(|b| b.stages.keys().cloned()),
+        );
     }
     let lower = prefix.to_lowercase();
     names
@@ -160,7 +231,9 @@ pub fn in_yaml(text: &str, cursor: usize, markdown: bool) -> bool {
     if !markdown {
         return true;
     }
-    let Some(body) = text.strip_prefix("---\n") else { return false };
+    let Some(body) = text.strip_prefix("---\n") else {
+        return false;
+    };
     let close = body.find("\n---").map_or(text.len(), |p| p + 4);
     byte_at(text, cursor) <= close
 }

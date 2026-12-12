@@ -258,7 +258,17 @@ impl TerminalSession {
 
     /// Capture an immutable snapshot of the visible terminal grid and state.
     pub fn snapshot(&self) -> TerminalSnapshot {
-        let (rows, cols, cells, cursor_row, cursor_col, cursor_visible, title, scrollback_len, scrollback_offset) = {
+        let (
+            rows,
+            cols,
+            cells,
+            cursor_row,
+            cursor_col,
+            cursor_visible,
+            title,
+            scrollback_len,
+            scrollback_offset,
+        ) = {
             let parser = self.parser.lock().expect("VT100 parser mutex poisoned");
             let screen = parser.screen();
             let (rows, cols) = screen.size();

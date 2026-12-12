@@ -60,7 +60,7 @@ pub fn default_runtime_dir() -> PathBuf {
     }
     #[cfg(target_os = "macos")]
     {
-        return std::env::temp_dir().join("lfactory-runtime");
+        std::env::temp_dir().join("lfactory-runtime")
     }
     #[cfg(not(target_os = "macos"))]
     PathBuf::from("/tmp/lfactory-runtime")
@@ -93,7 +93,7 @@ pub fn default_socket_path() -> PathBuf {
     }
     #[cfg(target_os = "macos")]
     {
-        return std::env::temp_dir().join("lfactory.sock");
+        std::env::temp_dir().join("lfactory.sock")
     }
     #[cfg(not(target_os = "macos"))]
     PathBuf::from("/tmp/lfactory.sock")
@@ -1054,7 +1054,8 @@ mod tests {
         assert!(db.list_factories().unwrap().is_empty());
 
         // Sync and run launches register factories again: an archived one must stay archived.
-        db.upsert_factory_with_client("api", "/tmp/acme/api", None, None).unwrap();
+        db.upsert_factory_with_client("api", "/tmp/acme/api", None, None)
+            .unwrap();
         assert!(db.list_factories().unwrap().is_empty());
     }
 }

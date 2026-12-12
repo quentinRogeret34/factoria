@@ -36,7 +36,10 @@ fn lamy_fixture_validates_via_cli_and_preserves_extensions() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("OK: factory 'lamy'"), "stdout was: {stdout}");
+    assert!(
+        stdout.contains("OK: factory 'lamy'"),
+        "stdout was: {stdout}"
+    );
     assert!(stdout.contains("4 stages"), "stdout was: {stdout}");
     assert!(stdout.contains("2 workers"), "stdout was: {stdout}");
     assert!(stdout.contains("3 scorers"), "stdout was: {stdout}");
@@ -248,11 +251,7 @@ blueprint:
       to: end
 ",
     );
-    write_rel(
-        tmp.path(),
-        "workers/foreman/worker.md",
-        "Foreman prompt.\n",
-    );
+    write_rel(tmp.path(), "workers/foreman/worker.md", "Foreman prompt.\n");
     // Line 1: ---
     // Line 2: name: bad-scorer
     // Line 3: passingScore: 1.5
@@ -417,7 +416,10 @@ x-blueprints:
     assert_eq!(factory.blueprint_names(), vec!["default", "sql"]);
     let main = factory.blueprint.as_ref().unwrap();
     assert!(main.stages.contains_key("migrate"));
-    assert!(!main.stages.contains_key("extract"), "sql stage file leaked into the main blueprint");
+    assert!(
+        !main.stages.contains_key("extract"),
+        "sql stage file leaked into the main blueprint"
+    );
     let sql = factory.with_blueprint(Some("sql")).unwrap();
     assert_eq!(sql.blueprint.unwrap().start.as_deref(), Some("extract"));
     assert!(factory.with_blueprint(Some("nope")).is_err());

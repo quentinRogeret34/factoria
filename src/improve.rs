@@ -163,7 +163,11 @@ pub fn run_improve_with_profile(
     let base_ref = detect_base_ref(factory_repo)?;
     let now = Utc::now();
     let created_at = now.to_rfc3339();
-    let branch_scope = if prefix.is_empty() { String::new() } else { format!("{}/", factory.name) };
+    let branch_scope = if prefix.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", factory.name)
+    };
     let branch = choose_improve_branch(factory_repo, &branch_scope, &now)?;
 
     let worktrees_dir = cache_root.join("improve-worktrees");
@@ -288,11 +292,7 @@ pub fn run_improve_with_profile(
     } else if changed_files.is_empty() {
         "No allowed factory changes proposed.".to_string()
     } else {
-        format!(
-            "Updated {} file(s) on {}",
-            changed_files.len(),
-            branch
-        )
+        format!("Updated {} file(s) on {}", changed_files.len(), branch)
     };
 
     // Benchmark `base_ref` vs `branch` if a suite is specified or present in the factory.
@@ -300,50 +300,50 @@ pub fn run_improve_with_profile(
         .map(str::to_string)
         .or_else(|| factory.benchmarks.keys().next().cloned());
 
-    let (task_deltas, score_delta, max_score, cost_delta_usd) =
-        if let Some(suite) = resolved_suite {
-            if factory.benchmarks.contains_key(&suite) {
-                let base_bench = run_benchmark_suite_with_profile(
-                    factory_repo,
-                    &suite,
-                    Some(&base_ref),
-                    lfactory_bin,
-                    data_root,
-                    cache_root,
-                    env,
-                    model_override,
+    let (task_deltas, score_delta, max_score, cost_delta_usd) = if let Some(suite) = resolved_suite
+    {
+        if factory.benchmarks.contains_key(&suite) {
+            let base_bench = run_benchmark_suite_with_profile(
+                factory_repo,
+                &suite,
+                Some(&base_ref),
+                lfactory_bin,
+                data_root,
+                cache_root,
+                env,
+                model_override,
+            )
+            .with_context(|| {
+                format!(
+                    "failed to run baseline benchmark suite '{}' on '{}'",
+                    suite, base_ref
                 )
-                .with_context(|| {
-                    format!(
-                        "failed to run baseline benchmark suite '{}' on '{}'",
-                        suite, base_ref
-                    )
-                })?;
+            })?;
 
-                let new_bench = run_benchmark_suite_with_profile(
-                    factory_repo,
-                    &suite,
-                    Some(&branch),
-                    lfactory_bin,
-                    data_root,
-                    cache_root,
-                    env,
-                    model_override,
+            let new_bench = run_benchmark_suite_with_profile(
+                factory_repo,
+                &suite,
+                Some(&branch),
+                lfactory_bin,
+                data_root,
+                cache_root,
+                env,
+                model_override,
+            )
+            .with_context(|| {
+                format!(
+                    "failed to run candidate benchmark suite '{}' on '{}'",
+                    suite, branch
                 )
-                .with_context(|| {
-                    format!(
-                        "failed to run candidate benchmark suite '{}' on '{}'",
-                        suite, branch
-                    )
-                })?;
+            })?;
 
-                compute_bench_deltas(&base_bench, &new_bench)
-            } else {
-                (Vec::new(), 0.0, 0.0, 0.0)
-            }
+            compute_bench_deltas(&base_bench, &new_bench)
         } else {
             (Vec::new(), 0.0, 0.0, 0.0)
-        };
+        }
+    } else {
+        (Vec::new(), 0.0, 0.0, 0.0)
+    };
 
     Ok(ImproveProposal {
         id: Uuid::new_v4().to_string(),
@@ -609,10 +609,7 @@ fn compute_bench_deltas(
         let n = new_map.get(task).copied();
         let base_score = b.map(|x| x.score).unwrap_or(0.0);
         let new_score = n.map(|x| x.score).unwrap_or(0.0);
-        let max = n
-            .map(|x| x.max)
-            .or_else(|| b.map(|x| x.max))
-            .unwrap_or(0.0);
+        let max = n.map(|x| x.max).or_else(|| b.map(|x| x.max)).unwrap_or(0.0);
         let base_cost_usd = b.map(|x| x.cost_usd).unwrap_or(0.0);
         let new_cost_usd = n.map(|x| x.cost_usd).unwrap_or(0.0);
 

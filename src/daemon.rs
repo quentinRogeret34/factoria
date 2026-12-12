@@ -52,9 +52,8 @@ pub async fn serve_until(config: DaemonConfig, mut shutdown: oneshot::Receiver<(
     snapshots::refresh_all(&db, &config.ui_dir)?;
 
     if let Some(parent) = config.socket_path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| {
-            format!("failed to create socket parent dir {}", parent.display())
-        })?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create socket parent dir {}", parent.display()))?;
     }
     if config.socket_path.exists() {
         let _ = std::fs::remove_file(&config.socket_path);
@@ -158,13 +157,14 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
                 .or_else(|| parsed.client());
             let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
             let db = state.db.lock().unwrap();
-            let rec = db.upsert_factory_with_client(
-                name,
-                &canonical.to_string_lossy(),
-                git_ref,
-                client,
-            )?;
-            let rec = if params.get("unarchive").and_then(Value::as_bool).unwrap_or(false) && rec.archived {
+            let rec =
+                db.upsert_factory_with_client(name, &canonical.to_string_lossy(), git_ref, client)?;
+            let rec = if params
+                .get("unarchive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                && rec.archived
+            {
                 db.set_factory_archived(&rec.id, false)?
             } else {
                 rec
@@ -479,7 +479,7 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
                 let gates = db.list_gates(Some(run_id), false)?;
                 gates
                     .into_iter()
-                    .find(|g| gate_filter.as_deref().map_or(true, |n| g.gate == n))
+                    .find(|g| gate_filter.as_deref().is_none_or(|n| g.gate == n))
                     .ok_or_else(|| anyhow!("no gate found for run '{run_id}'"))?
             };
 
@@ -499,10 +499,7 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
 
         "mcp.complete" => {
             let run_id = req_str(params, "run_id")?;
-            let summary = params
-                .get("summary")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let summary = params.get("summary").and_then(Value::as_str).unwrap_or("");
 
             let (run_for_scoring, factory_for_scoring) = {
                 let db = state.db.lock().unwrap();
@@ -788,10 +785,7 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
                 .get("base_ref")
                 .and_then(Value::as_str)
                 .unwrap_or("main");
-            let summary = params
-                .get("summary")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let summary = params.get("summary").and_then(Value::as_str).unwrap_or("");
             let changed_files = params
                 .get("changed_files")
                 .cloned()
@@ -851,7 +845,9 @@ fn load_run_and_factory(db: &Database, run_id: &str) -> Result<(crate::db::RunRe
             .join("; ");
         anyhow!("failed to load factory '{}': {joined}", factory_rec.name)
     })?;
-    let factory = factory.with_blueprint(run.blueprint.as_deref()).map_err(|e| anyhow!(e))?;
+    let factory = factory
+        .with_blueprint(run.blueprint.as_deref())
+        .map_err(|e| anyhow!(e))?;
     Ok((run, factory))
 }
 

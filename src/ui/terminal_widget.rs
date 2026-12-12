@@ -1,6 +1,6 @@
 use egui::{
-    Align2, Color32, CornerRadius, Event, EventFilter, FontId, Key, Modifiers, Pos2, Rect, RichText,
-    Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
+    Align2, Color32, CornerRadius, Event, EventFilter, FontId, Key, Modifiers, Pos2, Rect,
+    RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
 };
 
 use crate::pty::{egui_key_to_bytes, TerminalSession, TerminalSnapshot};
@@ -112,7 +112,11 @@ pub fn render_terminal(ui: &mut Ui, session: &TerminalSession, auto_focus: bool)
         response.request_focus();
     }
     response.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::Other, true, format!("Terminal. {}", tr(RELEASE_FOCUS_HINT)))
+        WidgetInfo::labeled(
+            WidgetType::Other,
+            true,
+            format!("Terminal. {}", tr(RELEASE_FOCUS_HINT)),
+        )
     });
 
     // Tab, Escape and arrows belong to the shell, so leaving needs its own chord (WCAG 2.1.2).
@@ -152,7 +156,9 @@ pub fn render_terminal(ui: &mut Ui, session: &TerminalSession, auto_focus: bool)
         }
     }
 
-    paint_snapshot(ui, rect, &snapshot, &font_id, cell_w, cell_h, focused, session);
+    paint_snapshot(
+        ui, rect, &snapshot, &font_id, cell_w, cell_h, focused, session,
+    );
 }
 
 fn handle_keyboard_input(ui: &mut Ui, session: &TerminalSession) {
@@ -202,8 +208,16 @@ fn paint_snapshot(
     let painter = ui.painter_at(rect);
 
     // Terminal background & focus border
-    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_CARD), theme::bg_terminal());
-    let border_color = if focused { theme::accent() } else { theme::border() };
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(theme::RADIUS_CARD),
+        theme::bg_terminal(),
+    );
+    let border_color = if focused {
+        theme::accent()
+    } else {
+        theme::border()
+    };
     painter.rect_stroke(
         rect,
         CornerRadius::same(theme::RADIUS_CARD),

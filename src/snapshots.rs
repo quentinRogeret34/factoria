@@ -19,13 +19,8 @@ pub fn write_atomic_json<T: Serialize>(dir: &Path, filename: &str, value: &T) ->
     let bytes = serde_json::to_vec_pretty(value)?;
     fs::write(&tmp, bytes)
         .with_context(|| format!("failed to write temp snapshot {}", tmp.display()))?;
-    fs::rename(&tmp, &target).with_context(|| {
-        format!(
-            "failed to rename {} -> {}",
-            tmp.display(),
-            target.display()
-        )
-    })?;
+    fs::rename(&tmp, &target)
+        .with_context(|| format!("failed to rename {} -> {}", tmp.display(), target.display()))?;
     Ok(())
 }
 
@@ -62,8 +57,7 @@ pub fn refresh_run_snapshot(db: &Database, ui_dir: &Path, run_id: &str) -> Resul
                 if ev.kind == "output" && !ev.stage.is_empty() {
                     completed_set.insert(ev.stage.clone());
                 }
-                let payload: Value =
-                    serde_json::from_str(&ev.payload_json).unwrap_or(Value::Null);
+                let payload: Value = serde_json::from_str(&ev.payload_json).unwrap_or(Value::Null);
                 event_snaps.push(StageEventSnapshot {
                     id: ev.id,
                     stage: ev.stage.clone(),
@@ -193,8 +187,7 @@ pub fn refresh_all(db: &Database, ui_dir: &Path) -> Result<()> {
             if ev.kind == "output" && !ev.stage.is_empty() {
                 completed_set.insert(ev.stage.clone());
             }
-            let payload: Value =
-                serde_json::from_str(&ev.payload_json).unwrap_or(Value::Null);
+            let payload: Value = serde_json::from_str(&ev.payload_json).unwrap_or(Value::Null);
             event_snaps.push(StageEventSnapshot {
                 id: ev.id,
                 stage: ev.stage.clone(),

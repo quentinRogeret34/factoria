@@ -85,9 +85,17 @@ pub fn apply_visuals(ctx: &egui::Context) {
     let light = is_light();
     let shadow = if light { 0.35 } else { 1.0 };
     // set_visuals and set_style only touch the active theme: pin it so the system appearance does not override the choice.
-    ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
+    ctx.set_theme(if light {
+        egui::Theme::Light
+    } else {
+        egui::Theme::Dark
+    });
 
-    let mut visuals = if light { Visuals::light() } else { Visuals::dark() };
+    let mut visuals = if light {
+        Visuals::light()
+    } else {
+        Visuals::dark()
+    };
     visuals.panel_fill = bg_base();
     visuals.window_fill = bg_card();
     visuals.extreme_bg_color = bg_elevated();
@@ -164,11 +172,15 @@ fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
         "Geist".to_string(),
-        Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Geist-Regular.ttf"))),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../assets/fonts/Geist-Regular.ttf"
+        ))),
     );
     fonts.font_data.insert(
         "Geist SemiBold".to_string(),
-        Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/Geist-SemiBold.ttf"))),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../assets/fonts/Geist-SemiBold.ttf"
+        ))),
     );
     let fallbacks = fonts.families[&FontFamily::Proportional].clone();
     fonts
@@ -178,11 +190,14 @@ fn install_fonts(ctx: &egui::Context) {
         .insert(0, "Geist".to_string());
     let mut semibold = vec!["Geist SemiBold".to_string()];
     semibold.extend(fallbacks);
-    fonts.families.insert(FontFamily::Name(SEMIBOLD.into()), semibold);
+    fonts
+        .families
+        .insert(FontFamily::Name(SEMIBOLD.into()), semibold);
     if let Some(bytes) = find_font("JetBrains Mono", "jetbrains") {
-        fonts
-            .font_data
-            .insert("JetBrains Mono".to_string(), Arc::new(FontData::from_owned(bytes)));
+        fonts.font_data.insert(
+            "JetBrains Mono".to_string(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
         fonts
             .families
             .entry(FontFamily::Monospace)
@@ -205,7 +220,10 @@ fn find_font(_query: &str, needle: &str) -> Option<Vec<u8>> {
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name.contains(needle) && name.contains("regular") && (name.ends_with(".ttf") || name.ends_with(".otf")) {
+            if name.contains(needle)
+                && name.contains("regular")
+                && (name.ends_with(".ttf") || name.ends_with(".otf"))
+            {
                 if let Ok(bytes) = std::fs::read(&path) {
                     return Some(bytes);
                 }
@@ -388,19 +406,27 @@ pub fn metric_badge(ui: &mut Ui, label: &str, value: &str, accent: Option<Color3
 }
 
 pub fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(tr(text).to_string()).color(text_on_accent()).size(13.0))
-        .fill(accent_strong())
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
-        .min_size(egui::vec2(0.0, 34.0))
+    egui::Button::new(
+        RichText::new(tr(text).to_string())
+            .color(text_on_accent())
+            .size(13.0),
+    )
+    .fill(accent_strong())
+    .stroke(Stroke::NONE)
+    .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+    .min_size(egui::vec2(0.0, 34.0))
 }
 
 pub fn ghost_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(tr(text).to_string()).color(text_primary()).size(13.0))
-        .fill(bg_elevated())
-        .stroke(Stroke::new(1.0_f32, border_control()))
-        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
-        .min_size(egui::vec2(0.0, 34.0))
+    egui::Button::new(
+        RichText::new(tr(text).to_string())
+            .color(text_primary())
+            .size(13.0),
+    )
+    .fill(bg_elevated())
+    .stroke(Stroke::new(1.0_f32, border_control()))
+    .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+    .min_size(egui::vec2(0.0, 34.0))
 }
 
 pub fn tinted_button(text: &str, color: Color32) -> egui::Button<'static> {
@@ -424,7 +450,10 @@ pub fn format_cost(cost_usd: f64) -> String {
 pub fn format_tokens(tokens_in: i64, tokens_out: i64) -> String {
     trf(
         "{} in / {} out",
-        &[&format_compact_int(tokens_in), &format_compact_int(tokens_out)],
+        &[
+            &format_compact_int(tokens_in),
+            &format_compact_int(tokens_out),
+        ],
     )
 }
 

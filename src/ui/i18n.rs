@@ -83,7 +83,6 @@ fn translate(s: &str, french: bool) -> &str {
         "Appearance" => "Apparence",
         "Follows the system setting" => "Suit le réglage système",
         "All settings" => "Tous les réglages",
-        "coming soon" => "bientôt",
         "installed" => "installé",
         "not installed" => "non installé",
         "`{}` was not found on this machine." => "`{}` est introuvable sur ce poste.",
@@ -117,7 +116,8 @@ fn translate(s: &str, french: bool) -> &str {
         "Custom..." => "Personnalisé...",
         "Custom model ID" => "ID de modèle personnalisé",
         "Claude config folder" => "Dossier de config Claude",
-        "Leave empty to use default ~/.claude" => "Laisser vide pour utiliser ~/.claude par défaut",
+        "Config folder" => "Dossier de config",
+        "Sets `{}`. Leave empty to use {}." => "Définit `{}`. Laisser vide pour utiliser {}.",
         "GitHub CLI config folder" => "Dossier de config GitHub (gh)",
         "Optional — separate GitHub accounts per project" => {
             "Facultatif — isoler plusieurs comptes GitHub"

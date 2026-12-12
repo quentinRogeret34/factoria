@@ -8,9 +8,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::{
-    bench, daemon, db, hooks, improve, mcp, ofs, protocol, runner, scorers, snapshots,
-};
+use crate::{bench, daemon, db, hooks, improve, mcp, ofs, protocol, runner, scorers, snapshots};
 
 /// Local software-factory runtime driving Claude Code CLI.
 #[derive(Debug, Parser)]
@@ -577,9 +575,7 @@ fn cmd_run(
     })?;
     let factory = factory.with_blueprint(blueprint).map_err(|e| anyhow!(e))?;
 
-    let (repo_name, target_repo) = factory
-        .resolve_repo_path(repo)
-        .map_err(|e| anyhow!(e))?;
+    let (repo_name, target_repo) = factory.resolve_repo_path(repo).map_err(|e| anyhow!(e))?;
     let run_id = Uuid::new_v4().to_string();
     let session_id = Uuid::new_v4().to_string();
     let (branch, base) = runner::run_branch_for_repo(
@@ -592,10 +588,7 @@ fn cmd_run(
         kind,
         branch_name,
     );
-    let worktree_dir = data_dir
-        .join("worktrees")
-        .join(&factory.name)
-        .join(&run_id);
+    let worktree_dir = data_dir.join("worktrees").join(&factory.name).join(&run_id);
 
     let wt = runner::create_worktree(&target_repo, &worktree_dir, &branch, base.as_deref())?;
     let lfactory_bin = current_lfactory_bin();
@@ -662,8 +655,8 @@ fn cmd_run(
             let mut proc = std::process::Command::new(&cmd.program);
             proc.args(&cmd.args).current_dir(&cmd.cwd);
             runner::apply_env(&mut proc, &gen_cfg);
-            match proc.status()
-            {
+            proc.envs(cmd.env.iter().cloned());
+            match proc.status() {
                 Ok(status) => {
                     let now = db::now_iso();
                     let final_status = if status.success() { "done" } else { "error" };
@@ -834,7 +827,13 @@ fn cmd_score(run_id: &str) -> Result<()> {
 
 fn detect_base_ref(worktree: &Path) -> String {
     let ok = std::process::Command::new("git")
-        .args(["-C", &worktree.to_string_lossy(), "rev-parse", "--verify", "HEAD~1"])
+        .args([
+            "-C",
+            &worktree.to_string_lossy(),
+            "rev-parse",
+            "--verify",
+            "HEAD~1",
+        ])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
@@ -1526,8 +1525,25 @@ mod tests {
                 "acme",
             ],
             &["lfactory", "gc", "--days", "14", "--dry-run"],
-            &["lfactory", "run", "lamy", "Task", "--repo", "api", "--profile", "acme"],
-            &["lfactory", "init", "/tmp/acme-api", "--client", "acme", "--repo", "api=/tmp/api"],
+            &[
+                "lfactory",
+                "run",
+                "lamy",
+                "Task",
+                "--repo",
+                "api",
+                "--profile",
+                "acme",
+            ],
+            &[
+                "lfactory",
+                "init",
+                "/tmp/acme-api",
+                "--client",
+                "acme",
+                "--repo",
+                "api=/tmp/api",
+            ],
             &["lfactory", "sync", "/tmp/factories"],
             &["lfactory", "report", "--client", "acme", "--format", "csv"],
         ];

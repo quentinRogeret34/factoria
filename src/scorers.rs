@@ -61,7 +61,15 @@ pub fn run_scorer_with_env(
 ) -> Result<ScoreOutput> {
     let default_max = infer_default_max(scorer);
     if let Some(cmd) = scorer.x_command.as_deref() {
-        run_command_scorer(scorer, cmd, worktree, base_ref, transcript_path, default_max, env)
+        run_command_scorer(
+            scorer,
+            cmd,
+            worktree,
+            base_ref,
+            transcript_path,
+            default_max,
+            env,
+        )
     } else {
         let resolved_model = model.or(scorer.model.as_deref());
         run_llm_scorer(
@@ -112,8 +120,15 @@ pub fn run_all_scorers_with_profile(
             .filter(|m| !m.trim().is_empty())
             .or(scorer.model.as_deref())
             .or(default_model);
-        let out = run_scorer_with_env(scorer, worktree, base_ref, transcript_path, resolved_model, env)
-            .with_context(|| format!("scorer '{}' failed", scorer.slug))?;
+        let out = run_scorer_with_env(
+            scorer,
+            worktree,
+            base_ref,
+            transcript_path,
+            resolved_model,
+            env,
+        )
+        .with_context(|| format!("scorer '{}' failed", scorer.slug))?;
         results.push(out);
     }
     Ok(results)
@@ -262,11 +277,7 @@ fn run_llm_scorer(
 
 fn collect_worktree_diff(worktree: &Path, base_ref: &str) -> String {
     let range = format!("{}...HEAD", base_ref);
-    let candidates: &[&[&str]] = &[
-        &["diff", &range],
-        &["diff", base_ref],
-        &["diff"],
-    ];
+    let candidates: &[&[&str]] = &[&["diff", &range], &["diff", base_ref], &["diff"]];
 
     for args in candidates {
         if let Ok(out) = Command::new("git")
@@ -323,10 +334,7 @@ fn build_llm_scorer_prompt(
             }
         }
     }
-    out.push_str(&format!(
-        "\nRubric:\n{}\n",
-        scorer.prompt.trim()
-    ));
+    out.push_str(&format!("\nRubric:\n{}\n", scorer.prompt.trim()));
     out.push_str(&format!("\nBase git ref: {}\n", base_ref));
     if let Some(tp) = transcript_path {
         out.push_str(&format!("Transcript path: {}\n", tp.display()));
@@ -431,11 +439,7 @@ fn extract_score_from_value(
     None
 }
 
-fn extract_score_from_text(
-    text: &str,
-    scorer_slug: &str,
-    default_max: f64,
-) -> Option<ScoreOutput> {
+fn extract_score_from_text(text: &str, scorer_slug: &str, default_max: f64) -> Option<ScoreOutput> {
     let trimmed = text.trim();
 
     // Direct parse of the string itself.

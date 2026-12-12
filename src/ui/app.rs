@@ -9,11 +9,11 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::bench;
-use crate::harness;
 use crate::db::{
     default_cache_dir, now_iso, BenchResultRecord, Database, FactoryRecord, GateRecord,
     ImproveProposalRecord, NewRun, RunPatch, RunRecord, ScoreRecord, StageEventRecord,
 };
+use crate::harness;
 use crate::improve::{self, LowScoreRunInput};
 use crate::ofs::{self, BlueprintConfig, Factory, StageConfig};
 use crate::protocol;
@@ -160,15 +160,22 @@ fn load_snapshot(
         bench_results: db.list_bench_results().ok(),
         improve_proposals: db.list_improve_proposals().ok(),
         stage_events: selected_run_id.and_then(|rid| {
-            db.list_stage_events(rid).ok().map(|ev| (rid.to_string(), ev))
+            db.list_stage_events(rid)
+                .ok()
+                .map(|ev| (rid.to_string(), ev))
         }),
     })
 }
 
 fn daemon_healthy(socket_path: &Path) -> bool {
-    protocol::call_daemon_blocking(socket_path, "health", json!({}), Some(Duration::from_millis(200)))
-        .map(|r| r.ok)
-        .unwrap_or(false)
+    protocol::call_daemon_blocking(
+        socket_path,
+        "health",
+        json!({}),
+        Some(Duration::from_millis(200)),
+    )
+    .map(|r| r.ok)
+    .unwrap_or(false)
 }
 
 /// Polls SQLite and the daemon off the UI thread so a slow disk or a dead socket never stalls a frame.
@@ -196,7 +203,10 @@ fn spawn_poller(
                 }
                 if last_health.elapsed() >= HEALTH_CHECK_INTERVAL {
                     last_health = Instant::now();
-                    if tx.send(BgEvent::DaemonHealth(daemon_healthy(&socket_path))).is_err() {
+                    if tx
+                        .send(BgEvent::DaemonHealth(daemon_healthy(&socket_path)))
+                        .is_err()
+                    {
                         return;
                     }
                 }
@@ -438,14 +448,22 @@ impl LocalFactoryApp {
 
     pub fn filtered_gates(&self) -> Vec<&GateRecord> {
         match &self.selected_factory_name {
-            Some(name) => self.gates.iter().filter(|g| &g.factory_name == name).collect(),
+            Some(name) => self
+                .gates
+                .iter()
+                .filter(|g| &g.factory_name == name)
+                .collect(),
             None => self.gates.iter().collect(),
         }
     }
 
     pub fn filtered_runs(&self) -> Vec<&RunRecord> {
         match &self.selected_factory_name {
-            Some(name) => self.runs.iter().filter(|r| &r.factory_name == name).collect(),
+            Some(name) => self
+                .runs
+                .iter()
+                .filter(|r| &r.factory_name == name)
+                .collect(),
             None => self.runs.iter().collect(),
         }
     }
@@ -462,9 +480,13 @@ impl LocalFactoryApp {
     /// Loads a factory that is not in the list, such as an archived one whose runs are still shown.
     pub fn load_factory_on_demand(&mut self, factory_name: &str) -> Option<&Factory> {
         if !self.loaded_factories.contains_key(factory_name) {
-            let rec = Database::open(&self.db_path()).ok()?.get_factory_by_name(factory_name).ok()??;
+            let rec = Database::open(&self.db_path())
+                .ok()?
+                .get_factory_by_name(factory_name)
+                .ok()??;
             let parsed = ofs::load_factory(Path::new(&rec.path)).ok()?;
-            self.loaded_factories.insert(factory_name.to_string(), parsed);
+            self.loaded_factories
+                .insert(factory_name.to_string(), parsed);
         }
         self.loaded_factories.get(factory_name)
     }
@@ -487,7 +509,12 @@ impl LocalFactoryApp {
     }
 
     pub fn default_workspace_root(&self) -> String {
-        if let Some(first) = self.settings.workspaces.first().filter(|s| !s.trim().is_empty()) {
+        if let Some(first) = self
+            .settings
+            .workspaces
+            .first()
+            .filter(|s| !s.trim().is_empty())
+        {
             return first.trim().trim_end_matches('/').to_string();
         }
         "~/Developer/factories".to_string()
@@ -501,7 +528,10 @@ impl LocalFactoryApp {
         self.new_project_profile = self.settings.default_profile.clone();
         self.new_project_template.clear();
         let root = expand_home_path(&self.new_project_dir).unwrap_or_default();
-        if Path::new(&root).join("_templates/base/factory.yaml").is_file() {
+        if Path::new(&root)
+            .join("_templates/base/factory.yaml")
+            .is_file()
+        {
             self.new_project_template = "../_templates/base".to_string();
         }
         self.new_project_group.clear();
@@ -548,7 +578,10 @@ impl LocalFactoryApp {
 
         if target_dir.join("factory.yaml").exists() {
             self.set_status(
-                trf("factory.yaml already exists in {}", &[&target_dir.display()]),
+                trf(
+                    "factory.yaml already exists in {}",
+                    &[&target_dir.display()],
+                ),
                 true,
             );
             return;
@@ -569,12 +602,18 @@ impl LocalFactoryApp {
         });
         if let Some(dir) = &template {
             if !dir.join("factory.yaml").is_file() {
-                self.set_status(trf("No factory.yaml in template {}", &[&dir.display()]), true);
+                self.set_status(
+                    trf("No factory.yaml in template {}", &[&dir.display()]),
+                    true,
+                );
                 return;
             }
         }
         if let Err(e) = std::fs::create_dir_all(&target_dir) {
-            self.set_status(trf("Cannot create {}: {}", &[&target_dir.display(), &e]), true);
+            self.set_status(
+                trf("Cannot create {}: {}", &[&target_dir.display(), &e]),
+                true,
+            );
             return;
         }
 
@@ -612,7 +651,10 @@ impl LocalFactoryApp {
                 if let Some(rname) = &repo_name {
                     let mut repo = serde_yaml::Mapping::new();
                     repo.insert("name".into(), rname.clone().into());
-                    doc.insert("repositories".into(), vec![serde_yaml::Value::Mapping(repo)].into());
+                    doc.insert(
+                        "repositories".into(),
+                        vec![serde_yaml::Value::Mapping(repo)].into(),
+                    );
                 }
                 Ok(serde_yaml::to_string(&doc)?)
             });
@@ -695,9 +737,17 @@ impl LocalFactoryApp {
     }
 
     pub fn save_settings(&mut self) {
-        if self.settings_draft.profile(&self.settings_draft.default_profile).is_none() {
-            self.settings_draft.default_profile =
-                self.settings_draft.profiles.first().map(|p| p.name.clone()).unwrap_or_default();
+        if self
+            .settings_draft
+            .profile(&self.settings_draft.default_profile)
+            .is_none()
+        {
+            self.settings_draft.default_profile = self
+                .settings_draft
+                .profiles
+                .first()
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
         }
         self.settings = self.settings_draft.clone();
         i18n::set_french(self.settings.french);
@@ -732,8 +782,18 @@ impl LocalFactoryApp {
     }
 
     pub fn models_key(p: &Profile) -> String {
-        let key_part = if p.provider == "custom" { p.api_key.trim() } else { "" };
-        format!("{}|{}|{}|{}", harness::info(&p.harness).id, p.provider, p.base_url.trim(), key_part)
+        let key_part = if p.provider == "custom" {
+            p.api_key.trim()
+        } else {
+            ""
+        };
+        format!(
+            "{}|{}|{}|{}",
+            harness::info(&p.harness).id,
+            p.provider,
+            p.base_url.trim(),
+            key_part
+        )
     }
 
     /// Fetches the model list for a profile once; `force` refetches it.
@@ -742,10 +802,16 @@ impl LocalFactoryApp {
         if (!force && self.models.contains_key(&key)) || !self.models_loading.insert(key.clone()) {
             return;
         }
-        let (h, prov, base, api_key) = (p.harness.clone(), p.provider.clone(), p.base_url.clone(), p.api_key.clone());
+        let (h, prov, base, api_key) = (
+            p.harness.clone(),
+            p.provider.clone(),
+            p.base_url.clone(),
+            p.api_key.clone(),
+        );
         let tx = self.bg_tx.clone();
         std::thread::spawn(move || {
-            let result = harness::list_models(&h, &prov, &base, &api_key).map_err(|e| e.to_string());
+            let result =
+                harness::list_models(&h, &prov, &base, &api_key).map_err(|e| e.to_string());
             let _ = tx.send(BgEvent::Models { key, result });
         });
     }
@@ -769,7 +835,11 @@ impl LocalFactoryApp {
                 let factory = match factory {
                     Some(f) => f,
                     None => ofs::load_factory(&factory_path).map_err(|errs| {
-                        anyhow!(errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))
+                        anyhow!(errs
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join("; "))
                     })?,
                 };
                 let repo = match factory.resolve_repo_path(requested_repo.as_deref()) {
@@ -863,7 +933,9 @@ impl LocalFactoryApp {
 
     pub fn editor_rescan(&mut self) {
         fn walk(dir: &Path, out: &mut Vec<(PathBuf, bool)>) {
-            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
             for e in entries.flatten() {
                 if e.file_name().to_string_lossy().starts_with('.') {
                     continue;
@@ -887,7 +959,10 @@ impl LocalFactoryApp {
 
     pub fn editor_start(&mut self, edit: TreeEdit) {
         self.editor_pending_name = match &edit {
-            TreeEdit::Rename(p) => p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+            TreeEdit::Rename(p) => p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default(),
             TreeEdit::NewFile(dir) | TreeEdit::NewFolder(dir) => {
                 self.editor_expanded.insert(dir.clone());
                 String::new()
@@ -897,7 +972,9 @@ impl LocalFactoryApp {
     }
 
     pub fn editor_commit_pending(&mut self) {
-        let Some(edit) = self.editor_pending.take() else { return };
+        let Some(edit) = self.editor_pending.take() else {
+            return;
+        };
         let name = self.editor_pending_name.trim().to_string();
         if name.is_empty() || name.contains('/') || name == "." || name == ".." {
             if !name.is_empty() {
@@ -927,7 +1004,8 @@ impl LocalFactoryApp {
                     Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
                 } else {
                     std::fs::rename(old, &p).map(|_| {
-                        if let Some(open) = self.editor_file.as_mut().filter(|f| f.starts_with(old)) {
+                        if let Some(open) = self.editor_file.as_mut().filter(|f| f.starts_with(old))
+                        {
                             *open = p.join(open.strip_prefix(old).unwrap_or(Path::new("")));
                         }
                         None
@@ -948,12 +1026,20 @@ impl LocalFactoryApp {
     }
 
     pub fn editor_delete(&mut self, path: &Path) {
-        let res = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+        let res = if path.is_dir() {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
         if let Err(e) = res {
             self.set_status(trf("Cannot delete {}: {}", &[&path.display(), &e]), true);
             return;
         }
-        if self.editor_file.as_deref().is_some_and(|f| f.starts_with(path)) {
+        if self
+            .editor_file
+            .as_deref()
+            .is_some_and(|f| f.starts_with(path))
+        {
             self.editor_file = None;
             self.editor_text.clear();
             self.editor_saved.clear();
@@ -964,10 +1050,15 @@ impl LocalFactoryApp {
     /// Validates a temporary copy of the factory with the unsaved buffer in place, off the UI thread.
     pub fn editor_lint(&mut self) {
         self.editor_lint_due = None;
-        let Some(root) = self.editor_root.clone() else { return };
+        let Some(root) = self.editor_root.clone() else {
+            return;
+        };
         self.editor_lint_generation += 1;
         let generation = self.editor_lint_generation;
-        let edited = self.editor_file.clone().map(|f| (f, self.editor_text.clone()));
+        let edited = self
+            .editor_file
+            .clone()
+            .map(|f| (f, self.editor_text.clone()));
         let tx = self.bg_tx.clone();
         std::thread::spawn(move || {
             fn copy(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -1022,8 +1113,12 @@ impl LocalFactoryApp {
                 self.editor_text = text.clone();
                 self.editor_saved = text;
                 if let Some(root) = self.editor_root.clone() {
-                    self.editor_expanded
-                        .extend(path.ancestors().skip(1).take_while(|a| a.starts_with(&root)).map(Path::to_path_buf));
+                    self.editor_expanded.extend(
+                        path.ancestors()
+                            .skip(1)
+                            .take_while(|a| a.starts_with(&root))
+                            .map(Path::to_path_buf),
+                    );
                 }
                 self.editor_file = Some(path);
                 self.editor_completion = None;
@@ -1049,15 +1144,31 @@ impl LocalFactoryApp {
                 self.set_status(tr("Saved. Factory reloaded."), false);
             }
             Err(errs) => {
-                let joined = errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
-                self.set_status(trf("Saved, but the factory is invalid: {}", &[&joined]), true);
+                let joined = errs
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                self.set_status(
+                    trf("Saved, but the factory is invalid: {}", &[&joined]),
+                    true,
+                );
             }
         }
     }
 
     /// Writes `x-model` on a stage by editing its lines, so comments and layout of the file survive.
-    pub fn set_stage_model(&mut self, factory_name: &str, stage_path: &str, stage: &StageConfig, model: &str) {
-        let Some(root) = self.get_loaded_factory(factory_name).map(|f| f.root.clone()) else {
+    pub fn set_stage_model(
+        &mut self,
+        factory_name: &str,
+        stage_path: &str,
+        stage: &StageConfig,
+        model: &str,
+    ) {
+        let Some(root) = self
+            .get_loaded_factory(factory_name)
+            .map(|f| f.root.clone())
+        else {
             return;
         };
         let path = root.join(&stage.source_file);
@@ -1083,11 +1194,20 @@ impl LocalFactoryApp {
             }
         } else if !model.is_empty() {
             let Some(line) = idx.exact_key_line(stage_path) else {
-                self.set_status(trf("Stage '{}' is not defined in {}", &[&stage.name, &path.display()]), true);
+                self.set_status(
+                    trf(
+                        "Stage '{}' is not defined in {}",
+                        &[&stage.name, &path.display()],
+                    ),
+                    true,
+                );
                 return;
             };
             if lines[line - 1].contains('{') {
-                self.set_status(tr("Inline stages cannot be edited here; use the file editor."), true);
+                self.set_status(
+                    tr("Inline stages cannot be edited here; use the file editor."),
+                    true,
+                );
                 return;
             }
             let stage_indent = indent_of(&lines[line - 1]);
@@ -1097,7 +1217,10 @@ impl LocalFactoryApp {
                 .map(|l| indent_of(l))
                 .filter(|&n| n > stage_indent)
                 .unwrap_or(stage_indent + 2);
-            lines.insert(line, format!("{}x-model: {model}", " ".repeat(child_indent)));
+            lines.insert(
+                line,
+                format!("{}x-model: {model}", " ".repeat(child_indent)),
+            );
         } else {
             return;
         }
@@ -1115,8 +1238,15 @@ impl LocalFactoryApp {
                 self.set_status(tr("Stage model saved."), false);
             }
             Err(errs) => {
-                let joined = errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
-                self.set_status(trf("Saved, but the factory is invalid: {}", &[&joined]), true);
+                let joined = errs
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                self.set_status(
+                    trf("Saved, but the factory is invalid: {}", &[&joined]),
+                    true,
+                );
             }
         }
     }
@@ -1287,7 +1417,10 @@ impl LocalFactoryApp {
                     self.rescoring_runs.remove(&run_id);
                     match result {
                         Ok(count) => self.set_status(
-                            trf("Re-scored run {} ({} scorer(s))", &[&short_id(&run_id), &count]),
+                            trf(
+                                "Re-scored run {} ({} scorer(s))",
+                                &[&short_id(&run_id), &count],
+                            ),
                             false,
                         ),
                         Err(e) => self.set_status(trf("Re-score failed: {}", &[&e]), true),
@@ -1313,7 +1446,10 @@ impl LocalFactoryApp {
                     need_refresh = true;
                     match result {
                         Ok(msg) => self.set_status(
-                            trf("Headless run {} finished: {}", &[&short_id(&run_id), &tr(&msg)]),
+                            trf(
+                                "Headless run {} finished: {}",
+                                &[&short_id(&run_id), &tr(&msg)],
+                            ),
                             false,
                         ),
                         Err(e) => self.set_status(
@@ -1372,12 +1508,18 @@ impl LocalFactoryApp {
         if !rpc_ok {
             if let Ok(db) = Database::open(&self.db_path()) {
                 let _ = db
-                    .upsert_factory_with_client(&parsed.name, &canonical.to_string_lossy(), None, parsed.client())
+                    .upsert_factory_with_client(
+                        &parsed.name,
+                        &canonical.to_string_lossy(),
+                        None,
+                        parsed.client(),
+                    )
                     .and_then(|rec| db.set_factory_archived(&rec.id, false));
             }
         }
 
-        self.loaded_factories.insert(parsed.name.clone(), parsed.clone());
+        self.loaded_factories
+            .insert(parsed.name.clone(), parsed.clone());
         self.selected_factory_name = Some(parsed.name.clone());
         self.new_run_factory = parsed.name.clone();
         self.new_run_repo.clear();
@@ -1426,7 +1568,12 @@ impl LocalFactoryApp {
             self.set_status(tr("Task prompt cannot be empty"), true);
             return;
         }
-        let Some(frec) = self.factories.iter().find(|f| f.name == factory_name).cloned() else {
+        let Some(frec) = self
+            .factories
+            .iter()
+            .find(|f| f.name == factory_name)
+            .cloned()
+        else {
             self.set_status(trf("Unknown factory '{}'", &[&factory_name]), true);
             return;
         };
@@ -1443,7 +1590,8 @@ impl LocalFactoryApp {
                 return;
             }
         };
-        self.loaded_factories.insert(factory.name.clone(), factory.clone());
+        self.loaded_factories
+            .insert(factory.name.clone(), factory.clone());
         let blueprint = Some(self.new_run_blueprint.clone()).filter(|b| !b.is_empty());
         let factory = match factory.with_blueprint(blueprint.as_deref()) {
             Ok(f) => f,
@@ -1453,8 +1601,7 @@ impl LocalFactoryApp {
             }
         };
 
-        let requested_repo = Some(self.new_run_repo.trim())
-            .filter(|s| !s.is_empty());
+        let requested_repo = Some(self.new_run_repo.trim()).filter(|s| !s.is_empty());
         let (repo_name, target_repo) = match factory.resolve_repo_path(requested_repo) {
             Ok((name, path)) => (Some(name), path),
             Err(_) => (
@@ -1481,19 +1628,27 @@ impl LocalFactoryApp {
             .join(&factory.name)
             .join(&run_id);
 
-        let wt_info = match runner::create_worktree(&target_repo, &worktree_dir, &branch, base.as_deref()) {
-            Ok(info) => info,
-            Err(e) => {
-                self.set_status(trf("Failed to create worktree: {}", &[&e]), true);
-                return;
-            }
-        };
+        let wt_info =
+            match runner::create_worktree(&target_repo, &worktree_dir, &branch, base.as_deref()) {
+                Ok(info) => info,
+                Err(e) => {
+                    self.set_status(trf("Failed to create worktree: {}", &[&e]), true);
+                    return;
+                }
+            };
 
-        let lfactory_bin =
-            std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lfactory"));
+        let lfactory_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lfactory"));
         let cache_root = default_cache_dir();
-        let profile = self.settings.profile(&self.new_run_profile).cloned().unwrap_or_default();
-        let profile_name = if profile.name.is_empty() { "claude".to_string() } else { profile.name.clone() };
+        let profile = self
+            .settings
+            .profile(&self.new_run_profile)
+            .cloned()
+            .unwrap_or_default();
+        let profile_name = if profile.name.is_empty() {
+            "claude".to_string()
+        } else {
+            profile.name.clone()
+        };
         let mut gen_cfg = match runner::generate_run_config(
             &factory,
             &run_id,
@@ -1585,6 +1740,7 @@ impl LocalFactoryApp {
                     ),
                 ];
                 env.extend(gen_cfg.env.iter().cloned());
+                env.extend(cmd.env.iter().cloned());
                 match self.terminal_manager.spawn_session(
                     run_id.clone(),
                     &cmd.program,
@@ -1598,7 +1754,10 @@ impl LocalFactoryApp {
                         self.active_terminal_run_id = Some(run_id.clone());
                         self.selected_tab = NavTab::Terminal;
                         self.set_status(
-                            trf("Started interactive PTY run {} ({})", &[&short_id(&run_id), &profile_name]),
+                            trf(
+                                "Started interactive PTY run {} ({})",
+                                &[&short_id(&run_id), &profile_name],
+                            ),
                             false,
                         );
                     }
@@ -1701,7 +1860,10 @@ impl LocalFactoryApp {
                     }
                 });
                 self.set_status(
-                    trf("Started headless run {} in background ({})", &[&short_id(&run_id), &profile_name]),
+                    trf(
+                        "Started headless run {} in background ({})",
+                        &[&short_id(&run_id), &profile_name],
+                    ),
                     false,
                 );
             }
@@ -1710,14 +1872,23 @@ impl LocalFactoryApp {
         self.refresh_from_db();
     }
 
-    pub fn resolve_gate(&mut self, gate_id: String, decision: &'static str, feedback: Option<String>) {
+    pub fn resolve_gate(
+        &mut self,
+        gate_id: String,
+        decision: &'static str,
+        feedback: Option<String>,
+    ) {
         let socket_path = self.cfg.socket_path.clone();
         let db_path = self.db_path();
         let tx = self.bg_tx.clone();
         std::thread::spawn(move || {
             let clean_feedback = feedback.and_then(|s| {
                 let t = s.trim().to_string();
-                if t.is_empty() { None } else { Some(t) }
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t)
+                }
             });
             let rpc = protocol::call_daemon_blocking(
                 &socket_path,
@@ -1731,8 +1902,13 @@ impl LocalFactoryApp {
             );
 
             let result = match rpc {
-                Ok(resp) if resp.ok => Ok(trf("Gate {} marked '{}'", &[&short_id(&gate_id), &tr(decision)])),
-                Ok(resp) => Err(resp.error.unwrap_or_else(|| "daemon rejected gate.resolve".to_string())),
+                Ok(resp) if resp.ok => Ok(trf(
+                    "Gate {} marked '{}'",
+                    &[&short_id(&gate_id), &tr(decision)],
+                )),
+                Ok(resp) => Err(resp
+                    .error
+                    .unwrap_or_else(|| "daemon rejected gate.resolve".to_string())),
                 Err(_) => match Database::open(&db_path)
                     .and_then(|db| db.resolve_gate(&gate_id, decision, clean_feedback.as_deref()))
                 {
@@ -1783,14 +1959,9 @@ impl LocalFactoryApp {
                 })?;
                 let wt_path = PathBuf::from(&wt_str);
                 let transcript = run.transcript_path.as_ref().map(PathBuf::from);
-                let base_ref = run
-                    .base_sha
-                    .clone()
-                    .unwrap_or_else(|| "HEAD~1".to_string());
-                let resolved = settings.resolve_profile(
-                    run.profile.as_deref(),
-                    factory.default_profile(),
-                );
+                let base_ref = run.base_sha.clone().unwrap_or_else(|| "HEAD~1".to_string());
+                let resolved =
+                    settings.resolve_profile(run.profile.as_deref(), factory.default_profile());
                 let prof_env = resolved.map(|p| p.env()).unwrap_or_default();
                 let prof_model = resolved.and_then(|p| p.model());
                 let outputs = scorers::run_all_scorers_with_profile(
@@ -1812,11 +1983,22 @@ impl LocalFactoryApp {
         });
     }
 
-    pub fn start_benchmark(&mut self, factory_name: String, suite: String, ref_a: String, ref_b: String) {
+    pub fn start_benchmark(
+        &mut self,
+        factory_name: String,
+        suite: String,
+        ref_a: String,
+        ref_b: String,
+    ) {
         if self.bench_running.contains(&factory_name) {
             return;
         }
-        let Some(frec) = self.factories.iter().find(|f| f.name == factory_name).cloned() else {
+        let Some(frec) = self
+            .factories
+            .iter()
+            .find(|f| f.name == factory_name)
+            .cloned()
+        else {
             self.set_status(trf("Unknown factory '{}'", &[&factory_name]), true);
             return;
         };
@@ -1831,8 +2013,7 @@ impl LocalFactoryApp {
         let data_dir = self.cfg.data_dir.clone();
         let db_path = self.db_path();
         let cache_root = default_cache_dir();
-        let lfactory_bin =
-            std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lfactory"));
+        let lfactory_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lfactory"));
         let settings = self.settings.clone();
         let factory_profile = self
             .loaded_factories
@@ -1893,7 +2074,12 @@ impl LocalFactoryApp {
         if self.improve_running.contains(&factory_name) {
             return;
         }
-        let Some(frec) = self.factories.iter().find(|f| f.name == factory_name).cloned() else {
+        let Some(frec) = self
+            .factories
+            .iter()
+            .find(|f| f.name == factory_name)
+            .cloned()
+        else {
             self.set_status(trf("Unknown factory '{}'", &[&factory_name]), true);
             return;
         };
@@ -1932,8 +2118,7 @@ impl LocalFactoryApp {
         let data_dir = self.cfg.data_dir.clone();
         let db_path = self.db_path();
         let cache_root = default_cache_dir();
-        let lfactory_bin =
-            std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lfactory"));
+        let lfactory_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lfactory"));
         let settings = self.settings.clone();
         let factory_profile = self
             .loaded_factories
@@ -1958,10 +2143,10 @@ impl LocalFactoryApp {
                     prof_model.as_deref(),
                 )?;
 
-                let changed_files_val = serde_json::to_value(&proposal.changed_files)
-                    .unwrap_or_else(|_| json!([]));
-                let task_deltas_val = serde_json::to_value(&proposal.task_deltas)
-                    .unwrap_or_else(|_| json!([]));
+                let changed_files_val =
+                    serde_json::to_value(&proposal.changed_files).unwrap_or_else(|_| json!([]));
+                let task_deltas_val =
+                    serde_json::to_value(&proposal.task_deltas).unwrap_or_else(|_| json!([]));
 
                 let rpc_ok = protocol::call_daemon_blocking(
                     &socket_path,
@@ -2051,7 +2236,10 @@ fn copy_template(src: &Path, dst: &Path) -> Result<()> {
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
-        if matches!(name.to_str(), Some("factory.yaml" | "targets.local.yaml" | ".git")) {
+        if matches!(
+            name.to_str(),
+            Some("factory.yaml" | "targets.local.yaml" | ".git")
+        ) {
             continue;
         }
         let to = dst.join(&name);
@@ -2095,7 +2283,10 @@ fn run_native_folder_picker(title: &str, start: Option<&str>) -> Result<Option<S
             esc(title),
             esc(dir)
         ),
-        None => format!("POSIX path of (choose folder with prompt \"{}\")", esc(title)),
+        None => format!(
+            "POSIX path of (choose folder with prompt \"{}\")",
+            esc(title)
+        ),
     };
     let out = std::process::Command::new("osascript")
         .args(["-e", &script])
@@ -2120,8 +2311,7 @@ fn run_native_folder_picker(title: &str, start: Option<&str>) -> Result<Option<S
 
     // 1. Try zenity (GTK / GNOME / standard Linux desktop)
     let mut zenity = std::process::Command::new("zenity");
-    zenity
-        .args(["--file-selection", "--directory", "--title", title]);
+    zenity.args(["--file-selection", "--directory", "--title", title]);
     if let Some(ref s) = start_dir {
         zenity.args(["--filename", s]);
     }
@@ -2139,7 +2329,12 @@ fn run_native_folder_picker(title: &str, start: Option<&str>) -> Result<Option<S
 
     // 2. Fallback to kdialog (KDE Plasma)
     let mut kdialog = std::process::Command::new("kdialog");
-    kdialog.args(["--getexistingdirectory", start.unwrap_or("."), "--title", title]);
+    kdialog.args([
+        "--getexistingdirectory",
+        start.unwrap_or("."),
+        "--title",
+        title,
+    ]);
     match kdialog.output() {
         Ok(out) => {
             if out.status.success() {
@@ -2429,4 +2624,3 @@ mod tests {
         assert!((max - 2.0).abs() < 1e-6);
     }
 }
-
