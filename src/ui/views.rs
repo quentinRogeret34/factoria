@@ -805,7 +805,7 @@ pub fn render_top_bar(root: &mut Ui, app: &mut LocalFactoryApp) {
                     app.toggle_sidebar();
                 }
                 ui.add_space(4.0);
-                jump_search(ui, app);
+                palette_trigger(ui, app);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     #[cfg(not(target_os = "macos"))]
                     {
@@ -885,139 +885,446 @@ enum Jump {
     Run(String),
 }
 
-/// The search field jumps to a project, plan, run or stage; Cmd+K focuses it.
-fn jump_search(ui: &mut Ui, app: &mut LocalFactoryApp) {
-    let field_id = Id::unique("global_search");
-    let hovered_id = Id::unique("global_search_popup_hovered");
-    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
-        ui.memory_mut(|m| m.request_focus(field_id));
-    }
-    let frame = Frame::new()
+/// Top bar field that opens the command palette; Cmd+K opens it too.
+fn palette_trigger(ui: &mut Ui, app: &mut LocalFactoryApp) {
+    let shortcut = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
+    let resp = Frame::new()
         .fill(theme::bg_card())
         .stroke(Stroke::new(1.0_f32, theme::border_control()))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(10, 0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.set_min_height(34.0);
                 ui.spacing_mut().item_spacing.x = 8.0;
                 icon(ui, "search", 14.0, theme::text_muted());
-                let edit = ui.add(
-                    TextEdit::singleline(&mut app.search_query)
-                        .id(field_id)
-                        .frame(Frame::NONE)
-                        .margin(Margin::ZERO)
-                        .align(Align2::LEFT_CENTER)
-                        .hint_text(
-                            RichText::new(tr("Go to a project, plan, run or stage..."))
-                                .color(theme::text_muted()),
-                        )
-                        .desired_width(236.0),
+                ui.add_sized(
+                    Vec2::new(236.0, 34.0),
+                    egui::Label::new(
+                        RichText::new(tr("Go to a project, plan, run or stage..."))
+                            .color(theme::text_muted()),
+                    )
+                    .truncate()
+                    .selectable(false),
                 );
-                kbd(
-                    ui,
-                    if cfg!(target_os = "macos") {
-                        "⌘K"
-                    } else {
-                        "Ctrl K"
-                    },
-                );
-                edit
+                ui.allocate_ui(Vec2::new(48.0, 22.0), |ui| kbd(ui, palette_shortcut()));
+            });
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr("Command palette")));
+    if shortcut || resp.clicked() {
+        app.palette_open = !app.palette_open || resp.clicked();
+        app.palette_query.clear();
+        app.palette_selected = 0;
+    }
+}
+
+fn palette_shortcut() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘K"
+    } else {
+        "Ctrl K"
+    }
+}
+
+enum Command {
+    Jump(Jump),
+    NewRun,
+    NewProject,
+    AddFactory,
+    Tab(NavTab),
+    ToggleSidebar,
+    ToggleTheme,
+    Settings,
+}
+
+struct PaletteItem {
+    section: &'static str,
+    icon: &'static str,
+    label: String,
+    detail: String,
+    shortcut: Option<&'static str>,
+    command: Command,
+}
+
+fn palette_items(app: &LocalFactoryApp, query: &str) -> Vec<PaletteItem> {
+    let q = query.trim().to_lowercase();
+    let mut items = Vec::new();
+    if q.is_empty() {
+        if let Some(f) = app.active_factory_record() {
+            items.push(PaletteItem {
+                section: "Recent",
+                icon: "folder",
+                label: f.name.clone(),
+                detail: tr("Project").to_string(),
+                shortcut: None,
+                command: Command::Jump(Jump::Project(f.name.clone())),
+            });
+        }
+        for r in app.runs.iter().take(3) {
+            items.push(PaletteItem {
+                section: "Recent",
+                icon: "square-terminal",
+                label: format!("#{} {}", short_id(&r.id), truncate(&r.task, 40)),
+                detail: r.factory_name.clone(),
+                shortcut: None,
+                command: Command::Jump(Jump::Run(r.id.clone())),
+            });
+        }
+    }
+    let pending = app.pending_gate_count();
+    let sidebar_shortcut = if cfg!(target_os = "macos") {
+        "⌘B"
+    } else {
+        "Ctrl B"
+    };
+    let actions = [
+        ("plus", "New run", String::new(), None, Command::NewRun),
+        (
+            "plus",
+            "New project",
+            String::new(),
+            None,
+            Command::NewProject,
+        ),
+        (
+            "folder",
+            "Add factory",
+            String::new(),
+            None,
+            Command::AddFactory,
+        ),
+        (
+            "shield-check",
+            "Open gates",
+            if pending > 0 {
+                trf("{} pending", &[&pending])
+            } else {
+                String::new()
+            },
+            None,
+            Command::Tab(NavTab::Gates),
+        ),
+        (
+            "workflow",
+            "Open plans",
+            String::new(),
+            None,
+            Command::Tab(NavTab::Blueprint),
+        ),
+        (
+            "flag",
+            "Open benchmarks",
+            String::new(),
+            None,
+            Command::Tab(NavTab::Bench),
+        ),
+        (
+            if app.settings.sidebar_collapsed {
+                "panel-left-open"
+            } else {
+                "panel-left-close"
+            },
+            if app.settings.sidebar_collapsed {
+                "Expand sidebar"
+            } else {
+                "Collapse sidebar"
+            },
+            String::new(),
+            Some(sidebar_shortcut),
+            Command::ToggleSidebar,
+        ),
+        (
+            "settings",
+            if app.settings.light {
+                "Switch to dark theme"
+            } else {
+                "Switch to light theme"
+            },
+            String::new(),
+            None,
+            Command::ToggleTheme,
+        ),
+        (
+            "settings",
+            "All settings",
+            String::new(),
+            None,
+            Command::Settings,
+        ),
+    ];
+    for (icon, label, detail, shortcut, command) in actions {
+        let label = tr(label).to_string();
+        if q.is_empty() || label.to_lowercase().contains(&q) {
+            items.push(PaletteItem {
+                section: "Actions",
+                icon,
+                label,
+                detail,
+                shortcut,
+                command,
+            });
+        }
+    }
+    if !q.is_empty() {
+        for (kind, label, detail, jump) in jump_results(app, &q) {
+            items.push(PaletteItem {
+                section: "Go to",
+                icon: match kind {
+                    "Project" => "folder",
+                    "Plan" => "workflow",
+                    "Run" => "square-terminal",
+                    _ => "map",
+                },
+                label,
+                detail: format!("{} · {detail}", tr(kind)),
+                shortcut: None,
+                command: Command::Jump(jump),
+            });
+        }
+    }
+    items
+}
+
+fn render_palette(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+    let mut items = palette_items(app, &app.palette_query);
+    let (down, up, enter) = ctx.input_mut(|i| {
+        (
+            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+        )
+    });
+    let count = items.len();
+    if count > 0 {
+        if down {
+            app.palette_selected = (app.palette_selected + 1) % count;
+        }
+        if up {
+            app.palette_selected = (app.palette_selected + count - 1) % count;
+        }
+    }
+    app.palette_selected = app.palette_selected.min(count.saturating_sub(1));
+    let mut picked = enter.then_some(app.palette_selected).filter(|_| count > 0);
+    let card = |stroke: Color32| {
+        Frame::new()
+            .fill(theme::bg_elevated())
+            .stroke(Stroke::new(1.0_f32, stroke))
+            .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+            .shadow(egui::Shadow {
+                offset: [0, 16],
+                blur: 40,
+                spread: 0,
+                color: Color32::from_black_alpha(110),
             })
-            .inner
-        });
-    let edit = frame.inner;
-    let query = app.search_query.trim().to_lowercase();
-    let popup_hovered = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(hovered_id))
-        .unwrap_or(false);
-    if query.is_empty() || !(edit.has_focus() || popup_hovered) {
-        ui.ctx().data_mut(|d| d.insert_temp(hovered_id, false));
-        return;
-    }
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        app.search_query.clear();
-        return;
-    }
-    let results = jump_results(app, &query);
-    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    let mut picked: Option<usize> = enter.then_some(0).filter(|_| !results.is_empty());
-    let area = egui::Area::new(Id::unique("global_search_popup"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(frame.response.rect.left_bottom() + Vec2::new(0.0, 6.0))
-        .show(ui.ctx(), |ui| {
-            Frame::new()
-                .fill(theme::bg_elevated())
-                .stroke(Stroke::new(1.0_f32, theme::border()))
-                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
-                .inner_margin(Margin::same(6))
-                .shadow(egui::Shadow {
-                    offset: [0, 12],
-                    blur: 32,
-                    spread: 0,
-                    color: Color32::from_black_alpha(77),
-                })
+    };
+    let resp = egui::Modal::new(Id::unique("command_palette"))
+        .area(
+            egui::Modal::default_area(Id::unique("command_palette"))
+                .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 88.0)),
+        )
+        .backdrop_color(Color32::from_black_alpha(150))
+        .frame(Frame::NONE)
+        .show(ctx, |ui| {
+            ui.set_width(640.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+            card(theme::border_control())
+                .inner_margin(Margin::symmetric(16, 0))
                 .show(ui, |ui| {
-                    ui.set_width(frame.response.rect.width().max(360.0) - 12.0);
-                    if results.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(52.0);
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        icon(ui, "search", 18.0, theme::text_muted());
+                        let edit = ui.add(
+                            TextEdit::singleline(&mut app.palette_query)
+                                .frame(Frame::NONE)
+                                .margin(Margin::ZERO)
+                                .font(FontId::proportional(15.0))
+                                .align(Align2::LEFT_CENTER)
+                                .min_size(Vec2::new(0.0, 52.0))
+                                .hint_text(
+                                    RichText::new(tr("Type a command or search..."))
+                                        .color(theme::text_muted()),
+                                )
+                                .desired_width(ui.available_width() - 48.0),
+                        );
+                        if !edit.has_focus() {
+                            edit.request_focus();
+                        }
+                        if edit.changed() {
+                            app.palette_selected = 0;
+                        }
+                        ui.allocate_ui(Vec2::new(48.0, 22.0), |ui| kbd(ui, tr("Esc")));
+                    });
+                });
+            card(theme::border())
+                .inner_margin(Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if items.is_empty() {
+                        ui.add_space(8.0);
                         ui.label(theme::caption("No match."));
-                        return;
+                        ui.add_space(8.0);
                     }
-                    for (i, (kind, label, detail, _)) in results.iter().enumerate() {
-                        let (rect, resp) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 30.0),
-                            Sense::click(),
-                        );
-                        if resp.hovered() || (i == 0 && edit.has_focus()) {
-                            ui.painter().rect_filled(
-                                rect,
-                                theme::RADIUS_CONTROL,
-                                theme::bg_hover(),
-                            );
+                    ScrollArea::vertical()
+                        .max_height((ui.ctx().content_rect().height() - 260.0).max(200.0))
+                        .show(ui, |ui| {
+                            let mut section = "";
+                            for (i, item) in items.iter().enumerate() {
+                                if item.section != section {
+                                    if !section.is_empty() {
+                                        ui.add_space(4.0);
+                                        divider(ui);
+                                    }
+                                    section = item.section;
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(12.0);
+                                        ui.label(
+                                            RichText::new(tr(section))
+                                                .font(theme::semibold(11.5))
+                                                .color(theme::text_muted()),
+                                        );
+                                    });
+                                }
+                                let on = i == app.palette_selected;
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 40.0),
+                                    Sense::click(),
+                                );
+                                resp.widget_info(|| {
+                                    WidgetInfo::labeled(Role::Button, true, &item.label)
+                                });
+                                let moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
+                                if resp.hovered() && moved {
+                                    app.palette_selected = i;
+                                }
+                                if on && (up || down) {
+                                    resp.scroll_to_me(None);
+                                }
+                                if resp.clicked() {
+                                    picked = Some(i);
+                                }
+                                let (fg, sub) = if on {
+                                    (theme::text_on_accent(), theme::text_on_accent())
+                                } else {
+                                    (theme::text_primary(), theme::text_muted())
+                                };
+                                let p = ui.painter();
+                                if on {
+                                    p.rect_filled(rect, theme::RADIUS_CARD, theme::accent());
+                                } else if resp.hovered() {
+                                    p.rect_filled(rect, theme::RADIUS_CARD, theme::bg_hover());
+                                }
+                                paint_icon(
+                                    ui,
+                                    item.icon,
+                                    Rect::from_center_size(
+                                        rect.left_center() + Vec2::new(20.0, 0.0),
+                                        Vec2::splat(16.0),
+                                    ),
+                                    if on { fg } else { theme::text_secondary() },
+                                );
+                                let label = p.text(
+                                    rect.left_center() + Vec2::new(40.0, 0.0),
+                                    Align2::LEFT_CENTER,
+                                    truncate(&item.label, 56),
+                                    if on {
+                                        theme::semibold(13.5)
+                                    } else {
+                                        FontId::proportional(13.5)
+                                    },
+                                    fg,
+                                );
+                                if !item.detail.is_empty() {
+                                    p.text(
+                                        label.right_center() + Vec2::new(10.0, 0.0),
+                                        Align2::LEFT_CENTER,
+                                        truncate(&item.detail, 36),
+                                        FontId::proportional(12.0),
+                                        sub,
+                                    );
+                                }
+                                if let Some(keys) = item.shortcut {
+                                    let galley = p.layout_no_wrap(
+                                        keys.to_string(),
+                                        FontId::monospace(11.0),
+                                        fg,
+                                    );
+                                    let chip = Rect::from_min_size(
+                                        Pos2::new(
+                                            rect.right() - 12.0 - galley.size().x - 12.0,
+                                            rect.center().y - 11.0,
+                                        ),
+                                        Vec2::new(galley.size().x + 12.0, 22.0),
+                                    );
+                                    p.rect_stroke(
+                                        chip,
+                                        theme::RADIUS_CONTROL,
+                                        Stroke::new(
+                                            1.0_f32,
+                                            if on { fg } else { theme::border_control() },
+                                        ),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    p.galley(
+                                        chip.center() - galley.size() / 2.0,
+                                        galley,
+                                        if on { fg } else { theme::text_secondary() },
+                                    );
+                                }
+                            }
+                        });
+                    ui.add_space(4.0);
+                    divider(ui);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for (keys, label) in
+                            [("↑ ↓", "Navigate"), ("↵", "Run command"), ("Esc", "Close")]
+                        {
+                            ui.allocate_ui(Vec2::new(48.0, 22.0), |ui| kbd(ui, tr(keys)));
+                            ui.label(theme::caption(label));
+                            ui.add_space(10.0);
                         }
-                        let p = ui.painter();
-                        p.text(
-                            rect.left_center() + Vec2::new(8.0, 0.0),
-                            Align2::LEFT_CENTER,
-                            tr(kind).to_uppercase(),
-                            FontId::monospace(10.0),
-                            theme::text_muted(),
-                        );
-                        p.text(
-                            rect.left_center() + Vec2::new(76.0, 0.0),
-                            Align2::LEFT_CENTER,
-                            truncate(label, 40),
-                            FontId::proportional(13.0),
-                            theme::text_primary(),
-                        );
-                        p.text(
-                            rect.right_center() - Vec2::new(8.0, 0.0),
-                            Align2::RIGHT_CENTER,
-                            truncate(detail, 28),
-                            FontId::proportional(11.5),
-                            theme::text_muted(),
-                        );
-                        if resp.clicked() {
-                            picked = Some(i);
-                        }
-                    }
+                    });
                 });
         });
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(hovered_id, area.response.contains_pointer()));
-    let Some(jump) = picked.and_then(|i| results.into_iter().nth(i)).map(|r| r.3) else {
+    if resp.should_close() {
+        app.palette_open = false;
+        return;
+    }
+    let Some(i) = picked else {
         return;
     };
-    app.search_query.clear();
-    ui.ctx().data_mut(|d| d.insert_temp(hovered_id, false));
-    match jump {
-        Jump::Project(f) => {
+    app.palette_open = false;
+    match items.swap_remove(i).command {
+        Command::Jump(Jump::Project(f)) => {
             select_project(app, &f);
             app.selected_tab = NavTab::Runs;
         }
-        Jump::Plan(f, plan) => open_plan(app, &f, &plan, None),
-        Jump::Stage(f, plan, stage) => open_plan(app, &f, &plan, Some(stage)),
-        Jump::Run(id) => open_run_hub(app, &id),
+        Command::Jump(Jump::Plan(f, plan)) => open_plan(app, &f, &plan, None),
+        Command::Jump(Jump::Stage(f, plan, stage)) => open_plan(app, &f, &plan, Some(stage)),
+        Command::Jump(Jump::Run(id)) => open_run_hub(app, &id),
+        Command::NewRun => open_new_run(app),
+        Command::NewProject => app.open_new_project(),
+        Command::AddFactory => app.add_factory_open = true,
+        Command::Tab(tab) => app.selected_tab = tab,
+        Command::ToggleSidebar => app.toggle_sidebar(),
+        Command::ToggleTheme => {
+            app.settings.light = !app.settings.light;
+            app.settings_draft.light = app.settings.light;
+            theme::set_light(app.settings.light);
+            theme::apply_visuals(ctx);
+            let _ = app.settings.save(&app.cfg.data_dir);
+        }
+        Command::Settings => {
+            app.settings_draft = app.settings.clone();
+            app.settings_open = true;
+        }
     }
 }
 
@@ -1400,6 +1707,9 @@ fn open_new_run(app: &mut LocalFactoryApp) {
 }
 
 pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+    if app.palette_open {
+        render_palette(ctx, app);
+    }
     if app.settings_open {
         render_settings_modal(ctx, app);
     }
@@ -1784,7 +2094,7 @@ pub fn render_toast(ctx: &egui::Context, app: &mut LocalFactoryApp) {
 // Dashboard
 
 fn render_dashboard(ui: &mut Ui, app: &mut LocalFactoryApp) {
-    let runs = visible_runs(app);
+    let runs = scoped_runs(app);
     let total_w = ui.available_width();
     let wide = total_w > 980.0;
     let left_w = if wide {
@@ -1805,7 +2115,13 @@ fn render_dashboard(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         ui.set_width(left_w);
                         hero_card(ui, app);
                         ui.add_space(GAP + 6.0);
-                        section_header(ui, "Live runs", |ui| {
+                        let any_live = runs.iter().any(|r| theme::is_live_status(&r.status));
+                        let title = if any_live || runs.is_empty() {
+                            "Live runs"
+                        } else {
+                            "Latest runs"
+                        };
+                        section_header(ui, title, |ui| {
                             if ui
                                 .add(egui::Button::new(theme::caption("View all")).frame(false))
                                 .clicked()
@@ -3291,16 +3607,26 @@ fn plans_column(
         avatar(ui.painter(), rect.center(), 10.0, &factory.name);
         let all: Vec<String> = app.factories.iter().map(|f| f.name.clone()).collect();
         let mut pick: Option<String> = None;
-        ComboBox::from_id_salt("plans_project")
-            .selected_text(RichText::new(&factory.name).size(13.0))
-            .width(120.0)
-            .show_ui(ui, |ui| {
-                for n in &all {
-                    if ui.selectable_label(*n == factory.name, n).clicked() {
-                        pick = Some(n.clone());
-                    }
+        let trigger = ui
+            .add(
+                egui::Button::new((
+                    RichText::new(&factory.name)
+                        .font(theme::semibold(13.0))
+                        .color(theme::text_primary()),
+                    icon_image("chevron-down", 14.0, theme::text_muted()),
+                ))
+                .frame(false)
+                .min_size(Vec2::new(0.0, 26.0)),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        trigger.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr("Switch project")));
+        egui::Popup::menu(&trigger).show(|ui| {
+            for n in &all {
+                if ui.selectable_label(*n == factory.name, n).clicked() {
+                    pick = Some(n.clone());
                 }
-            });
+            }
+        });
         if let Some(n) = pick {
             select_project(app, &n);
             app.blueprint_stage = None;
@@ -3928,6 +4254,7 @@ fn plans_canvas(
                     }
                     _ => {
                         ComboBox::from_id_salt("plans_run")
+                            .icon(combo_chevron)
                             .selected_text(
                                 RichText::new(run.map(label).unwrap_or_default())
                                     .font(FontId::monospace(11.5)),
@@ -4133,10 +4460,24 @@ fn plans_canvas(
                         }
                     }
                     ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(4.0);
                     if ui.add(flat(tr("Fit"))).clicked() {
                         scene_rect = Rect::ZERO;
                     }
-                    if ui.add(flat(tr("Reset"))).clicked() {
+                    ui.add_space(8.0);
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(tr("Reset"))
+                                    .size(12.0)
+                                    .color(theme::text_muted()),
+                            )
+                            .frame(false)
+                            .min_size(Vec2::new(22.0, 22.0)),
+                        )
+                        .clicked()
+                    {
                         app.bp_node_offsets.remove(&key);
                         scene_rect = Rect::ZERO;
                     }
@@ -4634,6 +4975,7 @@ fn structure_sections(
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ComboBox::from_id_salt(("stage_model", &stage.name))
+                    .icon(combo_chevron)
                     .selected_text(
                         RichText::new(truncate(
                             if current.is_empty() {
@@ -5675,6 +6017,7 @@ fn render_bench_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 });
                 labeled(ui, "Suite", |ui| {
                     ComboBox::from_id_salt("bench_suite_pick")
+                        .icon(combo_chevron)
                         .selected_text(if app.bench_suite.is_empty() {
                             "-"
                         } else {
@@ -5812,6 +6155,7 @@ fn render_bench_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         ("cmp_b", &mut app.bench_compare_ref_b, &refs),
                     ] {
                         ComboBox::from_id_salt(id)
+                            .icon(combo_chevron)
                             .selected_text(value.as_str())
                             .show_ui(ui, |ui| {
                                 for o in options {
@@ -5994,6 +6338,7 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             }
             let none = tr("No benchmark suite").to_string();
             ComboBox::from_id_salt("improve_suite")
+                .icon(combo_chevron)
                 .selected_text(if app.improve_suite.is_empty() {
                     none.clone()
                 } else {
@@ -6013,7 +6358,7 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     }
 
     Frame::new()
-        .fill(theme::bg_card())
+        .fill(theme::bg_elevated())
         .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
         .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::symmetric(14, 10))
@@ -6483,6 +6828,7 @@ fn run_selector(ui: &mut Ui, app: &mut LocalFactoryApp, id: &str) {
         .unwrap_or_else(|| tr("Select a run").to_string());
     let runs: Vec<RunRecord> = app.filtered_runs().into_iter().cloned().collect();
     ComboBox::from_id_salt(id)
+        .icon(combo_chevron)
         .selected_text(label)
         .width(320.0)
         .show_ui(ui, |ui| {
@@ -6584,6 +6930,7 @@ fn render_new_project_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                 ui.spacing_mut().item_spacing.x = 16.0;
                 labeled(ui, "Default profile", |ui| {
                     ComboBox::from_id_salt("new_proj_profile")
+                        .icon(combo_chevron)
                         .selected_text(if app.new_project_profile.is_empty() {
                             tr("Default")
                         } else {
@@ -6823,6 +7170,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                 logo(ui, p.logo(), 18.0);
                                 let current = harness::info(&p.harness);
                                 ComboBox::from_id_salt(("profile_harness", i))
+                                    .icon(combo_chevron)
                                     .selected_text(current.label)
                                     .width(150.0)
                                     .show_ui(ui, |ui| {
@@ -6901,6 +7249,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                                 ui.add_space(3.0);
                                                 let prov = harness::provider(&p.provider);
                                                 ComboBox::from_id_salt(("profile_provider", i))
+                                                    .icon(combo_chevron)
                                                     .selected_text(tr(prov.label))
                                                     .width(col_w)
                                                     .show_ui(ui, |ui| {
@@ -6995,6 +7344,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                         };
                                         ui.horizontal(|ui| {
                                             ComboBox::from_id_salt(("profile_model", i))
+                                                .icon(combo_chevron)
                                                 .selected_text(selected_label)
                                                 .width(col_w - 42.0)
                                                 .height(320.0)
@@ -7803,25 +8153,16 @@ fn tree_row(
     let mut x = rect.left() + 4.0 + depth as f32 * TREE_INDENT;
     let cy = rect.center().y;
     if is_dir {
-        let c = Pos2::new(x + 6.0, cy);
-        let pts = if expanded {
-            vec![
-                c + Vec2::new(-3.5, -2.0),
-                c + Vec2::new(3.5, -2.0),
-                c + Vec2::new(0.0, 2.5),
-            ]
-        } else {
-            vec![
-                c + Vec2::new(-2.0, -3.5),
-                c + Vec2::new(2.5, 0.0),
-                c + Vec2::new(-2.0, 3.5),
-            ]
-        };
-        painter.add(egui::Shape::convex_polygon(
-            pts,
+        paint_icon(
+            ui,
+            if expanded {
+                "chevron-down"
+            } else {
+                "chevron-right"
+            },
+            Rect::from_center_size(Pos2::new(x + 6.0, cy), Vec2::splat(12.0)),
             theme::text_muted(),
-            Stroke::NONE,
-        ));
+        );
     }
     x += 14.0;
     let color = if selected {
@@ -8222,6 +8563,16 @@ fn icon_image(name: &str, size: f32, color: Color32) -> egui::Image<'static> {
         .fit_to_exact_size(Vec2::splat(size))
 }
 
+/// Lucide chevron in place of egui's filled triangle on every combo box.
+fn combo_chevron(ui: &Ui, rect: Rect, _visuals: &egui::style::WidgetVisuals, _open: bool) {
+    paint_icon(
+        ui,
+        "chevron-down",
+        Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
+        theme::text_muted(),
+    );
+}
+
 fn paint_icon(ui: &Ui, name: &str, rect: Rect, color: Color32) {
     egui::Image::new(icon_source(name))
         .tint(color)
@@ -8258,24 +8609,6 @@ fn logo(ui: &mut Ui, name: &str, size: f32) {
 
 fn scoped_runs(app: &LocalFactoryApp) -> Vec<RunRecord> {
     app.filtered_runs().into_iter().cloned().collect()
-}
-
-fn visible_runs(app: &LocalFactoryApp) -> Vec<RunRecord> {
-    let q = app.search_query.trim().to_lowercase();
-    scoped_runs(app)
-        .into_iter()
-        .filter(|r| {
-            q.is_empty()
-                || r.task.to_lowercase().contains(&q)
-                || r.factory_name.to_lowercase().contains(&q)
-                || r.current_stage
-                    .as_deref()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .contains(&q)
-                || r.id.starts_with(&q)
-        })
-        .collect()
 }
 
 fn run_ratio(app: &LocalFactoryApp, run_id: &str) -> Option<f32> {

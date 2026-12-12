@@ -317,7 +317,9 @@ pub struct LocalFactoryApp {
     pub factory_mtimes: HashMap<String, Option<SystemTime>>,
 
     pub status_banner: Option<(String, bool)>,
-    pub search_query: String,
+    pub palette_open: bool,
+    pub palette_query: String,
+    pub palette_selected: usize,
     pub run_filter: Option<&'static str>,
     pub blueprint_stage: Option<String>,
     /// Plan shown in the Plans view, per project.
@@ -413,7 +415,9 @@ impl LocalFactoryApp {
             rescoring_runs: HashSet::new(),
             factory_mtimes: HashMap::new(),
             status_banner: None,
-            search_query: String::new(),
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selected: 0,
             run_filter: None,
             blueprint_stage: None,
             plan_by_factory: HashMap::new(),
