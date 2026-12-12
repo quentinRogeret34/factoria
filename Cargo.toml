@@ -36,7 +36,7 @@ eframe = { version = "=0.31.1", default-features = false, features = ["x11", "wa
 [package.metadata.packager]
 product-name = "Factoria"
 identifier = "ooo.kura.factoria"
-icons = ["assets/logo/factoria-icon.png"]
+icons = ["assets/logo/factoria.icns"]
 category = "DeveloperTool"
 before-packaging-command = "cargo build --release"
 out-dir = "./target/release"
