@@ -141,6 +141,8 @@ pub struct Settings {
     #[serde(default)]
     pub light: bool,
     #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default)]
     pub profiles: Vec<Profile>,
     #[serde(default)]
     pub default_profile: String,
@@ -155,6 +157,7 @@ impl Default for Settings {
         Self {
             french,
             light: false,
+            sidebar_collapsed: false,
             profiles: vec![Profile {
                 name: "Default".to_string(),
                 icon: "claude".to_string(),
@@ -294,6 +297,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = Settings {
             french: true,
+            sidebar_collapsed: true,
             ..Default::default()
         };
         s.save(dir.path()).unwrap();

@@ -40,6 +40,17 @@ pub enum NavTab {
     Improve,
     GitHub,
     Editor,
+    Run,
+}
+
+/// Sections of the run hub, the one view a run opens in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunHubTab {
+    Terminal,
+    Graph,
+    Gates,
+    Scores,
+    Pr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,8 +320,11 @@ pub struct LocalFactoryApp {
     pub search_query: String,
     pub run_filter: Option<&'static str>,
     pub blueprint_stage: Option<String>,
-    /// Blueprint picked in the Blueprint view, tied to the run selected when it was picked.
-    pub blueprint_view: Option<(Option<String>, String)>,
+    /// Plan shown in the Plans view, per project.
+    pub plan_by_factory: HashMap<String, String>,
+    /// Plans view mode: false shows the structure, true follows a run.
+    pub plans_follow: bool,
+    pub run_hub_tab: RunHubTab,
     /// Blueprint canvas view rect and dragged node offsets, keyed by `factory/blueprint`.
     /// Kept in memory only.
     pub bp_scene: HashMap<String, egui::Rect>,
@@ -402,7 +416,9 @@ impl LocalFactoryApp {
             search_query: String::new(),
             run_filter: None,
             blueprint_stage: None,
-            blueprint_view: None,
+            plan_by_factory: HashMap::new(),
+            plans_follow: false,
+            run_hub_tab: RunHubTab::Terminal,
             bp_scene: HashMap::new(),
             bp_node_offsets: HashMap::new(),
             poll_selected_run: Arc::new(Mutex::new(None)),
@@ -765,6 +781,12 @@ impl LocalFactoryApp {
             }
             Err(e) => self.set_status(trf("Failed to save settings: {}", &[&e]), true),
         }
+    }
+
+    pub fn toggle_sidebar(&mut self) {
+        self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
+        self.settings_draft.sidebar_collapsed = self.settings.sidebar_collapsed;
+        let _ = self.settings.save(&self.cfg.data_dir);
     }
 
     /// Cache key for GitHub snapshots scoped to `(factory, repo)`.
@@ -1756,7 +1778,8 @@ impl LocalFactoryApp {
                 ) {
                     Ok(()) => {
                         self.active_terminal_run_id = Some(run_id.clone());
-                        self.selected_tab = NavTab::Terminal;
+                        self.selected_tab = NavTab::Run;
+                        self.run_hub_tab = RunHubTab::Terminal;
                         self.set_status(
                             trf(
                                 "Started interactive PTY run {} ({})",
@@ -2219,7 +2242,9 @@ impl eframe::App for LocalFactoryApp {
 
         // Keep live UI responsive: 50ms when a PTY terminal is active, 300ms otherwise.
         let has_active_pty = !self.terminal_manager.ids().is_empty();
-        if has_active_pty && self.selected_tab == NavTab::Terminal {
+        let terminal_shown = self.selected_tab == NavTab::Terminal
+            || (self.selected_tab == NavTab::Run && self.run_hub_tab == RunHubTab::Terminal);
+        if has_active_pty && terminal_shown {
             ctx.request_repaint_after(PTY_REPAINT_INTERVAL);
         } else {
             ctx.request_repaint_after(REFRESH_INTERVAL);

@@ -14,7 +14,7 @@ use crate::runner;
 use crate::scorers::Violation;
 use crate::ui::app::{
     aggregate_run_score, ordered_blueprint_stages, short_id, Completion, FolderPickerTarget,
-    LocalFactoryApp, NavTab, RunMode, TreeEdit,
+    LocalFactoryApp, NavTab, RunHubTab, RunMode, TreeEdit,
 };
 use crate::ui::editor;
 use crate::ui::i18n::{tr, trf};
@@ -22,6 +22,7 @@ use crate::ui::settings::Profile;
 use crate::ui::{fx, github, terminal_widget, theme};
 
 const SIDEBAR_WIDTH: f32 = 240.0;
+const SIDEBAR_COLLAPSED_WIDTH: f32 = 72.0;
 const RIGHT_COLUMN: f32 = 330.0;
 const GAP: f32 = 16.0;
 const CONTROL_H: f32 = 32.0;
@@ -35,127 +36,264 @@ const RUN_FILTERS: [(&str, Option<&str>); 5] = [
 
 // Sidebar
 
+type NavEntry = (NavTab, &'static str, &'static str, Option<(usize, Color32)>);
+
 pub fn render_sidebar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+    let terminal_shown = app.selected_tab == NavTab::Terminal
+        || (app.selected_tab == NavTab::Run && app.run_hub_tab == RunHubTab::Terminal);
+    let allow_shortcut =
+        !ctx.wants_keyboard_input() && (cfg!(target_os = "macos") || !terminal_shown);
+    if allow_shortcut && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+        app.toggle_sidebar();
+    }
+
+    let collapsed = app.settings.sidebar_collapsed;
     let pending_gates = app.pending_gate_count();
     let active_ptys = app.terminal_manager.ids().len();
+    let groups: [(&str, Vec<NavEntry>); 3] = [
+        (
+            "Execution",
+            vec![
+                (NavTab::Runs, "house", "Dashboard", None),
+                (
+                    NavTab::Terminal,
+                    "square-terminal",
+                    "Sessions",
+                    (active_ptys > 0).then_some((active_ptys, theme::text_secondary())),
+                ),
+                (
+                    NavTab::Gates,
+                    "shield-check",
+                    "Gates",
+                    (pending_gates > 0).then_some((pending_gates, theme::amber())),
+                ),
+            ],
+        ),
+        (
+            "Design",
+            vec![
+                (NavTab::Blueprint, "workflow", "Plans", None),
+                (NavTab::Editor, "file", "Files", None),
+                (NavTab::GitHub, "github", "GitHub", None),
+            ],
+        ),
+        (
+            "Quality",
+            vec![
+                (NavTab::Scores, "chart-column", "Scores", None),
+                (NavTab::Bench, "flag", "Benchmarks", None),
+                (NavTab::Improve, "sparkles", "Improve", None),
+            ],
+        ),
+    ];
+
+    let mut archive_req: Option<String> = None;
 
     egui::SidePanel::left("nav_sidebar")
         .resizable(false)
-        .exact_width(SIDEBAR_WIDTH)
+        .exact_width(if collapsed {
+            SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            SIDEBAR_WIDTH
+        })
         .frame(
             Frame::new()
                 .fill(theme::bg_sidebar())
                 .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
-                .inner_margin(Margin::symmetric(16, 20)),
+                .inner_margin(Margin::symmetric(12, 20)),
         )
         .show(ctx, |ui| {
             #[cfg(target_os = "macos")]
             ui.add_space(28.0);
-            brand(ui, app.daemon_alive);
-            ui.add_space(18.0);
-            let mut archive_req: Option<String> = None;
-            ScrollArea::vertical()
-                .id_salt("sidebar_menu")
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.label(theme::muted("Main menu"));
+            if collapsed {
+                brand_compact(ui, app.daemon_alive);
+                ui.add_space(14.0);
 
-                    let nav = [
-                        (NavTab::Runs, "house", "Dashboard", None),
-                        (NavTab::Projects, "folder", "Projects", None),
-                        (
-                            NavTab::Terminal,
-                            "monitor",
-                            "Sessions",
-                            (active_ptys > 0).then_some((active_ptys, theme::sky())),
-                        ),
-                        (NavTab::Blueprint, "map", "Blueprint", None),
-                        (
-                            NavTab::Gates,
-                            "octagon-alert",
-                            "Gates",
-                            (pending_gates > 0).then_some((pending_gates, theme::amber())),
-                        ),
-                        (NavTab::Scores, "chart-column", "Scores", None),
-                        (NavTab::Bench, "flag", "Benchmarks", None),
-                        (NavTab::Improve, "sparkles", "Improve", None),
-                        (NavTab::GitHub, "github", "GitHub", None),
-                        (NavTab::Editor, "file-pen", "Factory files", None),
-                    ];
-                    for (tab, icon, label, badge) in nav {
-                        if nav_item(ui, app.selected_tab == tab, icon, label, badge) {
-                            app.selected_tab = tab;
+                let proj_rows = app.factories.len().clamp(1, 4) as f32;
+                let projects_h = 16.0 + 38.0 * proj_rows + 38.0;
+                let menu_h = (ui.available_height() - projects_h - 12.0).max(80.0);
+                ScrollArea::vertical()
+                    .id_salt("sidebar_menu_collapsed")
+                    .max_height(menu_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for (idx, (_, items)) in groups.iter().enumerate() {
+                            if idx > 0 {
+                                ui.add_space(5.0);
+                                let y = ui.cursor().top();
+                                let cx = ui.max_rect().center().x;
+                                ui.painter().hline(
+                                    (cx - 12.0)..=(cx + 12.0),
+                                    y,
+                                    Stroke::new(1.0_f32, theme::border_subtle()),
+                                );
+                                ui.add_space(6.0);
+                            }
+                            for (tab, icon, label, badge) in items {
+                                let selected = app.selected_tab == *tab
+                                    || (*tab == NavTab::Runs && app.selected_tab == NavTab::Run);
+                                if nav_item_compact(ui, selected, icon, label, *badge) {
+                                    app.selected_tab = *tab;
+                                }
+                            }
                         }
-                    }
-
-                    divider(ui);
-                    ui.horizontal(|ui| {
-                        ui.label(theme::muted("Projects"));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(egui::Button::new(theme::muted("+ add")).frame(false))
-                                .clicked()
-                            {
-                                app.open_new_project();
-                            }
-                            let sync = ui
-                                .add(
-                                    egui::Button::image(icon_image(
-                                        "refresh-cw",
-                                        12.0,
-                                        theme::text_muted(),
-                                    ))
-                                    .frame(false),
-                                )
-                                .on_hover_text(tr("Sync workspace factories"));
-                            sync.widget_info(|| {
-                                WidgetInfo::labeled(
-                                    WidgetType::Button,
-                                    true,
-                                    tr("Sync workspace factories"),
-                                )
-                            });
-                            if sync.clicked() {
-                                app.sync_workspaces();
-                            }
-                        });
                     });
 
-                    let all_selected = app.selected_factory_name.is_none();
-                    if factory_row(ui, None, all_selected, app.runs.len(), None) {
-                        app.selected_factory_name = None;
-                    }
-                    let factories: Vec<(String, Option<String>)> = app
-                        .factories
-                        .iter()
-                        .map(|f| (f.name.clone(), f.client.clone()))
-                        .collect();
-                    let has_clients = factories.iter().any(|(_, c)| c.is_some());
-                    let mut last_client: Option<Option<String>> = None;
-                    for (name, client) in factories {
-                        if has_clients && last_client.as_ref() != Some(&client) {
-                            let label = client.as_deref().unwrap_or(tr("Unassigned"));
-                            ui.add_space(6.0);
-                            ui.label(theme::muted(label));
-                            last_client = Some(client);
+                let rest = ui.available_height() - projects_h;
+                if rest > 0.0 {
+                    ui.add_space(rest);
+                }
+                let line = ui.cursor().top();
+                ui.painter().hline(
+                    ui.max_rect().x_range().expand(12.0),
+                    line,
+                    Stroke::new(1.0_f32, theme::border_subtle()),
+                );
+                ui.add_space(10.0);
+
+                let proj_scroll_h = (ui.available_height() - 40.0).max(36.0);
+                ScrollArea::vertical()
+                    .id_salt("sidebar_projects_collapsed")
+                    .max_height(proj_scroll_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let names: Vec<String> =
+                            app.factories.iter().map(|f| f.name.clone()).collect();
+                        for name in names {
+                            let plans = app
+                                .get_loaded_factory(&name)
+                                .map(|f| f.blueprint_names().len())
+                                .unwrap_or(0);
+                            let live = app
+                                .runs
+                                .iter()
+                                .filter(|r| {
+                                    r.factory_name == name && theme::is_live_status(&r.status)
+                                })
+                                .count();
+                            let avg = factory_average(app, &name);
+                            let selected =
+                                app.selected_factory_name.as_deref() == Some(name.as_str());
+                            let (clicked, archive) =
+                                project_row_compact(ui, &name, selected, plans, live, avg);
+                            if clicked {
+                                if selected {
+                                    app.selected_factory_name = None;
+                                } else {
+                                    select_project(app, &name);
+                                }
+                            }
+                            if archive {
+                                archive_req = Some(name);
+                            }
                         }
-                        let runs = app.runs.iter().filter(|r| r.factory_name == name).count();
+                    });
+                ui.add_space(2.0);
+                if nav_item_compact(
+                    ui,
+                    app.selected_tab == NavTab::Projects,
+                    "folder",
+                    "Manage projects",
+                    None,
+                ) {
+                    app.selected_tab = NavTab::Projects;
+                }
+                return;
+            }
+
+            brand(ui, app.daemon_alive);
+            ui.add_space(14.0);
+
+            let projects_h = 30.0 + 46.0 * app.factories.len().clamp(1, 4) as f32;
+            let menu_h = (ui.available_height() - projects_h - 16.0).max(80.0);
+            ScrollArea::vertical()
+                .id_salt("sidebar_menu")
+                .max_height(menu_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (title, items) in groups {
+                        ui.add_space(8.0);
+                        nav_group_label(ui, title);
+                        for (tab, icon, label, badge) in items {
+                            let selected = app.selected_tab == tab
+                                || (tab == NavTab::Runs && app.selected_tab == NavTab::Run);
+                            if nav_item(ui, selected, icon, label, badge) {
+                                app.selected_tab = tab;
+                            }
+                        }
+                    }
+                });
+
+            let rest = ui.available_height() - projects_h;
+            if rest > 0.0 {
+                ui.add_space(rest);
+            }
+            let line = ui.cursor().top();
+            ui.painter().hline(
+                ui.max_rect().x_range().expand(12.0),
+                line,
+                Stroke::new(1.0_f32, theme::border_subtle()),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                nav_group_label(ui, "Projects");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if ui
+                        .add(egui::Button::new(theme::muted("Manage")).frame(false))
+                        .clicked()
+                    {
+                        app.selected_tab = NavTab::Projects;
+                    }
+                    let sync = ui
+                        .add(
+                            egui::Button::image(icon_image(
+                                "refresh-cw",
+                                12.0,
+                                theme::text_muted(),
+                            ))
+                            .frame(false),
+                        )
+                        .on_hover_text(tr("Sync workspace factories"));
+                    sync.widget_info(|| {
+                        WidgetInfo::labeled(
+                            WidgetType::Button,
+                            true,
+                            tr("Sync workspace factories"),
+                        )
+                    });
+                    if sync.clicked() {
+                        app.sync_workspaces();
+                    }
+                });
+            });
+            ScrollArea::vertical()
+                .id_salt("sidebar_projects")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let names: Vec<String> = app.factories.iter().map(|f| f.name.clone()).collect();
+                    for name in names {
+                        let plans = app
+                            .get_loaded_factory(&name)
+                            .map(|f| f.blueprint_names().len())
+                            .unwrap_or(0);
+                        let live = app
+                            .runs
+                            .iter()
+                            .filter(|r| r.factory_name == name && theme::is_live_status(&r.status))
+                            .count();
                         let avg = factory_average(app, &name);
                         let selected = app.selected_factory_name.as_deref() == Some(name.as_str());
-                        let (clicked, archive) =
-                            factory_row_with_menu(ui, &name, selected, runs, avg);
+                        let (clicked, archive) = project_row(ui, &name, selected, plans, live, avg);
                         if clicked {
-                            app.selected_factory_name = Some(name.clone());
-                            app.new_run_factory = name.clone();
-                            app.new_run_repo.clear();
-                            if let Some(p) = app
-                                .get_loaded_factory(&name)
-                                .and_then(|f| f.default_profile())
-                                .map(str::to_string)
-                            {
-                                if app.settings.profile(&p).is_some() {
-                                    app.new_run_profile = p;
-                                }
+                            if selected {
+                                app.selected_factory_name = None;
+                            } else {
+                                select_project(app, &name);
                             }
                         }
                         if archive {
@@ -163,10 +301,250 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                         }
                     }
                 });
-            if let Some(name) = archive_req {
-                app.archive_factory(&name);
-            }
         });
+
+    if let Some(name) = archive_req {
+        app.archive_factory(&name);
+    }
+}
+
+fn sidebar_toggle_button(ui: &mut Ui, collapsed: bool, size: Vec2) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hover = fx::tween(
+        ui.ctx(),
+        resp.id.with("hover"),
+        if resp.hovered() { 1.0 } else { 0.0 },
+        0.16,
+    );
+    let painter = ui.painter();
+    let fill = theme::alpha(theme::bg_elevated(), (hover * 230.0) as u8);
+    let stroke_color = theme::lerp_color(theme::border_subtle(), theme::border_control(), hover);
+    painter.rect(
+        rect,
+        theme::RADIUS_CONTROL,
+        fill,
+        Stroke::new(1.0_f32, stroke_color),
+        egui::StrokeKind::Inside,
+    );
+    let icon_name = if collapsed {
+        "panel-left-open"
+    } else {
+        "panel-left-close"
+    };
+    let icon_color = theme::lerp_color(theme::text_secondary(), theme::text_primary(), hover);
+    paint_icon(
+        ui,
+        icon_name,
+        Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
+        icon_color,
+    );
+    focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
+    let shortcut = if cfg!(target_os = "macos") {
+        "⌘B"
+    } else {
+        "Ctrl+B"
+    };
+    let label = if collapsed {
+        tr("Expand sidebar")
+    } else {
+        tr("Collapse sidebar")
+    };
+    let tip = if collapsed {
+        trf("Expand sidebar ({})", &[&shortcut])
+    } else {
+        trf("Collapse sidebar ({})", &[&shortcut])
+    };
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    resp.on_hover_text(tip).clicked()
+}
+
+fn brand_compact(ui: &mut Ui, daemon_alive: bool) {
+    let (row, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
+    let rect = Rect::from_center_size(row.center(), Vec2::splat(34.0));
+    egui::Image::new(egui::include_image!("../../assets/logo/factoria-mark.svg"))
+        .tint(theme::text_primary())
+        .paint_at(ui, rect);
+    let status = tr(if daemon_alive {
+        "Daemon online"
+    } else {
+        "Daemon offline"
+    });
+    let dot = rect.min + Vec2::new(31.5, 34.5);
+    ui.painter().circle(
+        dot,
+        5.5,
+        if daemon_alive {
+            theme::status_done()
+        } else {
+            theme::status_failed()
+        },
+        Stroke::new(2.5_f32, theme::bg_sidebar()),
+    );
+    resp.on_hover_text(format!("Factoria · {status}"))
+        .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, status));
+}
+
+fn nav_item_compact(
+    ui: &mut Ui,
+    selected: bool,
+    icon: &str,
+    label: &str,
+    badge: Option<(usize, Color32)>,
+) -> bool {
+    let label = tr(label);
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+    let hover = fx::tween(
+        ui.ctx(),
+        resp.id.with("hover"),
+        if resp.hovered() || selected { 1.0 } else { 0.0 },
+        0.18,
+    );
+    let painter = ui.painter();
+    if hover > 0.01 {
+        let fill = if selected {
+            theme::bg_elevated()
+        } else {
+            theme::alpha(theme::bg_elevated(), (hover * 160.0) as u8)
+        };
+        painter.rect_filled(rect, theme::RADIUS_CONTROL, fill);
+    }
+    if selected {
+        painter.rect_stroke(
+            rect,
+            theme::RADIUS_CONTROL,
+            Stroke::new(1.0_f32, theme::border()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let icon_color = if selected {
+        theme::text_primary()
+    } else {
+        theme::lerp_color(theme::text_secondary(), theme::text_primary(), hover)
+    };
+    paint_icon(
+        ui,
+        icon,
+        Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+        icon_color,
+    );
+    if let Some((_, color)) = badge {
+        painter.circle(
+            Pos2::new(rect.right() - 10.0, rect.top() + 9.0),
+            4.0,
+            color,
+            Stroke::new(1.5_f32, theme::bg_sidebar()),
+        );
+    }
+    focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
+    let tip = match badge {
+        Some((count, _)) => format!("{label} ({count})"),
+        None => label.to_string(),
+    };
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, &tip));
+    resp.on_hover_text(tip).clicked()
+}
+
+fn project_row_compact(
+    ui: &mut Ui,
+    name: &str,
+    selected: bool,
+    plans: usize,
+    live: usize,
+    avg: Option<f32>,
+) -> (bool, bool) {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+    let hover = fx::tween(
+        ui.ctx(),
+        resp.id.with("hover"),
+        if resp.hovered() || selected { 1.0 } else { 0.0 },
+        0.18,
+    );
+    let painter = ui.painter();
+    if hover > 0.01 {
+        painter.rect_filled(
+            rect,
+            theme::RADIUS_CONTROL,
+            theme::alpha(theme::bg_elevated(), (hover * 255.0) as u8),
+        );
+    }
+    if selected {
+        painter.rect_stroke(
+            rect,
+            theme::RADIUS_CONTROL,
+            Stroke::new(1.0_f32, theme::border()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    avatar(painter, rect.center(), 12.0, name);
+    if live > 0 {
+        fx::status_dot(
+            ui.ctx(),
+            painter,
+            Pos2::new(rect.right() - 9.0, rect.top() + 9.0),
+            theme::text_secondary(),
+            true,
+        );
+    }
+    let mut sub = plan_count_label(plans);
+    if live > 0 {
+        sub.push_str(&format!(" · {}", active_label(live)));
+    } else if let Some(a) = avg {
+        sub.push_str(&format!(" · {:.0}%", a * 100.0));
+    }
+    focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
+    resp.widget_info(|| {
+        WidgetInfo::selected(
+            WidgetType::SelectableLabel,
+            true,
+            selected,
+            format!("{name}, {sub}"),
+        )
+    });
+    let tip = if selected {
+        format!("{name} ({sub})\n{}", tr("Click again to show all projects"))
+    } else {
+        format!("{name} ({sub})")
+    };
+    let mut archive = false;
+    let resp = resp.on_hover_text(tip);
+    resp.context_menu(|ui| {
+        if ui
+            .button(RichText::new(tr("Archive factory")).color(theme::amber()))
+            .clicked()
+        {
+            archive = true;
+            ui.close_menu();
+        }
+    });
+    (resp.clicked(), archive)
+}
+
+fn select_project(app: &mut LocalFactoryApp, name: &str) {
+    app.selected_factory_name = Some(name.to_string());
+    app.new_run_factory = name.to_string();
+    app.new_run_repo.clear();
+    if let Some(p) = app
+        .get_loaded_factory(name)
+        .and_then(|f| f.default_profile())
+        .map(str::to_string)
+    {
+        if app.settings.profile(&p).is_some() {
+            app.new_run_profile = p;
+        }
+    }
+}
+
+fn nav_group_label(ui: &mut Ui, title: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(tr(title).to_uppercase())
+                .font(theme::semibold(10.5))
+                .color(theme::text_muted()),
+        );
+    });
 }
 
 fn brand(ui: &mut Ui, daemon_alive: bool) {
@@ -216,7 +594,7 @@ fn nav_item(
 ) -> bool {
     let label = tr(label);
     let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
     let hover = fx::tween(
         ui.ctx(),
         resp.id.with("hover"),
@@ -235,7 +613,7 @@ fn nav_item(
     if selected {
         painter.rect_stroke(
             rect,
-            10,
+            theme::RADIUS_CONTROL,
             Stroke::new(1.0_f32, theme::border()),
             egui::StrokeKind::Inside,
         );
@@ -262,8 +640,14 @@ fn nav_item(
     if let Some((count, color)) = badge {
         let text = count.to_string();
         let center = Pos2::new(rect.right() - 20.0, rect.center().y);
-        let pill = Rect::from_center_size(center, Vec2::new(10.0 + 7.0 * text.len() as f32, 20.0));
-        painter.rect_filled(pill, theme::RADIUS_CONTROL, theme::alpha(color, 40));
+        let pill = Rect::from_center_size(center, Vec2::new(10.0 + 7.0 * text.len() as f32, 18.0));
+        painter.rect(
+            pill,
+            theme::RADIUS_CONTROL,
+            theme::alpha(color, 24),
+            Stroke::new(1.0_f32, theme::alpha(color, 140)),
+            egui::StrokeKind::Inside,
+        );
         painter.text(
             center,
             Align2::CENTER_CENTER,
@@ -283,44 +667,14 @@ fn nav_item(
     resp.clicked()
 }
 
-fn factory_row(
-    ui: &mut Ui,
-    name: Option<&str>,
-    selected: bool,
-    runs: usize,
-    avg: Option<f32>,
-) -> bool {
-    factory_row_resp(ui, name, selected, runs, avg).clicked()
-}
-
-fn factory_row_with_menu(
+fn project_row(
     ui: &mut Ui,
     name: &str,
     selected: bool,
-    runs: usize,
+    plans: usize,
+    live: usize,
     avg: Option<f32>,
 ) -> (bool, bool) {
-    let resp = factory_row_resp(ui, Some(name), selected, runs, avg);
-    let mut archive = false;
-    resp.context_menu(|ui| {
-        if ui
-            .button(RichText::new(tr("Archive factory")).color(theme::amber()))
-            .clicked()
-        {
-            archive = true;
-            ui.close_menu();
-        }
-    });
-    (resp.clicked(), archive)
-}
-
-fn factory_row_resp(
-    ui: &mut Ui,
-    name: Option<&str>,
-    selected: bool,
-    runs: usize,
-    avg: Option<f32>,
-) -> egui::Response {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click());
     let hover = fx::tween(
@@ -334,30 +688,27 @@ fn factory_row_resp(
         painter.rect_filled(
             rect,
             theme::RADIUS_CONTROL,
-            theme::alpha(theme::bg_elevated(), (hover * 200.0) as u8),
+            theme::alpha(theme::bg_elevated(), (hover * 255.0) as u8),
         );
     }
-    let avatar_center = Pos2::new(rect.left() + 22.0, rect.center().y);
-    match name {
-        Some(n) => avatar(painter, avatar_center, 13.0, n),
-        None => {
-            painter.rect_filled(
-                Rect::from_center_size(avatar_center, Vec2::splat(26.0)),
-                theme::RADIUS_CONTROL,
-                theme::bg_elevated(),
-            );
-            paint_icon(
-                ui,
-                "layout-grid",
-                Rect::from_center_size(avatar_center, Vec2::splat(16.0)),
-                theme::text_secondary(),
-            );
-        }
+    if selected {
+        painter.rect_stroke(
+            rect,
+            theme::RADIUS_CONTROL,
+            Stroke::new(1.0_f32, theme::border()),
+            egui::StrokeKind::Inside,
+        );
     }
+    avatar(
+        painter,
+        Pos2::new(rect.left() + 19.0, rect.center().y),
+        11.0,
+        name,
+    );
     painter.text(
-        Pos2::new(rect.left() + 44.0, rect.center().y - 7.0),
+        Pos2::new(rect.left() + 39.0, rect.center().y - 7.0),
         Align2::LEFT_CENTER,
-        name.unwrap_or(tr("All factories")),
+        name,
         FontId::proportional(13.0),
         if selected {
             theme::text_primary()
@@ -365,20 +716,26 @@ fn factory_row_resp(
             theme::text_secondary()
         },
     );
+    let mut sub = plan_count_label(plans);
+    if live > 0 {
+        sub.push_str(&format!(" · {}", active_label(live)));
+    } else if let Some(a) = avg {
+        sub.push_str(&format!(" · {:.0}%", a * 100.0));
+    }
     painter.text(
-        Pos2::new(rect.left() + 44.0, rect.center().y + 9.0),
+        Pos2::new(rect.left() + 39.0, rect.center().y + 9.0),
         Align2::LEFT_CENTER,
-        format!("{runs} run{}", if runs == 1 { "" } else { "s" }),
+        &sub,
         FontId::proportional(11.0),
         theme::text_muted(),
     );
-    if let Some(a) = avg {
-        painter.text(
-            Pos2::new(rect.right() - 10.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            format!("{:.0}%", a * 100.0),
-            FontId::proportional(13.0),
-            theme::score_color(a as f64, 1.0),
+    if live > 0 {
+        fx::status_dot(
+            ui.ctx(),
+            painter,
+            Pos2::new(rect.right() - 14.0, rect.center().y),
+            theme::text_secondary(),
+            true,
         );
     }
     focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
@@ -387,27 +744,58 @@ fn factory_row_resp(
             WidgetType::SelectableLabel,
             true,
             selected,
-            format!("{}, {runs} runs", name.unwrap_or(tr("All factories"))),
+            format!("{name}, {sub}"),
         )
     });
-    resp
+    let mut archive = false;
+    let resp = resp.on_hover_text(if selected {
+        tr("Click again to show all projects")
+    } else {
+        name
+    });
+    resp.context_menu(|ui| {
+        if ui
+            .button(RichText::new(tr("Archive factory")).color(theme::amber()))
+            .clicked()
+        {
+            archive = true;
+            ui.close_menu();
+        }
+    });
+    (resp.clicked(), archive)
+}
+
+fn active_label(n: usize) -> String {
+    if n == 1 {
+        tr("1 active").to_string()
+    } else {
+        trf("{} active", &[&n])
+    }
+}
+
+fn plan_count_label(n: usize) -> String {
+    if n == 1 {
+        tr("1 plan").to_string()
+    } else {
+        trf("{} plans", &[&n])
+    }
 }
 
 // Top bar
 
 pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     egui::TopBottomPanel::top("top_bar")
-        .exact_height(64.0)
+        .exact_height(52.0)
         .show_separator_line(false)
         .frame(
             Frame::new()
                 .fill(theme::bg_base())
-                .inner_margin(Margin::symmetric(24, 13)),
+                .inner_margin(Margin::symmetric(18, 9)),
         )
         .show(ctx, |ui| {
             // Without system decorations (and under the transparent macOS title bar), the empty part of this bar moves the window.
             let bar = ui.interact(
-                ui.max_rect().expand(14.0),
+                ui.max_rect().expand(9.0),
                 Id::new("title_drag"),
                 Sense::click_and_drag(),
             );
@@ -418,58 +806,41 @@ pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
             if bar.double_clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             }
-            let bar_rect = ui.max_rect().expand2(Vec2::new(24.0, 13.0));
+            let bar_rect = ui.max_rect().expand2(Vec2::new(18.0, 9.0));
             ui.painter().hline(
                 bar_rect.x_range(),
                 bar_rect.bottom() - 0.5,
                 Stroke::new(1.0_f32, theme::border_subtle()),
             );
             ui.horizontal_centered(|ui| {
-                Frame::new()
-                    .fill(theme::bg_card())
-                    .stroke(Stroke::new(1.0_f32, theme::border_control()))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
-                    .inner_margin(Margin::symmetric(12, 3))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            icon(ui, "search", 16.0, theme::text_secondary());
-                            ui.add(
-                                TextEdit::singleline(&mut app.search_query)
-                                    .frame(false)
-                                    .margin(Margin::ZERO)
-                                    .hint_text(
-                                        RichText::new(tr("Search runs, tasks, stages..."))
-                                            .color(theme::text_secondary()),
-                                    )
-                                    .desired_width(304.0),
-                            );
-                        });
-                    });
-
+                if sidebar_toggle_button(ui, app.settings.sidebar_collapsed, Vec2::new(30.0, 30.0))
+                {
+                    app.toggle_sidebar();
+                }
+                ui.add_space(4.0);
+                jump_search(ui, app);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     #[cfg(not(target_os = "macos"))]
                     {
                         window_controls(ui, maximized);
                         ui.add_space(12.0);
                     }
-                    if ui.add(theme::ghost_button("+  Add factory")).clicked() {
-                        app.add_factory_open = true;
-                    }
-                    if ui.add(theme::ghost_button("+  New project")).clicked() {
-                        app.open_new_project();
-                    }
-                    settings_popover(ui, app);
-                    for (label, french) in [("EN", false), ("FR", true)] {
-                        if chip(ui, None, label, app.settings.french == french)
-                            && app.settings.french != french
-                        {
-                            app.settings_draft = app.settings.clone();
-                            app.settings_draft.french = french;
-                            app.save_settings();
+                    if ui
+                        .add(icon_button("plus", "New run", true).min_size(Vec2::new(0.0, 30.0)))
+                        .clicked()
+                    {
+                        let shown_plan = app
+                            .active_factory_record()
+                            .map(|f| f.name.clone())
+                            .and_then(|f| app.plan_by_factory.get(&f).map(|p| (f, p.clone())));
+                        match shown_plan {
+                            Some((f, p)) if app.selected_tab == NavTab::Blueprint => {
+                                new_run_for_plan(app, &f, &p)
+                            }
+                            _ => open_new_run(app),
                         }
                     }
-                    ui.add_space(14.0);
+                    settings_popover(ui, app);
                     let live = app
                         .runs
                         .iter()
@@ -480,21 +851,296 @@ pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                         1 => trf("{} live run", &[&live]),
                         _ => trf("{} live runs", &[&live]),
                     };
-                    ui.label(
-                        RichText::new(text)
-                            .size(12.5)
-                            .color(theme::text_secondary()),
-                    );
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                    let color = if live > 0 {
-                        theme::sky()
-                    } else {
-                        theme::status_idle()
-                    };
-                    fx::status_dot(ui.ctx(), ui.painter(), rect.center(), color, live > 0);
+                    let pill = Frame::new()
+                        .fill(theme::bg_elevated())
+                        .stroke(Stroke::new(1.0_f32, theme::border()))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                        .inner_margin(Margin::symmetric(10, 3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(
+                                    RichText::new(&text)
+                                        .size(12.0)
+                                        .color(theme::text_secondary()),
+                                );
+                                let (rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                let color = if live > 0 {
+                                    theme::text_secondary()
+                                } else {
+                                    theme::status_idle()
+                                };
+                                fx::status_dot(
+                                    ui.ctx(),
+                                    ui.painter(),
+                                    rect.center(),
+                                    color,
+                                    live > 0,
+                                );
+                            });
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if live > 0 && pill.clicked() {
+                        if let Some(r) = app.runs.iter().find(|r| theme::is_live_status(&r.status))
+                        {
+                            let id = r.id.clone();
+                            open_run_hub(app, &id);
+                        }
+                    }
                 });
             });
         });
+}
+
+enum Jump {
+    Project(String),
+    Plan(String, String),
+    Stage(String, String, String),
+    Run(String),
+}
+
+/// The search field jumps to a project, plan, run or stage; Cmd+K focuses it.
+fn jump_search(ui: &mut Ui, app: &mut LocalFactoryApp) {
+    let field_id = Id::new("global_search");
+    let hovered_id = Id::new("global_search_popup_hovered");
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+        ui.memory_mut(|m| m.request_focus(field_id));
+    }
+    let frame = Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border_control()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+        .inner_margin(Margin::symmetric(10, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                icon(ui, "search", 14.0, theme::text_muted());
+                let edit = ui.add(
+                    TextEdit::singleline(&mut app.search_query)
+                        .id(field_id)
+                        .frame(false)
+                        .margin(Margin::symmetric(0, 4))
+                        .hint_text(
+                            RichText::new(tr("Go to a project, plan, run or stage..."))
+                                .color(theme::text_muted()),
+                        )
+                        .desired_width(236.0),
+                );
+                kbd(
+                    ui,
+                    if cfg!(target_os = "macos") {
+                        "⌘K"
+                    } else {
+                        "Ctrl K"
+                    },
+                );
+                edit
+            })
+            .inner
+        });
+    let edit = frame.inner;
+    let query = app.search_query.trim().to_lowercase();
+    let popup_hovered = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(hovered_id))
+        .unwrap_or(false);
+    if query.is_empty() || !(edit.has_focus() || popup_hovered) {
+        ui.ctx().data_mut(|d| d.insert_temp(hovered_id, false));
+        return;
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.search_query.clear();
+        return;
+    }
+    let results = jump_results(app, &query);
+    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut picked: Option<usize> = enter.then_some(0).filter(|_| !results.is_empty());
+    let area = egui::Area::new(Id::new("global_search_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(frame.response.rect.left_bottom() + Vec2::new(0.0, 6.0))
+        .show(ui.ctx(), |ui| {
+            Frame::new()
+                .fill(theme::bg_elevated())
+                .stroke(Stroke::new(1.0_f32, theme::border()))
+                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                .inner_margin(Margin::same(6))
+                .shadow(egui::Shadow {
+                    offset: [0, 12],
+                    blur: 32,
+                    spread: 0,
+                    color: Color32::from_black_alpha(77),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(frame.response.rect.width().max(360.0) - 12.0);
+                    if results.is_empty() {
+                        ui.label(theme::caption("No match."));
+                        return;
+                    }
+                    for (i, (kind, label, detail, _)) in results.iter().enumerate() {
+                        let (rect, resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 30.0),
+                            Sense::click(),
+                        );
+                        if resp.hovered() || (i == 0 && edit.has_focus()) {
+                            ui.painter().rect_filled(
+                                rect,
+                                theme::RADIUS_CONTROL,
+                                theme::bg_hover(),
+                            );
+                        }
+                        let p = ui.painter();
+                        p.text(
+                            rect.left_center() + Vec2::new(8.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            tr(kind).to_uppercase(),
+                            FontId::monospace(10.0),
+                            theme::text_muted(),
+                        );
+                        p.text(
+                            rect.left_center() + Vec2::new(76.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            truncate(label, 40),
+                            FontId::proportional(13.0),
+                            theme::text_primary(),
+                        );
+                        p.text(
+                            rect.right_center() - Vec2::new(8.0, 0.0),
+                            Align2::RIGHT_CENTER,
+                            truncate(detail, 28),
+                            FontId::proportional(11.5),
+                            theme::text_muted(),
+                        );
+                        if resp.clicked() {
+                            picked = Some(i);
+                        }
+                    }
+                });
+        });
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(hovered_id, area.response.contains_pointer()));
+    let Some(jump) = picked.and_then(|i| results.into_iter().nth(i)).map(|r| r.3) else {
+        return;
+    };
+    app.search_query.clear();
+    ui.ctx().data_mut(|d| d.insert_temp(hovered_id, false));
+    match jump {
+        Jump::Project(f) => {
+            select_project(app, &f);
+            app.selected_tab = NavTab::Runs;
+        }
+        Jump::Plan(f, plan) => open_plan(app, &f, &plan, None),
+        Jump::Stage(f, plan, stage) => open_plan(app, &f, &plan, Some(stage)),
+        Jump::Run(id) => open_run_hub(app, &id),
+    }
+}
+
+fn jump_results(app: &LocalFactoryApp, q: &str) -> Vec<(&'static str, String, String, Jump)> {
+    let mut out = Vec::new();
+    for f in &app.factories {
+        if f.name.to_lowercase().contains(q) {
+            out.push((
+                "Project",
+                f.name.clone(),
+                f.path.clone(),
+                Jump::Project(f.name.clone()),
+            ));
+        }
+    }
+    let mut stages = Vec::new();
+    for f in &app.factories {
+        let Some(factory) = app.get_loaded_factory(&f.name) else {
+            continue;
+        };
+        for plan in factory.blueprint_names() {
+            if plan.to_lowercase().contains(q) {
+                out.push((
+                    "Plan",
+                    plan.clone(),
+                    f.name.clone(),
+                    Jump::Plan(f.name.clone(), plan.clone()),
+                ));
+            }
+            let Some(bp) = factory.blueprint_named(Some(&plan)) else {
+                continue;
+            };
+            for s in bp.stages.keys() {
+                if s.to_lowercase().contains(q) {
+                    stages.push((
+                        "Stage",
+                        s.clone(),
+                        format!("{} / {plan}", f.name),
+                        Jump::Stage(f.name.clone(), plan.clone(), s.clone()),
+                    ));
+                }
+            }
+        }
+    }
+    for r in &app.runs {
+        let branch = r.branch.as_deref().unwrap_or("");
+        if r.task.to_lowercase().contains(q)
+            || branch.to_lowercase().contains(q)
+            || r.id.starts_with(q)
+            || short_id(&r.id).starts_with(q.trim_start_matches('#'))
+        {
+            out.push((
+                "Run",
+                format!("#{} {}", short_id(&r.id), truncate(&r.task, 30)),
+                r.factory_name.clone(),
+                Jump::Run(r.id.clone()),
+            ));
+        }
+    }
+    out.extend(stages);
+    out.truncate(8);
+    out
+}
+
+fn kbd(ui: &mut Ui, text: &str) {
+    Frame::new()
+        .stroke(Stroke::new(1.0_f32, theme::border_control()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+        .inner_margin(Margin::symmetric(5, 1))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .font(FontId::monospace(10.5))
+                    .color(theme::text_muted()),
+            );
+        });
+}
+
+/// Shows a plan of a project in the Plans view, optionally with one of its stages selected.
+fn open_plan(app: &mut LocalFactoryApp, factory: &str, plan: &str, stage: Option<String>) {
+    select_project(app, factory);
+    app.plan_by_factory
+        .insert(factory.to_string(), plan.to_string());
+    app.plans_follow = false;
+    app.blueprint_stage = stage;
+    app.selected_tab = NavTab::Blueprint;
+}
+
+fn open_run_hub(app: &mut LocalFactoryApp, run_id: &str) {
+    if app.selected_run_id.as_deref() != Some(run_id) {
+        app.blueprint_stage = None;
+    }
+    app.selected_run_id = Some(run_id.to_string());
+    if let Some(f) = app.run_by_id(run_id).map(|r| r.factory_name.clone()) {
+        select_project(app, &f);
+    }
+    let pending_gate = app
+        .gates
+        .iter()
+        .any(|g| g.run_id == run_id && g.decision.is_none());
+    app.run_hub_tab = if pending_gate {
+        RunHubTab::Gates
+    } else if app.terminal_manager.get(run_id).is_some() {
+        RunHubTab::Terminal
+    } else {
+        RunHubTab::Graph
+    };
+    app.selected_tab = NavTab::Run;
 }
 
 fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
@@ -508,7 +1154,7 @@ fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
         })
         .stroke(Stroke::new(1.0_f32, theme::border()))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
-        .min_size(Vec2::splat(34.0));
+        .min_size(Vec2::splat(30.0));
     let resp = ui.add(button).on_hover_text(tr("Settings"));
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tr("Settings")));
     if resp.clicked() {
@@ -720,12 +1366,18 @@ pub fn window_resize_edges(ctx: &egui::Context) {
 
 pub fn render_central_panel(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     egui::CentralPanel::default()
-        .frame(Frame::new().fill(theme::bg_base()).inner_margin(Margin {
-            left: 24,
-            right: 24,
-            top: 4,
-            bottom: 20,
-        }))
+        .frame(Frame::new().fill(theme::bg_base()).inner_margin(
+            if app.selected_tab == NavTab::Blueprint {
+                Margin::ZERO
+            } else {
+                Margin {
+                    left: 24,
+                    right: 24,
+                    top: 18,
+                    bottom: 20,
+                }
+            },
+        ))
         .show(ctx, |ui| {
             let fade = fx::tween(
                 ctx,
@@ -745,6 +1397,7 @@ pub fn render_central_panel(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                 NavTab::Improve => render_improve_view(ui, app),
                 NavTab::GitHub => render_github_view(ui, app),
                 NavTab::Editor => render_editor_view(ui, app),
+                NavTab::Run => render_run_hub(ui, app),
             }
         });
 }
@@ -915,7 +1568,7 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
             }
             if bp_names.len() > 1 {
                 ui.add_space(10.0);
-                ui.label(theme::muted("Blueprint"));
+                ui.label(theme::muted("Plan"));
                 ui.horizontal_wrapped(|ui| {
                     for n in bp_names {
                         let selected = if app.new_run_blueprint.is_empty() {
@@ -932,6 +1585,25 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                         }
                     }
                 });
+            }
+            let plan =
+                (!app.new_run_blueprint.is_empty()).then_some(app.new_run_blueprint.as_str());
+            if let Some(bp) = app
+                .get_loaded_factory(&app.new_run_factory)
+                .and_then(|f| f.blueprint_named(plan))
+            {
+                let gates: usize = bp.stages.values().map(|s| s.gates.len()).sum();
+                let order: Vec<String> = flow_order(bp).iter().map(|s| s.name.clone()).collect();
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} · {}",
+                        stage_count_label(bp.stages.len()),
+                        gate_count_label(gates),
+                        order.join(" → ")
+                    ))
+                    .font(FontId::monospace(11.0))
+                    .color(theme::text_muted()),
+                );
             }
 
             ui.add_space(10.0);
@@ -953,7 +1625,8 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                 }
                 // The suggestion is real text, not a hint, so it can be edited in place.
                 if !app.new_run_branch_edited {
-                    app.new_run_branch = runner::slugify_branch(&runner::branch_source(&app.new_run_task));
+                    app.new_run_branch =
+                        runner::slugify_branch(&runner::branch_source(&app.new_run_task));
                 }
                 ui.label(theme::muted(&format!("{}/", app.new_run_kind)));
                 let resp = ui.add(
@@ -1000,7 +1673,7 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
 
             if !app.settings.profiles.is_empty() {
                 ui.add_space(10.0);
-                ui.label(theme::muted("Claude profile"));
+                ui.label(theme::muted("Agent profile"));
                 ui.horizontal_wrapped(|ui| {
                     let profiles = app.settings.profiles.clone();
                     for p in profiles {
@@ -1187,6 +1860,7 @@ fn render_dashboard(ui: &mut Ui, app: &mut LocalFactoryApp) {
 fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     let mut open_new = false;
     let mut do_sync = false;
+    let mut import = false;
     ui.horizontal(|ui| {
         page_title(
             ui,
@@ -1197,6 +1871,9 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             if ui.add(theme::primary_button("+  New project")).clicked() {
                 open_new = true;
             }
+            if ui.add(theme::ghost_button("+  Add factory")).clicked() {
+                import = true;
+            }
             if ui.add(theme::ghost_button("Sync")).clicked() {
                 do_sync = true;
             }
@@ -1204,6 +1881,9 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     });
     if open_new {
         app.open_new_project();
+    }
+    if import {
+        app.add_factory_open = true;
     }
     if do_sync {
         app.sync_workspaces();
@@ -1218,7 +1898,7 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
         return;
     }
 
-    let mut action_open: Option<String> = None;
+    let mut action_plans: Option<(String, Option<String>)> = None;
     let mut action_run: Option<String> = None;
     let mut action_files: Option<String> = None;
 
@@ -1244,18 +1924,12 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                     .iter()
                                     .filter(|r| r.factory_name == f.name)
                                     .collect();
-                                let live = runs
-                                    .iter()
-                                    .filter(|r| theme::is_live_status(&r.status))
-                                    .count();
                                 let pending_gates = app
                                     .gates
                                     .iter()
                                     .filter(|g| g.decision.is_none() && g.factory_name == f.name)
                                     .count();
                                 let spend: f64 = runs.iter().map(|r| r.cost_usd).sum();
-                                let tokens: i64 =
-                                    runs.iter().map(|r| r.tokens_in + r.tokens_out).sum();
                                 let avg = factory_average(app, &f.name);
                                 let loaded = app.get_loaded_factory(&f.name);
                                 let repos: Vec<String> = loaded
@@ -1263,9 +1937,17 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                         lf.repo_names().into_iter().map(str::to_string).collect()
                                     })
                                     .unwrap_or_default();
-                                let profile_name = loaded
-                                    .and_then(|lf| lf.default_profile())
-                                    .map(str::to_string);
+                                let plans: Vec<(String, String)> = loaded
+                                    .map(|lf| {
+                                        lf.blueprint_names()
+                                            .into_iter()
+                                            .filter_map(|n| {
+                                                lf.blueprint_named(Some(&n))
+                                                    .map(|bp| (plan_label(bp, &n), n.clone()))
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
 
                                 theme::card_frame().show(ui, |ui| {
                                     ui.set_width(ui.available_width());
@@ -1278,94 +1960,93 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                             ui.horizontal(|ui| {
                                                 ui.label(
                                                     RichText::new(&f.name)
-                                                        .size(16.0)
+                                                        .size(15.0)
                                                         .color(theme::text_primary()),
                                                 );
-                                                if let Some(group) = &f.client {
-                                                    theme::badge_pill(
-                                                        ui,
-                                                        group,
-                                                        theme::text_secondary(),
-                                                        theme::bg_elevated(),
-                                                    );
-                                                }
-                                                if let Some(prof) = &profile_name {
-                                                    theme::badge_pill(
-                                                        ui,
-                                                        prof,
-                                                        theme::text_primary(),
-                                                        theme::accent_subtle(),
-                                                    );
-                                                }
+                                                let subtitle = if repos.is_empty() {
+                                                    f.path.clone()
+                                                } else {
+                                                    repos.join(" · ")
+                                                };
+                                                ui.label(
+                                                    RichText::new(truncate(&subtitle, 40))
+                                                        .font(FontId::monospace(11.0))
+                                                        .color(theme::text_muted()),
+                                                );
                                             });
-                                            let subtitle = if repos.is_empty() {
-                                                f.path.clone()
-                                            } else {
-                                                repos.join(" · ")
-                                            };
-                                            ui.label(theme::muted(&truncate(&subtitle, 60)));
+                                            let mut stats = vec![
+                                                format!("{} runs", runs.len()),
+                                                theme::format_cost(spend),
+                                            ];
+                                            if let Some(a) = avg {
+                                                stats.push(trf(
+                                                    "average {}%",
+                                                    &[&format!("{:.0}", a * 100.0)],
+                                                ));
+                                            }
+                                            ui.label(theme::muted(&stats.join(" · ")));
                                         });
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
-                                                if let Some(a) = avg {
-                                                    ui.label(
-                                                        RichText::new(format!("{:.0}%", a * 100.0))
-                                                            .size(18.0)
-                                                            .color(theme::score_color(
-                                                                a as f64, 1.0,
-                                                            )),
-                                                    );
+                                                if pending_gates > 0 {
+                                                    let text = if pending_gates == 1 {
+                                                        tr("1 gate").to_string()
+                                                    } else {
+                                                        trf("{} gates", &[&pending_gates])
+                                                    };
+                                                    mono_badge(ui, &text, theme::amber());
                                                 }
                                             },
                                         );
                                     });
 
-                                    ui.add_space(10.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        theme::metric_badge(
-                                            ui,
-                                            "Runs",
-                                            &runs.len().to_string(),
-                                            None,
-                                        );
-                                        if live > 0 {
-                                            theme::metric_badge(
-                                                ui,
-                                                "Live",
-                                                &live.to_string(),
-                                                Some(theme::sky()),
-                                            );
-                                        }
-                                        if pending_gates > 0 {
-                                            theme::metric_badge(
-                                                ui,
-                                                "Gates",
-                                                &pending_gates.to_string(),
-                                                Some(theme::amber()),
-                                            );
-                                        }
-                                        theme::metric_badge(
-                                            ui,
-                                            "Spend",
-                                            &theme::format_cost(spend),
-                                            Some(theme::accent()),
-                                        );
-                                        theme::metric_badge(
-                                            ui,
-                                            "Tokens",
-                                            &theme::format_compact_int(tokens),
-                                            None,
-                                        );
-                                    });
+                                    if !plans.is_empty() {
+                                        ui.add_space(10.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(theme::muted("Plans:"));
+                                            for (label, key) in &plans {
+                                                let default = key == DEFAULT_BLUEPRINT;
+                                                let text = RichText::new(label)
+                                                    .font(FontId::monospace(11.0))
+                                                    .color(if default {
+                                                        theme::text_primary()
+                                                    } else {
+                                                        theme::text_secondary()
+                                                    });
+                                                let b = egui::Button::new(text)
+                                                    .fill(if default {
+                                                        theme::bg_hover()
+                                                    } else {
+                                                        theme::bg_elevated()
+                                                    })
+                                                    .stroke(Stroke::new(
+                                                        1.0_f32,
+                                                        theme::border_control(),
+                                                    ))
+                                                    .corner_radius(CornerRadius::same(
+                                                        theme::RADIUS_CONTROL,
+                                                    ))
+                                                    .min_size(Vec2::new(0.0, 22.0));
+                                                if ui.add(b).clicked() {
+                                                    action_plans =
+                                                        Some((f.name.clone(), Some(key.clone())));
+                                                }
+                                            }
+                                        });
+                                    }
 
                                     ui.add_space(12.0);
-                                    divider(ui);
-                                    ui.add_space(10.0);
-
                                     ui.horizontal(|ui| {
-                                        if ui.add(theme::ghost_button("Open")).clicked() {
-                                            action_open = Some(f.name.clone());
+                                        if ui
+                                            .add(theme::ghost_button(&format!(
+                                                "{} ({})",
+                                                tr("Plans"),
+                                                plans.len()
+                                            )))
+                                            .clicked()
+                                        {
+                                            action_plans = Some((f.name.clone(), None));
                                         }
                                         if ui.add(theme::ghost_button("Files")).clicked() {
                                             action_files = Some(f.name.clone());
@@ -1391,20 +2072,19 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             }
         });
 
-    if let Some(name) = action_open {
-        app.selected_factory_name = Some(name.clone());
-        app.new_run_factory = name;
-        app.selected_tab = NavTab::Runs;
+    if let Some((name, plan)) = action_plans {
+        let plan = plan
+            .or_else(|| app.plan_by_factory.get(&name).cloned())
+            .unwrap_or_else(|| DEFAULT_BLUEPRINT.to_string());
+        open_plan(app, &name, &plan, None);
     }
     if let Some(name) = action_files {
-        app.selected_factory_name = Some(name.clone());
-        app.new_run_factory = name;
+        select_project(app, &name);
         app.selected_tab = NavTab::Editor;
     }
     if let Some(name) = action_run {
-        app.selected_factory_name = Some(name.clone());
-        app.new_run_factory = name;
-        app.new_run_repo.clear();
+        select_project(app, &name);
+        app.new_run_blueprint.clear();
         open_new_run(app);
     }
 }
@@ -1601,9 +2281,7 @@ fn live_run_cards(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord]) {
         ui.add_space(GAP);
     }
     if let Some(id) = clicked {
-        app.selected_run_id = Some(id);
-        app.blueprint_stage = None;
-        app.selected_tab = NavTab::Blueprint;
+        open_run_hub(app, &id);
     }
 }
 
@@ -1802,7 +2480,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
         .iter()
         .filter(|r| app.run_filter.is_none_or(|f| r.status == f))
         .collect();
-    let mut open: Option<(String, NavTab)> = None;
+    let mut open: Option<String> = None;
 
     theme::card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -1959,23 +2637,13 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
             );
 
             if resp.clicked() {
-                let tab = if app.terminal_manager.get(&run.id).is_some() {
-                    NavTab::Terminal
-                } else {
-                    NavTab::Blueprint
-                };
-                open = Some((run.id.clone(), tab));
+                open = Some(run.id.clone());
             }
         }
     });
 
-    if let Some((id, tab)) = open {
-        if tab == NavTab::Terminal {
-            app.active_terminal_run_id = Some(id.clone());
-        }
-        app.selected_run_id = Some(id);
-        app.blueprint_stage = None;
-        app.selected_tab = tab;
+    if let Some(id) = open {
+        open_run_hub(app, &id);
     }
 }
 
@@ -2355,322 +3023,1894 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     }
 }
 
-// Blueprint
+// Plans
 
-struct NodeLayout {
-    rects: HashMap<String, Rect>,
-    start: Pos2,
-    end: Pos2,
-}
+const PLANS_LIST_W: f32 = 216.0;
+const INSPECTOR_W: f32 = 300.0;
+const PLAN_NODE: Vec2 = Vec2::new(256.0, 76.0);
+const PLAN_GAP: f32 = 52.0;
+const PILL_H: f32 = 22.0;
 
 fn render_blueprint_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
-    ui.horizontal(|ui| {
-        page_title(ui, "Blueprint", "How work flows through the factory");
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            run_selector(ui, app, "bp_run")
-        });
-    });
-    ui.add_space(6.0);
+    render_plans(ui, app, None);
+}
 
-    let run = app
-        .selected_run_id
+/// Where a plan comes from in factory.yaml, used to edit it.
+fn plan_yaml_key(plan: &str) -> String {
+    if plan == DEFAULT_BLUEPRINT {
+        "blueprint".to_string()
+    } else {
+        format!("x-blueprints.{plan}")
+    }
+}
+
+fn plan_label(bp: &BlueprintConfig, plan: &str) -> String {
+    bp.extensions
+        .get("x-name")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if plan == DEFAULT_BLUEPRINT {
+                tr("main").to_string()
+            } else {
+                plan.to_string()
+            }
+        })
+}
+
+fn run_plan(run: &RunRecord) -> String {
+    run.blueprint
+        .clone()
+        .unwrap_or_else(|| DEFAULT_BLUEPRINT.to_string())
+}
+
+fn stage_model_label(stage: &StageConfig, bp: &BlueprintConfig, factory: &Factory) -> String {
+    stage
+        .model()
+        .map(str::to_string)
+        .or_else(|| {
+            stage
+                .worker
+                .as_deref()
+                .or(bp.worker.as_deref())
+                .and_then(|w| factory.workers.get(w))
+                .and_then(|w| w.model.clone())
+        })
+        .or_else(|| {
+            factory
+                .worker_defaults
+                .as_ref()
+                .and_then(|d| d.model.clone())
+        })
+        .unwrap_or_else(|| tr("inherited").to_string())
+}
+
+fn open_factory_file(app: &mut LocalFactoryApp, factory: &Factory, rel: &Path) {
+    app.selected_factory_name = Some(factory.name.clone());
+    app.selected_tab = NavTab::Editor;
+    app.editor_sync_root(&factory.root);
+    app.editor_open(factory.root.join(rel));
+}
+
+fn new_run_for_plan(app: &mut LocalFactoryApp, factory: &str, plan: &str) {
+    app.new_run_factory = factory.to_string();
+    app.new_run_repo.clear();
+    app.new_run_blueprint = if plan == DEFAULT_BLUEPRINT {
+        String::new()
+    } else {
+        plan.to_string()
+    };
+    open_new_run(app);
+}
+
+/// Seconds spent in each entered stage of a run: from its first `enter` to the next stage's,
+/// or to now for the stage still running.
+fn stage_durations(app: &LocalFactoryApp, run: &RunRecord) -> HashMap<String, i64> {
+    let parse = |ts: &str| chrono::DateTime::parse_from_rfc3339(ts).ok();
+    let mut enters: Vec<(String, chrono::DateTime<chrono::FixedOffset>)> = app
+        .stage_events
+        .get(&run.id)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.kind == "enter")
+        .filter_map(|e| parse(&e.at).map(|t| (e.stage.clone(), t)))
+        .collect();
+    enters.sort_by_key(|(_, t)| *t);
+    let end = run
+        .ended_at
         .as_deref()
-        .and_then(|id| app.run_by_id(id))
-        .cloned();
-    let factory_name = run
+        .and_then(parse)
+        .unwrap_or_else(|| chrono::Utc::now().fixed_offset());
+    let mut out: HashMap<String, i64> = HashMap::new();
+    for (i, (stage, t)) in enters.iter().enumerate() {
+        let next = enters.get(i + 1).map(|(_, n)| *n).unwrap_or(end);
+        *out.entry(stage.clone()).or_default() += (next - *t).num_seconds().max(0);
+    }
+    out
+}
+
+fn format_duration(secs: i64) -> String {
+    match secs {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m {:02}s", s / 60, s % 60),
+        s => format!("{}h {:02}m", s / 3600, (s % 3600) / 60),
+    }
+}
+
+/// The Plans view, or with `hub_run` the run hub's graph: it follows that run and drops the
+/// plans column.
+fn render_plans(ui: &mut Ui, app: &mut LocalFactoryApp, hub_run: Option<RunRecord>) {
+    let in_hub = hub_run.is_some();
+    let factory_name = hub_run
         .as_ref()
         .map(|r| r.factory_name.clone())
         .or_else(|| app.active_factory_record().map(|f| f.name.clone()));
     let Some(factory_name) = factory_name else {
-        empty_state(ui, "No factory", "Register a factory to see its blueprint.");
+        padded(ui, |ui| {
+            empty_state(ui, "No project", "Register a project to see its plans.")
+        });
         return;
     };
     let Some(factory) = app.load_factory_on_demand(&factory_name).cloned() else {
-        empty_state(
-            ui,
-            "Factory not loaded",
-            &trf("Could not load '{}'.", &[&factory_name]),
-        );
+        padded(ui, |ui| {
+            empty_state(
+                ui,
+                "Project not loaded",
+                &trf("Could not load '{}'.", &[&factory_name]),
+            )
+        });
         return;
     };
     let names = factory.blueprint_names();
-    let run_bp = run.as_ref().map(|r| {
-        r.blueprint
-            .clone()
-            .unwrap_or_else(|| DEFAULT_BLUEPRINT.to_string())
-    });
-    let shown = app
-        .blueprint_view
-        .as_ref()
-        .filter(|(rid, n)| *rid == app.selected_run_id && names.contains(n))
-        .map(|(_, n)| n.clone())
-        .or_else(|| run_bp.clone())
-        .or_else(|| names.first().cloned());
-    if names.len() > 1 {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(theme::muted("Blueprint"));
-            for n in &names {
-                let label = if run_bp.as_ref() == Some(n) {
-                    format!("{n}  •")
-                } else {
-                    n.clone()
-                };
-                if chip(ui, None, &label, shown.as_ref() == Some(n)) {
-                    app.blueprint_view = Some((app.selected_run_id.clone(), n.clone()));
+    let shown = match &hub_run {
+        Some(r) => run_plan(r),
+        None => app
+            .plan_by_factory
+            .get(&factory_name)
+            .filter(|n| names.contains(n))
+            .cloned()
+            .or_else(|| names.first().cloned())
+            .unwrap_or_else(|| DEFAULT_BLUEPRINT.to_string()),
+    };
+    let follow = in_hub || app.plans_follow;
+    let plan_runs: Vec<RunRecord> = app
+        .runs
+        .iter()
+        .filter(|r| r.factory_name == factory_name && run_plan(r) == shown)
+        .cloned()
+        .collect();
+    let run = match hub_run {
+        Some(r) => Some(r),
+        None if follow => {
+            let picked = plan_runs
+                .iter()
+                .find(|r| app.selected_run_id.as_deref() == Some(r.id.as_str()))
+                .or_else(|| plan_runs.iter().find(|r| theme::is_live_status(&r.status)))
+                .or_else(|| plan_runs.first())
+                .cloned();
+            if let Some(r) = &picked {
+                if app.selected_run_id.as_deref() != Some(r.id.as_str()) {
+                    app.selected_run_id = Some(r.id.clone());
+                    app.blueprint_stage = None;
                 }
             }
-        });
-        ui.add_space(6.0);
-    }
-    let run = run.filter(|_| run_bp == shown);
-    let Some(bp) = factory.blueprint_named(shown.as_deref()).cloned() else {
-        empty_state(
-            ui,
-            "No blueprint",
-            &trf("'{}' does not define a blueprint.", &[&factory_name]),
-        );
-        return;
+            picked
+        }
+        None => None,
     };
 
-    let stages: Vec<StageConfig> = flow_order(&bp).into_iter().cloned().collect();
-    let entered = run
-        .as_ref()
-        .map(|r| entered_stages(app, &r.id))
-        .unwrap_or_default();
-    let pending_gate_stages: HashSet<String> = run
-        .as_ref()
-        .map(|r| {
-            app.gates
-                .iter()
-                .filter(|g| g.run_id == r.id && g.decision.is_none())
-                .map(|g| g.stage.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    let current = run
-        .as_ref()
-        .filter(|r| r.status != "done")
-        .and_then(|r| r.current_stage.clone());
-    let run_done = run.as_ref().is_some_and(|r| r.status == "done");
+    let full = ui.available_rect_before_wrap();
+    ui.allocate_rect(full, Sense::hover());
+    let left_w = if in_hub { 0.0 } else { PLANS_LIST_W };
+    let right = Rect::from_min_max(Pos2::new(full.right() - INSPECTOR_W, full.top()), full.max);
+    let left = Rect::from_min_size(full.min, Vec2::new(left_w, full.height()));
+    let center = Rect::from_min_max(Pos2::new(left.right(), full.top()), right.left_bottom());
+    let line = Stroke::new(1.0_f32, theme::border_subtle());
+    if !in_hub {
+        ui.painter().vline(left.right() - 0.5, full.y_range(), line);
+    }
+    ui.painter().vline(right.left() + 0.5, full.y_range(), line);
 
+    if !in_hub {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+            plans_column(ui, app, &factory, &names, &shown);
+        });
+    }
+    let Some(bp) = factory.blueprint_named(Some(&shown)).cloned() else {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(center.shrink(24.0)), |ui| {
+            empty_state(
+                ui,
+                "No plan",
+                &trf("'{}' does not define a plan.", &[&factory_name]),
+            )
+        });
+        return;
+    };
+    let stages: Vec<StageConfig> = flow_order(&bp).into_iter().cloned().collect();
     if app
         .blueprint_stage
         .as_ref()
         .is_none_or(|s| !bp.stages.contains_key(s))
     {
-        app.blueprint_stage = current
-            .clone()
+        app.blueprint_stage = run
+            .as_ref()
+            .and_then(|r| r.current_stage.clone())
+            .filter(|s| bp.stages.contains_key(s))
             .or_else(|| stages.first().map(|s| s.name.clone()));
     }
+    let ctx_run = run.filter(|_| follow);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
+        plans_canvas(
+            ui,
+            app,
+            &factory,
+            &shown,
+            &bp,
+            &stages,
+            ctx_run.as_ref(),
+            &plan_runs,
+            in_hub,
+        );
+    });
+    ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+        plans_inspector(
+            ui,
+            app,
+            &factory,
+            &shown,
+            &bp,
+            &stages,
+            ctx_run.as_ref(),
+            follow,
+        );
+    });
+}
 
-    let mut clicked_stage: Option<String> = None;
-    theme::card_frame()
-        .inner_margin(Margin::same(0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            legend(ui, &factory_name, run.as_ref());
-            divider(ui);
-            let key = format!(
-                "{factory_name}/{}",
-                shown.as_deref().unwrap_or(DEFAULT_BLUEPRINT)
-            );
-            let mut scene_rect = app.bp_scene.get(&key).copied().unwrap_or(Rect::ZERO);
-            Frame::new()
-                .inner_margin(Margin::symmetric(18, 10))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(theme::caption(
-                            "Drag to pan, Ctrl+scroll to zoom, drag a node to move it.",
-                        ));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(compact_button(tr("Reset layout"))).clicked() {
-                                app.bp_node_offsets.remove(&key);
-                                scene_rect = Rect::ZERO;
-                            }
-                            if ui.add(compact_button(tr("Fit"))).clicked() {
-                                scene_rect = Rect::ZERO;
-                            }
-                            for (label, factor) in [("+", 0.8), ("−", 1.25)] {
-                                if ui.add(compact_button(label)).clicked()
-                                    && scene_rect != Rect::ZERO
-                                {
-                                    scene_rect = Rect::from_center_size(
-                                        scene_rect.center(),
-                                        scene_rect.size() * factor,
-                                    );
-                                }
-                            }
-                        });
-                    });
-                });
-            divider(ui);
-            let offsets = app.bp_node_offsets.get(&key).cloned().unwrap_or_default();
-            let mut dragged: Vec<(String, Vec2)> = Vec::new();
-            ui.allocate_ui(Vec2::new(ui.available_width(), 380.0), |ui| {
-                egui::Scene::new()
-                    .zoom_range(0.2..=2.0)
-                    .show(ui, &mut scene_rect, |ui| {
-                        let node = Vec2::new(176.0, 96.0);
-                        let gap = 96.0;
-                        let n = stages.len().max(1) as f32;
-                        let canvas = Rect::from_min_size(
-                            Pos2::ZERO,
-                            Vec2::new(150.0 + n * (node.x + gap), 360.0),
-                        );
-                        let painter = ui.painter().clone();
-                        dotted_grid(&painter, ui.clip_rect());
+fn padded<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new()
+        .inner_margin(Margin::same(24))
+        .show(ui, add)
+        .inner
+}
 
-                        let mut layout = layout_nodes(canvas, &stages, node, gap);
-                        for (name, off) in &offsets {
-                            if let Some(r) = layout.rects.get_mut(name) {
-                                *r = r.translate(*off);
-                            }
-                        }
-                        let bounds = layout
-                            .rects
-                            .values()
-                            .fold(Rect::from_two_pos(layout.start, layout.end), |acc, r| {
-                                acc.union(*r)
-                            })
-                            .expand(40.0);
-                        ui.allocate_rect(bounds, Sense::hover());
-                        draw_edges(
-                            ui.ctx(),
-                            &painter,
-                            &bp,
-                            &stages,
-                            &layout,
-                            &entered,
-                            current.as_deref(),
-                            run_done,
-                        );
-                        for (i, stage) in stages.iter().enumerate() {
-                            let rect = layout.rects[&stage.name];
-                            let state = NodeState {
-                                current: current.as_deref() == Some(stage.name.as_str()),
-                                done: run_done
-                                    || (entered.contains(&stage.name)
-                                        && current.as_deref() != Some(stage.name.as_str())),
-                                selected: app.blueprint_stage.as_deref()
-                                    == Some(stage.name.as_str()),
-                                gate_pending: pending_gate_stages.contains(&stage.name),
-                            };
-                            let resp = ui.interact(
-                                rect,
-                                Id::new(("bp_node", &stage.name)),
-                                Sense::click_and_drag(),
-                            );
-                            if resp.dragged() {
-                                dragged.push((stage.name.clone(), resp.drag_delta()));
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                            }
-                            draw_node(
-                                ui.ctx(),
-                                &painter,
-                                rect,
-                                stage,
-                                &bp,
-                                i,
-                                &state,
-                                resp.hovered(),
-                            );
-                            if resp.has_focus() {
-                                painter.rect_stroke(
-                                    rect,
-                                    theme::RADIUS_CARD,
-                                    Stroke::new(2.0_f32, theme::accent()),
-                                    egui::StrokeKind::Outside,
-                                );
-                            }
-                            resp.widget_info(|| {
-                                WidgetInfo::selected(
-                                    WidgetType::SelectableLabel,
-                                    true,
-                                    state.selected,
-                                    stage.display_name.as_deref().unwrap_or(&stage.name),
-                                )
-                            });
-                            if resp.clicked() {
-                                clicked_stage = Some(stage.name.clone());
-                            }
-                        }
-                    });
+fn column_header(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let rect = Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.max_rect().width(), 44.0));
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(14.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+        add,
+    );
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0_f32, theme::border_subtle()),
+    );
+    ui.advance_cursor_after_rect(rect);
+}
+
+fn section_label(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(tr(text).to_uppercase())
+            .font(theme::semibold(10.5))
+            .color(theme::text_muted()),
+    );
+}
+
+fn plans_column(
+    ui: &mut Ui,
+    app: &mut LocalFactoryApp,
+    factory: &Factory,
+    names: &[String],
+    shown: &str,
+) {
+    let mut add_plan = false;
+    column_header(ui, |ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+        avatar(ui.painter(), rect.center(), 10.0, &factory.name);
+        let all: Vec<String> = app.factories.iter().map(|f| f.name.clone()).collect();
+        let mut pick: Option<String> = None;
+        ComboBox::from_id_salt("plans_project")
+            .selected_text(RichText::new(&factory.name).size(13.0))
+            .width(120.0)
+            .show_ui(ui, |ui| {
+                for n in &all {
+                    if ui.selectable_label(*n == factory.name, n).clicked() {
+                        pick = Some(n.clone());
+                    }
+                }
             });
-            app.bp_scene.insert(key.clone(), scene_rect);
-            if !dragged.is_empty() {
-                let entry = app.bp_node_offsets.entry(key).or_default();
-                for (name, delta) in dragged {
-                    *entry.entry(name).or_default() += delta;
+        if let Some(n) = pick {
+            select_project(app, &n);
+            app.blueprint_stage = None;
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let b = ui
+                .add(
+                    egui::Button::image(icon_image("plus", 14.0, theme::text_secondary()))
+                        .fill(theme::bg_elevated())
+                        .stroke(Stroke::new(1.0_f32, theme::border_control()))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                        .min_size(Vec2::splat(26.0)),
+                )
+                .on_hover_text(tr("Add a plan (x-blueprints in factory.yaml)"));
+            b.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tr("Add a plan")));
+            add_plan = b.clicked();
+        });
+    });
+    if add_plan {
+        open_factory_file(app, factory, Path::new("factory.yaml"));
+        return;
+    }
+
+    let footer_h = 86.0;
+    let body = Rect::from_min_max(
+        ui.cursor().min,
+        Pos2::new(ui.max_rect().right(), ui.max_rect().bottom() - footer_h),
+    );
+    let mut picked: Option<String> = None;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body.shrink(8.0)), |ui| {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            section_label(ui, &trf("Project plans ({})", &[&names.len()]));
+        });
+        ui.add_space(4.0);
+        ScrollArea::vertical()
+            .id_salt("plans_list")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for n in names {
+                    let Some(bp) = factory.blueprint_named(Some(n)) else {
+                        continue;
+                    };
+                    let live = app
+                        .runs
+                        .iter()
+                        .filter(|r| {
+                            r.factory_name == factory.name
+                                && run_plan(r) == *n
+                                && theme::is_live_status(&r.status)
+                        })
+                        .count();
+                    if plan_card(ui, bp, n, n == shown, live) {
+                        picked = Some(n.clone());
+                    }
+                }
+            });
+    });
+    if let Some(n) = picked {
+        app.plan_by_factory.insert(factory.name.clone(), n);
+        app.blueprint_stage = None;
+    }
+
+    let footer = Rect::from_min_max(
+        Pos2::new(ui.max_rect().left(), ui.max_rect().bottom() - footer_h),
+        ui.max_rect().max,
+    );
+    ui.painter().hline(
+        footer.x_range(),
+        footer.top() + 0.5,
+        Stroke::new(1.0_f32, theme::border_subtle()),
+    );
+    let mut open_yaml = false;
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(footer.shrink2(Vec2::new(12.0, 10.0))),
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label(theme::muted("Project workers"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(trf("{} defined", &[&factory.workers.len()]))
+                            .size(11.5)
+                            .color(theme::text_secondary()),
+                    );
+                });
+            });
+            ui.add_space(2.0);
+            let w = ui.available_width();
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+            let p = ui.painter();
+            p.rect(
+                rect,
+                theme::RADIUS_CONTROL,
+                if resp.hovered() {
+                    theme::bg_hover()
+                } else {
+                    theme::bg_elevated()
+                },
+                Stroke::new(1.0_f32, theme::border()),
+                egui::StrokeKind::Inside,
+            );
+            paint_icon(
+                ui,
+                "file",
+                Rect::from_center_size(
+                    rect.left_center() + Vec2::new(16.0, 0.0),
+                    Vec2::splat(13.0),
+                ),
+                theme::text_secondary(),
+            );
+            p.text(
+                rect.left_center() + Vec2::new(30.0, 0.0),
+                Align2::LEFT_CENTER,
+                "factory.yaml",
+                FontId::monospace(11.5),
+                theme::text_primary(),
+            );
+            paint_icon(
+                ui,
+                "arrow-up-right",
+                Rect::from_center_size(
+                    rect.right_center() - Vec2::new(14.0, 0.0),
+                    Vec2::splat(12.0),
+                ),
+                theme::text_muted(),
+            );
+            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "factory.yaml"));
+            open_yaml = resp.clicked();
+        },
+    );
+    if open_yaml {
+        open_factory_file(app, factory, Path::new("factory.yaml"));
+    }
+}
+
+fn plan_card(ui: &mut Ui, bp: &BlueprintConfig, plan: &str, selected: bool, live: usize) -> bool {
+    let description = bp
+        .extensions
+        .get("x-description")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let h = if description.is_some() { 66.0 } else { 48.0 };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
+    let hover = fx::tween(
+        ui.ctx(),
+        resp.id.with("hover"),
+        if resp.hovered() || selected { 1.0 } else { 0.0 },
+        0.15,
+    );
+    let p = ui.painter();
+    if hover > 0.01 {
+        p.rect_filled(
+            rect,
+            theme::RADIUS_CONTROL,
+            theme::alpha(theme::bg_elevated(), (hover * 255.0) as u8),
+        );
+    }
+    if selected {
+        p.rect_stroke(
+            rect,
+            theme::RADIUS_CONTROL,
+            Stroke::new(1.0_f32, theme::border()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let inner = rect.shrink2(Vec2::new(10.0, 9.0));
+    let label = plan_label(bp, plan);
+    let name = p.text(
+        inner.left_top(),
+        Align2::LEFT_TOP,
+        &label,
+        FontId::proportional(13.5),
+        if selected {
+            theme::text_primary()
+        } else {
+            theme::text_secondary()
+        },
+    );
+    if plan == DEFAULT_BLUEPRINT {
+        let text = tr("default");
+        let galley = p.layout_no_wrap(
+            text.to_string(),
+            FontId::monospace(10.0),
+            theme::text_secondary(),
+        );
+        let badge = Rect::from_min_size(
+            Pos2::new(name.right() + 6.0, name.center().y - 8.0),
+            galley.size() + Vec2::new(10.0, 4.0),
+        );
+        p.rect_stroke(
+            badge,
+            theme::RADIUS_CONTROL,
+            Stroke::new(1.0_f32, theme::border_control()),
+            egui::StrokeKind::Inside,
+        );
+        p.galley(
+            badge.min + Vec2::new(5.0, 2.0),
+            galley,
+            theme::text_secondary(),
+        );
+    }
+    if live > 0 {
+        let text = active_label(live);
+        let r = p.text(
+            Pos2::new(inner.right(), name.center().y),
+            Align2::RIGHT_CENTER,
+            text,
+            FontId::monospace(10.5),
+            theme::text_secondary(),
+        );
+        fx::status_dot(
+            ui.ctx(),
+            p,
+            Pos2::new(r.left() - 7.0, r.center().y),
+            theme::text_secondary(),
+            true,
+        );
+    }
+    let mut y = inner.top() + 22.0;
+    if let Some(d) = &description {
+        p.text(
+            Pos2::new(inner.left(), y),
+            Align2::LEFT_TOP,
+            truncate(d, 28),
+            FontId::proportional(11.5),
+            theme::text_muted(),
+        );
+        y += 18.0;
+    }
+    let gates: usize = bp.stages.values().map(|s| s.gates.len()).sum();
+    p.text(
+        Pos2::new(inner.left(), y),
+        Align2::LEFT_TOP,
+        format!(
+            "{} · {}",
+            stage_count_label(bp.stages.len()),
+            gate_count_label(gates)
+        ),
+        FontId::monospace(10.5),
+        theme::text_muted(),
+    );
+    focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, &label));
+    resp.clicked()
+}
+
+fn stage_count_label(n: usize) -> String {
+    if n == 1 {
+        tr("1 stage").to_string()
+    } else {
+        trf("{} stages", &[&n])
+    }
+}
+
+fn gate_count_label(n: usize) -> String {
+    if n == 1 {
+        tr("1 gate").to_string()
+    } else {
+        trf("{} gates", &[&n])
+    }
+}
+
+fn mono_badge(ui: &mut Ui, text: &str, color: Color32) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), FontId::monospace(10.5), color);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + Vec2::new(12.0, 6.0), Sense::hover());
+    let p = ui.painter();
+    p.rect(
+        rect,
+        theme::RADIUS_CONTROL,
+        theme::bg_elevated(),
+        Stroke::new(1.0_f32, theme::border_control()),
+        egui::StrokeKind::Inside,
+    );
+    p.galley(rect.min + Vec2::new(6.0, 3.0), galley, color);
+}
+
+/// Two-option segmented control; returns the index clicked, if any.
+fn segment(ui: &mut Ui, labels: [&str; 2], active: usize) -> Option<usize> {
+    let mut clicked = None;
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (i, label) in labels.iter().enumerate() {
+                let on = i == active;
+                let b = egui::Button::new(RichText::new(*label).size(12.5).color(if on {
+                    theme::text_primary()
+                } else {
+                    theme::text_secondary()
+                }))
+                .fill(if on {
+                    theme::bg_elevated()
+                } else {
+                    Color32::TRANSPARENT
+                })
+                .stroke(if on {
+                    Stroke::new(1.0_f32, theme::border_control())
+                } else {
+                    Stroke::NONE
+                })
+                .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                .min_size(Vec2::new(0.0, 24.0));
+                if ui.add(b).clicked() && !on {
+                    clicked = Some(i);
                 }
             }
         });
+    clicked
+}
+
+struct PlanEdge {
+    points: Vec<Pos2>,
+    label: Option<(Pos2, String)>,
+    lit: bool,
+}
+
+struct PlanLayout {
+    rects: HashMap<String, Rect>,
+    start: Rect,
+    end: Rect,
+    edges: Vec<PlanEdge>,
+}
+
+/// Stages top to bottom; loops back run on the right, skips and early exits on the left.
+fn layout_plan(
+    bp: &BlueprintConfig,
+    stages: &[StageConfig],
+    offsets: &HashMap<String, Vec2>,
+    reached: &dyn Fn(&str) -> bool,
+    run_done: bool,
+) -> PlanLayout {
+    let cx = PLAN_NODE.x / 2.0;
+    let start = Rect::from_center_size(Pos2::new(cx, PILL_H / 2.0), Vec2::new(64.0, PILL_H));
+    let mut rects = HashMap::new();
+    let mut y = PILL_H + PLAN_GAP;
+    for s in stages {
+        let r = Rect::from_min_size(Pos2::new(0.0, y), PLAN_NODE)
+            .translate(offsets.get(&s.name).copied().unwrap_or_default());
+        rects.insert(s.name.clone(), r);
+        y += PLAN_NODE.y + PLAN_GAP;
+    }
+    let end = Rect::from_center_size(
+        Pos2::new(cx, y - PLAN_GAP + PLAN_GAP + PILL_H / 2.0),
+        Vec2::new(56.0, PILL_H),
+    );
+    let index: HashMap<&str, usize> = stages
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.name.as_str(), i))
+        .collect();
+    let short = |w: &Option<String>| w.as_deref().map(|t| truncate(t, 22));
+    let mut edges = Vec::new();
+    if let Some(first) = bp.start.as_deref().and_then(|s| rects.get(s)) {
+        edges.push(PlanEdge {
+            points: vec![
+                start.center_bottom(),
+                Pos2::new(start.center().x, first.top()),
+            ],
+            label: None,
+            lit: bp.start.as_deref().is_some_and(reached) || run_done,
+        });
+    }
+    let (mut right_lane, mut left_lane) = (0.0_f32, 0.0_f32);
+    for (i, stage) in stages.iter().enumerate() {
+        let from = rects[&stage.name];
+        for t in &stage.transitions {
+            let target = index.get(t.stage.as_str()).copied();
+            let lit = reached(&stage.name)
+                && (t.stage == "end" && run_done
+                    || target.is_some_and(|j| reached(&stages[j].name) && j != i));
+            let edge = match target {
+                Some(j) if j == i + 1 => {
+                    let to = rects[&stages[j].name];
+                    let a = from.center_bottom();
+                    let b = Pos2::new(a.x, to.top());
+                    let b = if (to.center().x - a.x).abs() > 1.0 {
+                        to.center_top()
+                    } else {
+                        b
+                    };
+                    PlanEdge {
+                        label: short(&t.when).map(|l| (a.lerp(b, 0.5), l)),
+                        points: vec![
+                            a,
+                            Pos2::new(a.x, (a.y + b.y) / 2.0),
+                            Pos2::new(b.x, (a.y + b.y) / 2.0),
+                            b,
+                        ],
+                        lit,
+                    }
+                }
+                Some(j) if j == i => {
+                    let a = from.left_center() + Vec2::new(0.0, 10.0);
+                    let b = from.left_center() - Vec2::new(0.0, 10.0);
+                    let x = from.left() - 28.0;
+                    PlanEdge {
+                        points: vec![a, Pos2::new(x, a.y), Pos2::new(x, b.y), b],
+                        label: short(&t.when).map(|l| {
+                            (
+                                Pos2::new(
+                                    x - 10.0 - 3.0 * l.chars().count() as f32,
+                                    from.center().y,
+                                ),
+                                l,
+                            )
+                        }),
+                        lit: false,
+                    }
+                }
+                Some(j) if j < i => {
+                    let to = rects[&stages[j].name];
+                    right_lane += 1.0;
+                    let x = from.right().max(to.right()) + 30.0 + 26.0 * (right_lane - 1.0);
+                    let a = from.right_center();
+                    let b = to.right_center();
+                    PlanEdge {
+                        points: vec![a, Pos2::new(x, a.y), Pos2::new(x, b.y), b],
+                        label: short(&t.when).map(|l| (Pos2::new(x, (a.y + b.y) / 2.0), l)),
+                        lit: false,
+                    }
+                }
+                Some(j) => {
+                    let to = rects[&stages[j].name];
+                    left_lane += 1.0;
+                    let x = from.left().min(to.left()) - 30.0 - 26.0 * (left_lane - 1.0);
+                    let a = from.left_center() + Vec2::new(0.0, 12.0);
+                    let b = to.left_center();
+                    PlanEdge {
+                        points: vec![a, Pos2::new(x, a.y), Pos2::new(x, b.y), b],
+                        label: short(&t.when).map(|l| (Pos2::new(x, (a.y + b.y) / 2.0), l)),
+                        lit,
+                    }
+                }
+                None if t.stage == "end" && i + 1 == stages.len() => {
+                    let a = from.center_bottom();
+                    let b = Pos2::new(end.center().x, end.top());
+                    PlanEdge {
+                        label: short(&t.when).map(|l| (a.lerp(b, 0.5), l)),
+                        points: vec![
+                            a,
+                            Pos2::new(a.x, (a.y + b.y) / 2.0),
+                            Pos2::new(b.x, (a.y + b.y) / 2.0),
+                            b,
+                        ],
+                        lit,
+                    }
+                }
+                None => {
+                    left_lane += 1.0;
+                    let x = from.left() - 30.0 - 26.0 * (left_lane - 1.0);
+                    let a = from.left_center() + Vec2::new(0.0, 12.0);
+                    let b = end.left_center();
+                    PlanEdge {
+                        points: vec![a, Pos2::new(x, a.y), Pos2::new(x, b.y), b],
+                        label: short(&t.when).map(|l| (Pos2::new(x, (a.y + b.y) / 2.0), l)),
+                        lit,
+                    }
+                }
+            };
+            edges.push(edge);
+        }
+    }
+    PlanLayout {
+        rects,
+        start,
+        end,
+        edges,
+    }
+}
+
+fn draw_arrow_path(painter: &egui::Painter, points: &[Pos2], color: Color32) {
+    let stroke = Stroke::new(1.2_f32, color);
+    painter.add(egui::Shape::line(points.to_vec(), stroke));
+    if let [.., a, b] = points {
+        let dir = (*b - *a).normalized();
+        let n = Vec2::new(-dir.y, dir.x);
+        painter.add(egui::Shape::convex_polygon(
+            vec![*b, *b - dir * 6.0 + n * 3.5, *b - dir * 6.0 - n * 3.5],
+            color,
+            Stroke::NONE,
+        ));
+    }
+}
+
+fn label_pill(painter: &egui::Painter, center: Pos2, text: &str, fg: Color32) {
+    let galley = painter.layout_no_wrap(text.to_string(), FontId::monospace(10.0), fg);
+    let rect = Rect::from_center_size(center, galley.size() + Vec2::new(12.0, 6.0));
+    painter.rect(
+        rect,
+        theme::RADIUS_CONTROL,
+        theme::bg_base(),
+        Stroke::new(1.0_f32, theme::border_control()),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.min + Vec2::new(6.0, 3.0), galley, fg);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum StageRun {
+    Structure,
+    Done,
+    Current,
+    Gate,
+    Waiting,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plans_canvas(
+    ui: &mut Ui,
+    app: &mut LocalFactoryApp,
+    factory: &Factory,
+    plan: &str,
+    bp: &BlueprintConfig,
+    stages: &[StageConfig],
+    run: Option<&RunRecord>,
+    plan_runs: &[RunRecord],
+    in_hub: bool,
+) {
+    let follow = in_hub || app.plans_follow;
+    let mut launch = false;
+    column_header(ui, |ui| {
+        ui.label(
+            RichText::new(plan_label(bp, plan))
+                .size(15.0)
+                .color(theme::text_primary()),
+        );
+        mono_badge(
+            ui,
+            if plan == DEFAULT_BLUEPRINT {
+                tr("default")
+            } else {
+                "x-blueprints"
+            },
+            theme::text_secondary(),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if in_hub {
+                return;
+            }
+            launch = ui
+                .add(icon_button("play", "Launch", false).min_size(Vec2::new(0.0, 28.0)))
+                .clicked();
+            let live = plan_runs.iter().any(|r| theme::is_live_status(&r.status));
+            let follow_label = if live {
+                format!("{}  ●", tr("Follow a run"))
+            } else {
+                format!("{} ({})", tr("Follow a run"), plan_runs.len())
+            };
+            if let Some(i) = segment(
+                ui,
+                [&follow_label, tr("Structure")],
+                if follow { 0 } else { 1 },
+            ) {
+                app.plans_follow = i == 0;
+                app.blueprint_stage = None;
+            }
+        });
+    });
+    if launch {
+        new_run_for_plan(app, &factory.name, plan);
+    }
+
+    let entered = run.map(|r| entered_stages(app, &r.id)).unwrap_or_default();
+    let pending_gates: HashMap<String, GateRecord> = run
+        .map(|r| {
+            app.gates
+                .iter()
+                .filter(|g| g.run_id == r.id && g.decision.is_none())
+                .map(|g| (g.stage.clone(), g.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let run_done = run.is_some_and(|r| r.status == "done");
+    let current = run
+        .filter(|r| r.status != "done")
+        .and_then(|r| r.current_stage.clone());
+    let durations = run.map(|r| stage_durations(app, r)).unwrap_or_default();
+    let state_of = |name: &str| -> StageRun {
+        if !follow {
+            StageRun::Structure
+        } else if pending_gates.contains_key(name) {
+            StageRun::Gate
+        } else if current.as_deref() == Some(name) {
+            StageRun::Current
+        } else if run_done || entered.contains(name) {
+            StageRun::Done
+        } else {
+            StageRun::Waiting
+        }
+    };
+
+    if follow {
+        let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.max_rect().width(), 40.0));
+        let mut pick: Option<String> = None;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(Vec2::new(14.0, 0.0)))
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                let label = |r: &RunRecord| {
+                    format!(
+                        "#{}  {}",
+                        short_id(&r.id),
+                        r.branch.as_deref().unwrap_or(&truncate(&r.task, 30))
+                    )
+                };
+                match run {
+                    Some(r) if in_hub => {
+                        ui.label(
+                            RichText::new(label(r))
+                                .font(FontId::monospace(11.5))
+                                .color(theme::text_primary()),
+                        );
+                    }
+                    _ if plan_runs.is_empty() => {
+                        ui.label(theme::caption("No run on this plan yet."));
+                    }
+                    _ => {
+                        ComboBox::from_id_salt("plans_run")
+                            .selected_text(
+                                RichText::new(run.map(label).unwrap_or_default())
+                                    .font(FontId::monospace(11.5)),
+                            )
+                            .width(280.0)
+                            .show_ui(ui, |ui| {
+                                for r in plan_runs {
+                                    let on = run.is_some_and(|x| x.id == r.id);
+                                    let text = format!("{}  · {}", label(r), tr(&r.status));
+                                    if ui.selectable_label(on, text).clicked() {
+                                        pick = Some(r.id.clone());
+                                    }
+                                }
+                            });
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (label, color) in [
+                        ("waiting", theme::status_idle()),
+                        ("gate", theme::amber()),
+                        ("active", theme::text_secondary()),
+                        ("finished", theme::emerald()),
+                    ] {
+                        ui.label(theme::muted(label));
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 3.0, color);
+                        ui.add_space(6.0);
+                    }
+                });
+            },
+        );
+        ui.advance_cursor_after_rect(rect);
+        if let Some(id) = pick {
+            app.selected_run_id = Some(id);
+            app.blueprint_stage = None;
+        }
+    }
+
+    let canvas = Rect::from_min_max(ui.cursor().min, ui.max_rect().max);
+    let key = format!("{}/{plan}", factory.name);
+    let mut scene_rect = app.bp_scene.get(&key).copied().unwrap_or(Rect::ZERO);
+    let offsets = app.bp_node_offsets.get(&key).cloned().unwrap_or_default();
+    let reached = |s: &str| entered.contains(s) || current.as_deref() == Some(s);
+    let layout = layout_plan(bp, stages, &offsets, &reached, run_done);
+    let mut dragged: Vec<(String, Vec2)> = Vec::new();
+    let mut clicked_stage: Option<String> = None;
+    let selected = app.blueprint_stage.clone();
+    ui.scope_builder(egui::UiBuilder::new().max_rect(canvas), |ui| {
+        ui.set_clip_rect(canvas);
+        dotted_grid(ui.painter(), canvas);
+        egui::Scene::new()
+            .zoom_range(0.3..=2.0)
+            .show(ui, &mut scene_rect, |ui| {
+                let painter = ui.painter().clone();
+                let bounds = layout
+                    .rects
+                    .values()
+                    .fold(layout.start.union(layout.end), |acc, r| acc.union(*r))
+                    .expand2(Vec2::new(210.0, 40.0));
+                ui.allocate_rect(bounds, Sense::hover());
+                let edge_color = |lit: bool| {
+                    if follow && lit {
+                        theme::text_primary()
+                    } else if follow {
+                        theme::alpha(theme::text_muted(), 110)
+                    } else {
+                        theme::border_control()
+                    }
+                };
+                for e in &layout.edges {
+                    draw_arrow_path(&painter, &e.points, edge_color(e.lit));
+                }
+                for e in &layout.edges {
+                    if let Some((pos, text)) = &e.label {
+                        label_pill(&painter, *pos, text, theme::text_secondary());
+                    }
+                }
+                for (rect, text, filled) in [
+                    (layout.start, tr("start"), false),
+                    (layout.end, tr("end"), true),
+                ] {
+                    painter.rect(
+                        rect,
+                        theme::RADIUS_CONTROL,
+                        theme::bg_base(),
+                        Stroke::new(1.0_f32, theme::border_control()),
+                        egui::StrokeKind::Inside,
+                    );
+                    let dot = rect.left_center() + Vec2::new(11.0, 0.0);
+                    if filled {
+                        painter.circle_stroke(dot, 2.5, Stroke::new(1.2_f32, theme::text_muted()));
+                    } else {
+                        painter.circle_filled(dot, 2.5, theme::text_muted());
+                    }
+                    painter.text(
+                        dot + Vec2::new(8.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        text,
+                        FontId::monospace(10.5),
+                        theme::text_secondary(),
+                    );
+                }
+                for (i, stage) in stages.iter().enumerate() {
+                    let rect = layout.rects[&stage.name];
+                    let resp = ui.interact(
+                        rect,
+                        Id::new(("plan_node", &key, &stage.name)),
+                        Sense::click_and_drag(),
+                    );
+                    if resp.dragged() {
+                        dragged.push((stage.name.clone(), resp.drag_delta()));
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    }
+                    let state = state_of(&stage.name);
+                    draw_plan_node(
+                        ui,
+                        rect,
+                        stage,
+                        bp,
+                        factory,
+                        i,
+                        state,
+                        selected.as_deref() == Some(stage.name.as_str()),
+                        resp.hovered(),
+                        durations.get(&stage.name).copied(),
+                        pending_gates.get(&stage.name),
+                    );
+                    if resp.has_focus() {
+                        painter.rect_stroke(
+                            rect,
+                            theme::RADIUS_CARD,
+                            Stroke::new(2.0_f32, theme::accent()),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                    resp.widget_info(|| {
+                        WidgetInfo::selected(
+                            WidgetType::SelectableLabel,
+                            true,
+                            selected.as_deref() == Some(stage.name.as_str()),
+                            stage.display_name.as_deref().unwrap_or(&stage.name),
+                        )
+                    });
+                    if resp.clicked() {
+                        clicked_stage = Some(stage.name.clone());
+                    }
+                }
+            });
+    });
     if let Some(s) = clicked_stage {
         app.blueprint_stage = Some(s);
     }
+    if !dragged.is_empty() {
+        let entry = app.bp_node_offsets.entry(key.clone()).or_default();
+        for (name, delta) in dragged {
+            *entry.entry(name).or_default() += delta;
+        }
+    }
 
-    ui.add_space(GAP);
-    if let Some(stage) = app
+    let zoom = if scene_rect.width() > 0.0 {
+        canvas.width() / scene_rect.width()
+    } else {
+        1.0
+    };
+    let bar = Rect::from_min_size(
+        canvas.left_bottom() + Vec2::new(14.0, -44.0),
+        Vec2::new(200.0, 30.0),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(bar)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            Frame::new()
+                .fill(theme::bg_card())
+                .stroke(Stroke::new(1.0_f32, theme::border()))
+                .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                .inner_margin(Margin::symmetric(4, 2))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let flat = |t: &str| {
+                        egui::Button::new(
+                            RichText::new(t).size(12.0).color(theme::text_secondary()),
+                        )
+                        .frame(false)
+                        .min_size(Vec2::new(22.0, 22.0))
+                    };
+                    for (label, factor) in [("−", 1.25), ("", 0.0), ("+", 0.8)] {
+                        if label.is_empty() {
+                            ui.label(
+                                RichText::new(format!("{:.0}%", zoom * 100.0))
+                                    .font(FontId::monospace(11.0))
+                                    .color(theme::text_secondary()),
+                            );
+                            continue;
+                        }
+                        if ui.add(flat(label)).clicked() && scene_rect != Rect::ZERO {
+                            scene_rect = Rect::from_center_size(
+                                scene_rect.center(),
+                                scene_rect.size() * factor,
+                            );
+                        }
+                    }
+                    ui.add_space(4.0);
+                    if ui.add(flat(tr("Fit"))).clicked() {
+                        scene_rect = Rect::ZERO;
+                    }
+                    if ui.add(flat(tr("Reset"))).clicked() {
+                        app.bp_node_offsets.remove(&key);
+                        scene_rect = Rect::ZERO;
+                    }
+                });
+        },
+    );
+    app.bp_scene.insert(key, scene_rect);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_plan_node(
+    ui: &Ui,
+    rect: Rect,
+    stage: &StageConfig,
+    bp: &BlueprintConfig,
+    factory: &Factory,
+    index: usize,
+    state: StageRun,
+    selected: bool,
+    hovered: bool,
+    duration: Option<i64>,
+    gate: Option<&GateRecord>,
+) {
+    let ctx = ui.ctx();
+    let painter = ui.painter();
+    let hover = fx::tween(
+        ctx,
+        Id::new(("plan_node_hover", &stage.name)),
+        if hovered { 1.0 } else { 0.0 },
+        0.15,
+    );
+    let dim = if state == StageRun::Waiting {
+        0.45
+    } else {
+        1.0
+    };
+    let fade = |c: Color32| theme::alpha(c, (255.0 * dim) as u8);
+    let gate_state = state == StageRun::Gate;
+    let fill = if gate_state {
+        theme::lerp_color(theme::bg_card(), theme::amber(), 0.08)
+    } else if selected && state == StageRun::Structure {
+        theme::bg_elevated()
+    } else {
+        theme::lerp_color(theme::bg_card(), theme::bg_card_hover(), hover)
+    };
+    if gate_state {
+        fx::glow(
+            painter,
+            rect,
+            theme::RADIUS_CARD,
+            theme::amber(),
+            0.2 + 0.3 * fx::pulse(ctx, 1.4),
+        );
+    }
+    painter.rect_filled(rect, theme::RADIUS_CARD, fill);
+    let (width, border) = if gate_state {
+        (1.5_f32, theme::amber())
+    } else if selected {
+        (1.5_f32, theme::text_primary())
+    } else if state == StageRun::Current {
+        (1.2_f32, theme::text_secondary())
+    } else {
+        (1.0_f32, fade(theme::border_control()))
+    };
+    painter.rect_stroke(
+        rect,
+        theme::RADIUS_CARD,
+        Stroke::new(width, border),
+        egui::StrokeKind::Inside,
+    );
+
+    let inner = rect.shrink2(Vec2::new(13.0, 11.0));
+    painter.text(
+        inner.left_top(),
+        Align2::LEFT_TOP,
+        format!("{:02}", index + 1),
+        FontId::monospace(10.5),
+        fade(theme::text_muted()),
+    );
+    let right_top = Pos2::new(inner.right(), inner.top() + 6.0);
+    match state {
+        StageRun::Done | StageRun::Current => {
+            let mut x = inner.right();
+            if state == StageRun::Done {
+                let b = Rect::from_center_size(Pos2::new(x - 8.0, right_top.y), Vec2::splat(16.0));
+                painter.rect_stroke(
+                    b,
+                    theme::RADIUS_CONTROL,
+                    Stroke::new(1.0_f32, theme::emerald()),
+                    egui::StrokeKind::Inside,
+                );
+                paint_icon(
+                    ui,
+                    "check",
+                    Rect::from_center_size(b.center(), Vec2::splat(11.0)),
+                    theme::emerald(),
+                );
+                x -= 24.0;
+            } else {
+                fx::status_dot(
+                    ctx,
+                    painter,
+                    Pos2::new(x - 5.0, right_top.y),
+                    theme::text_secondary(),
+                    true,
+                );
+                x -= 16.0;
+            }
+            if let Some(d) = duration {
+                painter.text(
+                    Pos2::new(x, right_top.y),
+                    Align2::RIGHT_CENTER,
+                    format_duration(d),
+                    FontId::monospace(10.5),
+                    theme::text_secondary(),
+                );
+            }
+        }
+        StageRun::Gate => {
+            let name = gate.map(|g| g.gate.as_str()).unwrap_or("gate");
+            let text = match duration {
+                Some(d) => format!(
+                    "{name} · {}",
+                    format_duration(d).split(' ').next().unwrap_or("")
+                ),
+                None => name.to_string(),
+            };
+            gate_badge(painter, right_top, &text, true);
+        }
+        StageRun::Structure | StageRun::Waiting => {
+            if let Some(g) = stage.gates.keys().next() {
+                gate_badge(painter, right_top, g, false);
+            } else {
+                let source = match &stage.prompt_file {
+                    Some(p) => p.to_string_lossy().to_string(),
+                    None => "inline".to_string(),
+                };
+                painter.text(
+                    right_top,
+                    Align2::RIGHT_CENTER,
+                    truncate(&source, 22),
+                    FontId::monospace(10.0),
+                    fade(theme::text_muted()),
+                );
+            }
+        }
+    }
+    painter.text(
+        Pos2::new(inner.left(), inner.top() + 18.0),
+        Align2::LEFT_TOP,
+        truncate(stage.display_name.as_deref().unwrap_or(&stage.name), 24),
+        FontId::proportional(14.5),
+        fade(theme::text_primary()),
+    );
+    let worker = stage
+        .worker
+        .as_deref()
+        .or(bp.worker.as_deref())
+        .unwrap_or("-");
+    let bottom = inner.bottom() - 6.0;
+    let icon_rect =
+        Rect::from_center_size(Pos2::new(inner.left() + 6.0, bottom), Vec2::splat(12.0));
+    paint_icon(ui, "bot", icon_rect, fade(theme::text_muted()));
+    painter.text(
+        Pos2::new(inner.left() + 17.0, bottom),
+        Align2::LEFT_CENTER,
+        worker,
+        FontId::proportional(11.5),
+        fade(theme::text_secondary()),
+    );
+    painter.text(
+        Pos2::new(inner.right(), bottom),
+        Align2::RIGHT_CENTER,
+        stage_model_label(stage, bp, factory),
+        FontId::monospace(10.5),
+        fade(theme::text_muted()),
+    );
+}
+
+fn gate_badge(painter: &egui::Painter, right_center: Pos2, text: &str, strong: bool) {
+    let galley = painter.layout_no_wrap(text.to_string(), FontId::monospace(10.0), theme::amber());
+    let rect = Rect::from_min_size(
+        Pos2::new(
+            right_center.x - galley.size().x - 24.0,
+            right_center.y - 9.0,
+        ),
+        Vec2::new(galley.size().x + 24.0, 18.0),
+    );
+    painter.rect(
+        rect,
+        theme::RADIUS_CONTROL,
+        theme::alpha(theme::amber(), if strong { 30 } else { 16 }),
+        Stroke::new(
+            1.0_f32,
+            theme::alpha(theme::amber(), if strong { 200 } else { 90 }),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    diamond(
+        painter,
+        rect.left_center() + Vec2::new(9.0, 0.0),
+        3.5,
+        theme::amber(),
+    );
+    painter.galley(
+        rect.min + Vec2::new(17.0, 9.0 - galley.size().y / 2.0),
+        galley,
+        theme::amber(),
+    );
+}
+
+fn inspector_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
+fn kv_row(ui: &mut Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(tr(label))
+                .size(12.0)
+                .color(theme::text_secondary()),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new(value)
+                    .font(FontId::monospace(11.5))
+                    .color(theme::text_primary()),
+            );
+        });
+    });
+}
+
+/// A full-width row button: icon, label, right detail. Returns true when clicked.
+fn link_row(ui: &mut Ui, icon_name: &str, label: &str, detail: &str, mono: bool) -> bool {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+    let p = ui.painter();
+    p.rect(
+        rect,
+        theme::RADIUS_CONTROL,
+        if resp.hovered() {
+            theme::bg_elevated()
+        } else {
+            theme::bg_card()
+        },
+        Stroke::new(1.0_f32, theme::border()),
+        egui::StrokeKind::Inside,
+    );
+    paint_icon(
+        ui,
+        icon_name,
+        Rect::from_center_size(rect.left_center() + Vec2::new(16.0, 0.0), Vec2::splat(13.0)),
+        theme::text_secondary(),
+    );
+    p.text(
+        rect.left_center() + Vec2::new(30.0, 0.0),
+        Align2::LEFT_CENTER,
+        label,
+        if mono {
+            FontId::monospace(11.5)
+        } else {
+            FontId::proportional(12.5)
+        },
+        theme::text_primary(),
+    );
+    p.text(
+        rect.right_center() - Vec2::new(10.0, 0.0),
+        Align2::RIGHT_CENTER,
+        detail,
+        FontId::proportional(11.0),
+        theme::text_muted(),
+    );
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    resp.clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plans_inspector(
+    ui: &mut Ui,
+    app: &mut LocalFactoryApp,
+    factory: &Factory,
+    plan: &str,
+    bp: &BlueprintConfig,
+    stages: &[StageConfig],
+    run: Option<&RunRecord>,
+    follow: bool,
+) {
+    let Some(stage) = app
         .blueprint_stage
         .as_ref()
         .and_then(|s| bp.stages.get(s))
         .cloned()
-    {
-        let edit = ScrollArea::vertical()
-            .id_salt("bp_details")
+    else {
+        return;
+    };
+    let index = stages
+        .iter()
+        .position(|s| s.name == stage.name)
+        .unwrap_or(0);
+    let gate = run.and_then(|r| {
+        app.gates
+            .iter()
+            .find(|g| g.run_id == r.id && g.stage == stage.name && g.decision.is_none())
+            .cloned()
+    });
+    let state = match run {
+        _ if !follow => StageRun::Structure,
+        None => StageRun::Waiting,
+        Some(r) => {
+            if gate.is_some() {
+                StageRun::Gate
+            } else if r.status != "done" && r.current_stage.as_deref() == Some(stage.name.as_str())
+            {
+                StageRun::Current
+            } else if r.status == "done" || entered_stages(app, &r.id).contains(&stage.name) {
+                StageRun::Done
+            } else {
+                StageRun::Waiting
+            }
+        }
+    };
+
+    let mut open_editor = false;
+    column_header(ui, |ui| {
+        ui.label(
+            RichText::new(format!("{:02}", index + 1))
+                .font(FontId::monospace(11.0))
+                .color(theme::text_muted()),
+        );
+        ui.label(
+            RichText::new(stage.display_name.as_deref().unwrap_or(&stage.name))
+                .size(15.0)
+                .color(theme::text_primary()),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match state {
+            StageRun::Structure => {
+                open_editor = ui
+                    .add(icon_button("pencil", "Edit", false).min_size(Vec2::new(0.0, 26.0)))
+                    .clicked();
+            }
+            StageRun::Gate => theme::badge_pill(
+                ui,
+                &format!("◆ {}", tr("Pending")),
+                theme::amber(),
+                theme::alpha(theme::amber(), 28),
+            ),
+            StageRun::Current => theme::status_pill(ui, "working"),
+            StageRun::Done => theme::status_pill(ui, "done"),
+            StageRun::Waiting => theme::status_pill(ui, "pending"),
+        });
+    });
+    if open_editor {
+        let rel = stage
+            .prompt_file
+            .clone()
+            .unwrap_or_else(|| stage.source_file.clone());
+        open_factory_file(app, factory, &rel);
+        return;
+    }
+
+    let mut model_edit: Option<String> = None;
+    let mut gate_action: Option<(String, &'static str, Option<String>)> = None;
+    let mut goto: Option<RunHubTab> = None;
+    let body = Rect::from_min_max(ui.cursor().min, ui.max_rect().max);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+        ScrollArea::vertical()
+            .id_salt("plan_inspector")
             .auto_shrink([false; 2])
-            .show(ui, |ui| stage_details(ui, &stage, &bp, &factory))
-            .inner;
-        if let Some(model) = edit.model {
-            let key = match shown.as_deref() {
-                None | Some(DEFAULT_BLUEPRINT) => "blueprint".to_string(),
-                Some(n) => format!("x-blueprints.{n}"),
-            };
-            app.set_stage_model(
-                &factory_name,
-                &format!("{key}.stages.{}", stage.name),
-                &stage,
-                &model,
-            );
-        }
-        if edit.open {
-            let rel = stage
-                .prompt_file
-                .clone()
-                .unwrap_or_else(|| stage.source_file.clone());
-            app.selected_factory_name = Some(factory_name.clone());
-            app.selected_tab = NavTab::Editor;
-            app.editor_sync_root(&factory.root);
-            app.editor_open(factory.root.join(rel));
-        }
+            .show(ui, |ui| {
+                Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    if follow {
+                        if let (Some(g), Some(r)) = (&gate, run) {
+                            gate_action = gate_card(ui, app, g, r);
+                            ui.add_space(4.0);
+                        }
+                        if let Some(r) = run {
+                            run_stage_section(ui, &stage, bp, factory, r);
+                            ui.add_space(4.0);
+                            section_label(ui, "Quick run access");
+                            if link_row(
+                                ui,
+                                "square-terminal",
+                                tr("Open the terminal session"),
+                                "↗",
+                                false,
+                            ) {
+                                goto = Some(RunHubTab::Terminal);
+                            }
+                            if link_row(
+                                ui,
+                                "git-compare",
+                                tr("Inspect the branch on GitHub"),
+                                "↗",
+                                false,
+                            ) {
+                                goto = Some(RunHubTab::Pr);
+                            }
+                            ui.add_space(4.0);
+                        }
+                        transitions_section(ui, &stage, stages, index, "Possible next steps");
+                        return;
+                    }
+                    structure_sections(ui, &stage, bp, factory, plan, &mut model_edit);
+                    transitions_section(ui, &stage, stages, index, "Transitions");
+                });
+            });
+    });
+
+    if let Some(model) = model_edit {
+        app.set_stage_model(
+            &factory.name,
+            &format!("{}.stages.{}", plan_yaml_key(plan), stage.name),
+            &stage,
+            &model,
+        );
+    }
+    if let Some((id, decision, feedback)) = gate_action {
+        app.gate_feedback.remove(&id);
+        app.resolve_gate(id, decision, feedback);
+    }
+    if let (Some(tab), Some(r)) = (goto, run) {
+        let id = r.id.clone();
+        open_run_hub(app, &id);
+        app.run_hub_tab = tab;
     }
 }
 
-fn legend(ui: &mut Ui, factory: &str, run: Option<&RunRecord>) {
-    Frame::new()
-        .inner_margin(Margin::symmetric(18, 14))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                avatar(ui.painter(), rect.center(), 11.0, factory);
-                ui.label(RichText::new(factory).size(14.0));
-                if let Some(r) = run {
-                    ui.label(theme::muted(&format!("· {}", truncate(&r.task, 60))));
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    for (label, color) in [
-                        ("pending", theme::status_idle()),
-                        ("gate", theme::amber()),
-                        ("done", theme::emerald()),
-                        ("active", theme::accent()),
-                    ] {
-                        ui.label(theme::muted(label));
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 4.0, color);
-                        ui.add_space(6.0);
-                    }
-                });
+fn structure_sections(
+    ui: &mut Ui,
+    stage: &StageConfig,
+    bp: &BlueprintConfig,
+    factory: &Factory,
+    plan: &str,
+    model_edit: &mut Option<String>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("{}.stages.{}", plan_yaml_key(plan), stage.name))
+                .font(FontId::monospace(10.5))
+                .color(theme::text_muted()),
+        );
+        if let Some(file) = &stage.prompt_file {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                mono_badge(ui, &file.to_string_lossy(), theme::text_secondary());
+            });
+        }
+    });
+    inspector_card(ui, |ui| {
+        let worker = stage.worker.as_deref().or(bp.worker.as_deref());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tr("Worker"))
+                    .size(12.0)
+                    .color(theme::text_secondary()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(worker.unwrap_or("-"))
+                        .size(12.5)
+                        .color(theme::text_primary()),
+                );
+                icon(ui, "bot", 13.0, theme::text_secondary());
             });
         });
+        divider(ui);
+        let inherited = worker
+            .and_then(|w| factory.workers.get(w))
+            .and_then(|w| w.model.as_deref())
+            .or_else(|| {
+                factory
+                    .worker_defaults
+                    .as_ref()
+                    .and_then(|d| d.model.as_deref())
+            })
+            .unwrap_or(tr("CLI default"))
+            .to_string();
+        let current = stage.model().unwrap_or("").to_string();
+        let inherit_label = trf("Inherited ({})", &[&inherited]);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tr("Model"))
+                    .size(12.0)
+                    .color(theme::text_secondary()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ComboBox::from_id_salt(("stage_model", &stage.name))
+                    .selected_text(
+                        RichText::new(truncate(
+                            if current.is_empty() {
+                                &inherited
+                            } else {
+                                &current
+                            },
+                            16,
+                        ))
+                        .font(FontId::monospace(11.5)),
+                    )
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(current.is_empty(), &inherit_label)
+                            .clicked()
+                            && !current.is_empty()
+                        {
+                            *model_edit = Some(String::new());
+                        }
+                        for (id, label) in harness::CLAUDE_MODELS {
+                            if ui.selectable_label(current == id, tr(label)).clicked()
+                                && current != id
+                            {
+                                *model_edit = Some(id.to_string());
+                            }
+                        }
+                    });
+            });
+        });
+        ui.label(
+            RichText::new(tr(
+                "A launch profile with its own model still takes precedence.",
+            ))
+            .size(11.0)
+            .color(theme::text_muted()),
+        );
+    });
+
+    ui.add_space(4.0);
+    let prompt = stage.prompt.as_deref().unwrap_or(tr("(no prompt)"));
+    ui.horizontal(|ui| {
+        section_label(ui, "Prompt");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let detail = if stage.prompt_file.is_some() {
+                trf("{} lines", &[&prompt.lines().count()])
+            } else {
+                "inline".to_string()
+            };
+            ui.label(
+                RichText::new(detail)
+                    .font(FontId::monospace(10.5))
+                    .color(theme::text_muted()),
+            );
+        });
+    });
+    inspector_card(ui, |ui| {
+        let shown: String = prompt.lines().take(14).collect::<Vec<_>>().join("\n");
+        ui.label(
+            RichText::new(shown)
+                .font(FontId::monospace(11.5))
+                .color(theme::text_primary()),
+        );
+    });
+
+    ui.add_space(4.0);
+    if stage.gates.is_empty() {
+        section_label(ui, "Gates");
+        ui.label(theme::caption("No gate on this stage."));
+    } else {
+        section_label(ui, "Gate");
+        for (name, g) in &stage.gates {
+            inspector_card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    diamond_icon(ui, theme::amber());
+                    ui.label(
+                        RichText::new(name)
+                            .font(FontId::monospace(11.5))
+                            .color(theme::amber()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(theme::muted(
+                            g.when
+                                .as_deref()
+                                .map(|w| truncate(w, 24))
+                                .as_deref()
+                                .unwrap_or(tr("Always")),
+                        ));
+                    });
+                });
+                if let Some(p) = &g.prompt {
+                    ui.label(
+                        RichText::new(truncate(p, 160))
+                            .size(12.0)
+                            .color(theme::text_secondary()),
+                    );
+                }
+            });
+        }
+    }
+
+    match (&stage.inputs, &stage.outputs) {
+        (Some(i), Some(o)) => {
+            ui.add_space(4.0);
+            section_label(ui, "Inputs / outputs");
+            inspector_card(ui, |ui| {
+                ui.label(theme::muted("Input"));
+                ui.label(RichText::new(i.as_vec().join("\n")).size(12.0));
+                divider(ui);
+                ui.label(theme::muted("Output"));
+                ui.label(RichText::new(o.as_vec().join("\n")).size(12.0));
+            });
+        }
+        (Some(v), None) | (None, Some(v)) => {
+            ui.add_space(4.0);
+            section_label(
+                ui,
+                if stage.inputs.is_some() {
+                    "Inputs"
+                } else {
+                    "Outputs"
+                },
+            );
+            ui.label(
+                RichText::new(v.as_vec().join("\n"))
+                    .size(12.0)
+                    .color(theme::text_secondary()),
+            );
+        }
+        (None, None) => {}
+    }
+    ui.add_space(4.0);
+}
+
+fn transitions_section(
+    ui: &mut Ui,
+    stage: &StageConfig,
+    stages: &[StageConfig],
+    index: usize,
+    title: &str,
+) {
+    if stage.transitions.is_empty() {
+        return;
+    }
+    section_label(ui, title);
+    for t in &stage.transitions {
+        let back = stages
+            .iter()
+            .position(|s| s.name == t.stage)
+            .is_some_and(|j| j <= index);
+        let when = t
+            .when
+            .as_deref()
+            .map(|w| truncate(w, 26))
+            .unwrap_or_else(|| tr("Always").to_string());
+        link_row(
+            ui,
+            if back { "rotate-ccw" } else { "arrow-right" },
+            &t.stage,
+            &when,
+            true,
+        );
+    }
+}
+
+fn gate_card(
+    ui: &mut Ui,
+    app: &mut LocalFactoryApp,
+    gate: &GateRecord,
+    run: &RunRecord,
+) -> Option<(String, &'static str, Option<String>)> {
+    let mut action = None;
+    Frame::new()
+        .fill(theme::lerp_color(theme::bg_card(), theme::amber(), 0.05))
+        .stroke(Stroke::new(1.0_f32, theme::alpha(theme::amber(), 200)))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                diamond_icon(ui, theme::amber());
+                ui.label(
+                    RichText::new(&gate.gate)
+                        .font(FontId::monospace(11.5))
+                        .color(theme::amber()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(theme::muted(&theme::time_ago(&gate.requested_at)));
+                });
+            });
+            ui.label(
+                RichText::new(&gate.summary)
+                    .size(12.5)
+                    .color(theme::text_primary()),
+            );
+            let fb = app.gate_feedback.entry(gate.id.clone()).or_default();
+            ui.add(
+                TextEdit::multiline(fb)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .margin(Margin::symmetric(8, 6))
+                    .hint_text(tr("Note or revision request (optional)...")),
+            );
+            let fb = fb.clone();
+            ui.columns(2, |cols| {
+                let w = cols[0].available_width();
+                if cols[0]
+                    .add_sized(Vec2::new(w, 30.0), icon_button("check", "Approve", true))
+                    .clicked()
+                {
+                    action = Some((gate.id.clone(), "approved", Some(fb.clone())));
+                }
+                let w = cols[1].available_width();
+                if cols[1]
+                    .add_sized(Vec2::new(w, 30.0), theme::ghost_button("Revise"))
+                    .clicked()
+                {
+                    action = Some((gate.id.clone(), "revise", Some(fb.clone())));
+                }
+            });
+        });
+    let _ = run;
+    action
+}
+
+fn run_stage_section(
+    ui: &mut Ui,
+    stage: &StageConfig,
+    bp: &BlueprintConfig,
+    factory: &Factory,
+    run: &RunRecord,
+) {
+    inspector_card(ui, |ui| {
+        section_label(ui, "Stage execution");
+        kv_row(
+            ui,
+            "Worker",
+            stage
+                .worker
+                .as_deref()
+                .or(bp.worker.as_deref())
+                .unwrap_or("-"),
+        );
+        kv_row(ui, "Model", &stage_model_label(stage, bp, factory));
+        kv_row(
+            ui,
+            "Tokens / cost",
+            &format!(
+                "{} · {}",
+                theme::format_compact_int(run.tokens_in + run.tokens_out),
+                theme::format_cost(run.cost_usd)
+            ),
+        );
+        kv_row(
+            ui,
+            "Branch",
+            &truncate(run.branch.as_deref().unwrap_or("-"), 22),
+        );
+    });
 }
 
 /// Dots are anchored to the scene origin so they pan with the content; the step doubles
@@ -2692,134 +4932,6 @@ fn dotted_grid(painter: &egui::Painter, rect: Rect) {
             x += step;
         }
         y += step;
-    }
-}
-
-fn layout_nodes(canvas: Rect, stages: &[StageConfig], node: Vec2, gap: f32) -> NodeLayout {
-    let cy = canvas.top() + 160.0;
-    let start = Pos2::new(canvas.left() + 36.0, cy);
-    let mut rects = HashMap::new();
-    let mut x = start.x + 46.0;
-    for s in stages {
-        rects.insert(
-            s.name.clone(),
-            Rect::from_min_size(Pos2::new(x, cy - node.y / 2.0), node),
-        );
-        x += node.x + gap;
-    }
-    let end = Pos2::new(x - gap + 46.0, cy);
-    NodeLayout { rects, start, end }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_edges(
-    ctx: &egui::Context,
-    painter: &egui::Painter,
-    bp: &BlueprintConfig,
-    stages: &[StageConfig],
-    layout: &NodeLayout,
-    entered: &HashSet<String>,
-    current: Option<&str>,
-    run_done: bool,
-) {
-    let t = fx::time(ctx);
-    let index: HashMap<&str, usize> = stages
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.name.as_str(), i))
-        .collect();
-    let reached = |s: &str| entered.contains(s) || current == Some(s);
-
-    painter.circle_filled(layout.start, 9.0, theme::bg_elevated());
-    painter.circle_stroke(layout.start, 9.0, Stroke::new(1.5_f32, theme::text_muted()));
-    painter.text(
-        layout.start + Vec2::new(0.0, 22.0),
-        Align2::CENTER_CENTER,
-        tr("start"),
-        FontId::proportional(11.0),
-        theme::text_muted(),
-    );
-    let end_color = if run_done {
-        theme::emerald()
-    } else {
-        theme::text_muted()
-    };
-    painter.circle_filled(layout.end, 9.0, theme::bg_elevated());
-    painter.circle_stroke(layout.end, 9.0, Stroke::new(1.5_f32, end_color));
-    painter.circle_filled(layout.end, 4.0, end_color);
-    painter.text(
-        layout.end + Vec2::new(0.0, 22.0),
-        Align2::CENTER_CENTER,
-        tr("end"),
-        FontId::proportional(11.0),
-        theme::text_muted(),
-    );
-
-    if let Some(first) = bp.start.as_deref().and_then(|s| layout.rects.get(s)) {
-        let from = layout.start + Vec2::new(10.0, 0.0);
-        let to = first.left_center();
-        let active = current == bp.start.as_deref() && !run_done;
-        let traversed = bp.start.as_deref().is_some_and(reached) || run_done;
-        let color = if active || traversed {
-            theme::accent()
-        } else {
-            theme::border()
-        };
-        fx::edge(painter, straight(from, to), color, 1.6, active.then_some(t));
-    }
-
-    for (i, stage) in stages.iter().enumerate() {
-        let from_rect = layout.rects[&stage.name];
-        for tr in &stage.transitions {
-            let target_idx = index.get(tr.stage.as_str()).copied();
-            let to_rect = target_idx.map(|j| layout.rects[&stages[j].name]);
-            let into_current = current == Some(tr.stage.as_str())
-                && reached(&stage.name)
-                && tr.stage != stage.name;
-            let traversed = reached(&stage.name)
-                && (tr.stage == "end" && run_done
-                    || target_idx.is_some_and(|_| entered.contains(&tr.stage)));
-            let color = if into_current || traversed {
-                theme::accent()
-            } else {
-                theme::alpha(theme::text_muted(), 120)
-            };
-            let flow = into_current.then_some(t);
-
-            let points = match (target_idx, to_rect) {
-                (Some(j), Some(to)) if j == i + 1 => {
-                    straight(from_rect.right_center(), to.left_center())
-                }
-                (Some(j), Some(to)) if j > i => arc(
-                    from_rect.center_top(),
-                    to.center_top(),
-                    -60.0 - 14.0 * (j - i) as f32,
-                ),
-                (Some(j), Some(_)) if j == i => {
-                    let b = from_rect.center_bottom();
-                    [
-                        b + Vec2::new(-26.0, 0.0),
-                        b + Vec2::new(-46.0, 64.0),
-                        b + Vec2::new(46.0, 64.0),
-                        b + Vec2::new(26.0, 2.0),
-                    ]
-                }
-                (Some(j), Some(to)) => arc(
-                    from_rect.center_bottom() + Vec2::new(-14.0, 0.0),
-                    to.center_bottom() + Vec2::new(14.0, 2.0),
-                    54.0 + 16.0 * (i - j) as f32,
-                ),
-                _ if i + 1 == stages.len() => {
-                    straight(from_rect.right_center(), layout.end - Vec2::new(10.0, 0.0))
-                }
-                _ => arc(
-                    from_rect.center_top(),
-                    layout.end - Vec2::new(0.0, 10.0),
-                    -70.0,
-                ),
-            };
-            fx::edge(painter, points, color, 1.6, flow);
-        }
     }
 }
 
@@ -2857,307 +4969,251 @@ fn flow_order(bp: &BlueprintConfig) -> Vec<&StageConfig> {
     out
 }
 
-fn straight(a: Pos2, b: Pos2) -> [Pos2; 4] {
-    let dx = (b.x - a.x) * 0.45;
-    [a, a + Vec2::new(dx, 0.0), b - Vec2::new(dx, 0.0), b]
+// Run hub
+
+const EMBEDDED: &str = "embedded_view";
+
+fn is_embedded(ui: &Ui) -> bool {
+    ui.ctx()
+        .data(|d| d.get_temp::<bool>(Id::new(EMBEDDED)))
+        .unwrap_or(false)
 }
 
-fn arc(a: Pos2, b: Pos2, lift: f32) -> [Pos2; 4] {
-    [a, a + Vec2::new(0.0, lift), b + Vec2::new(0.0, lift), b]
-}
-
-struct NodeState {
-    current: bool,
-    done: bool,
-    selected: bool,
-    gate_pending: bool,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_node(
-    ctx: &egui::Context,
-    painter: &egui::Painter,
-    rect: Rect,
-    stage: &StageConfig,
-    bp: &BlueprintConfig,
-    index: usize,
-    state: &NodeState,
-    hovered: bool,
-) {
-    let appear = fx::reveal(
-        ctx,
-        Id::new(("bp_node_in", &stage.name)),
-        0.45 + 0.12 * index as f32,
-    );
-    let rect = rect.translate(Vec2::new(0.0, (1.0 - appear) * 14.0));
-    let hover = fx::tween(
-        ctx,
-        Id::new(("bp_node_hover", &stage.name)),
-        if hovered { 1.0 } else { 0.0 },
-        0.18,
-    );
-
-    let accent = if state.current {
-        theme::accent()
-    } else if state.done {
-        theme::emerald()
-    } else {
-        theme::border()
-    };
-    if state.gate_pending {
-        fx::glow(
-            painter,
-            rect,
-            14,
-            theme::amber(),
-            0.3 + 0.5 * fx::pulse(ctx, 1.2),
-        );
-    } else if state.current {
-        fx::glow(
-            painter,
-            rect,
-            14,
-            theme::accent(),
-            0.3 + 0.5 * fx::pulse(ctx, 1.8),
-        );
-    }
-    let fill = if state.current {
-        theme::lerp_color(theme::bg_card(), theme::accent(), 0.10)
-    } else {
-        theme::lerp_color(theme::bg_elevated(), theme::bg_card_hover(), hover)
-    };
-    painter.rect_filled(
-        rect,
-        theme::RADIUS_CARD,
-        theme::alpha(fill, (255.0 * appear) as u8),
-    );
-    let border = if state.selected {
-        theme::text_secondary()
-    } else {
-        accent
-    };
-    painter.rect_stroke(
-        rect,
-        theme::RADIUS_CARD,
-        Stroke::new(
-            if state.current || state.selected {
-                1.5_f32
-            } else {
-                1.0_f32
-            },
-            border,
-        ),
-        egui::StrokeKind::Inside,
-    );
-
-    let inner = rect.shrink(14.0);
-    painter.text(
-        inner.left_top(),
-        Align2::LEFT_TOP,
-        format!("{:02}", index + 1),
-        FontId::monospace(11.0),
-        theme::text_muted(),
-    );
-    let badge_center = Pos2::new(inner.right() - 8.0, inner.top() + 7.0);
-    if state.done {
-        painter.circle_filled(badge_center, 9.0, theme::alpha(theme::emerald(), 40));
-        painter.text(
-            badge_center,
-            Align2::CENTER_CENTER,
-            "✔",
-            FontId::proportional(11.0),
-            theme::emerald(),
-        );
-    } else if state.current {
-        fx::status_dot(ctx, painter, badge_center, theme::accent(), true);
-    }
-    painter.text(
-        Pos2::new(inner.left(), inner.top() + 22.0),
-        Align2::LEFT_TOP,
-        truncate(stage.display_name.as_deref().unwrap_or(&stage.name), 18),
-        FontId::proportional(15.5),
-        theme::text_primary(),
-    );
-    let worker = stage
-        .worker
+fn render_run_hub(ui: &mut Ui, app: &mut LocalFactoryApp) {
+    let Some(run) = app
+        .selected_run_id
         .as_deref()
-        .or(bp.worker.as_deref())
-        .unwrap_or("-");
-    painter.circle_stroke(
-        Pos2::new(inner.left() + 4.0, inner.bottom() - 7.0),
-        3.5,
-        Stroke::new(1.2_f32, theme::text_muted()),
-    );
-    painter.text(
-        Pos2::new(inner.left() + 13.0, inner.bottom()),
-        Align2::LEFT_BOTTOM,
-        worker,
-        FontId::proportional(11.5),
-        theme::text_secondary(),
-    );
-    if !stage.gates.is_empty() {
-        let c = Pos2::new(inner.right() - 6.0, inner.bottom() - 6.0);
-        diamond(painter, c, 6.0, theme::amber());
-        if stage.gates.len() > 1 {
-            painter.text(
-                c - Vec2::new(12.0, 0.0),
-                Align2::RIGHT_CENTER,
-                stage.gates.len().to_string(),
-                FontId::proportional(11.0),
-                theme::amber(),
-            );
-        }
-    }
-}
-
-struct StageEdit {
-    open: bool,
-    /// New `x-model`; empty removes it.
-    model: Option<String>,
-}
-
-fn stage_details(
-    ui: &mut Ui,
-    stage: &StageConfig,
-    bp: &BlueprintConfig,
-    factory: &Factory,
-) -> StageEdit {
-    let mut edit = StageEdit {
-        open: false,
-        model: None,
+        .and_then(|id| app.run_by_id(id))
+        .cloned()
+    else {
+        empty_state(ui, "No run selected", "Pick a run on the dashboard.");
+        return;
     };
-    let w = ui.available_width();
-    let left = (w - GAP) * 0.58;
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        ui.allocate_ui_with_layout(Vec2::new(left, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(left);
-            theme::section_card(ui, None, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(theme::card_title(
-                        stage.display_name.as_deref().unwrap_or(&stage.name),
-                    ));
-                    ui.label(theme::muted(&stage.name));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        edit.open = ui.add(theme::ghost_button("Edit")).clicked();
-                    });
-                });
-                if let Some(d) = &stage.description {
-                    ui.label(theme::caption(d));
-                }
-                ui.add_space(8.0);
-                ui.label(theme::muted("Prompt"));
-                theme::inset_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(stage.prompt.as_deref().unwrap_or(tr("(no prompt)")))
-                            .font(FontId::monospace(13.0))
+    let plan = run_plan(&run);
+    let bp = app
+        .load_factory_on_demand(&run.factory_name)
+        .and_then(|f| f.blueprint_named(Some(&plan)).cloned());
+    let stage_total = bp.as_ref().map(|b| b.stages.len()).unwrap_or(0);
+    let reached = entered_stages(app, &run.id)
+        .iter()
+        .filter(|s| bp.as_ref().is_some_and(|b| b.stages.contains_key(*s)))
+        .count();
+    let plan_name = bp
+        .as_ref()
+        .map(|b| plan_label(b, &plan))
+        .unwrap_or_else(|| plan.clone());
+    let pending: Vec<GateRecord> = app
+        .gates
+        .iter()
+        .filter(|g| g.run_id == run.id && g.decision.is_none())
+        .cloned()
+        .collect();
+    let pr = run.branch.as_deref().and_then(|b| {
+        app.github
+            .iter()
+            .filter(|(k, _)| k.starts_with(&run.factory_name))
+            .filter_map(|(_, s)| s.as_ref().ok())
+            .flat_map(|s| s.prs.iter())
+            .find(|p| p.head == b)
+            .map(|p| p.number)
+    });
+    let has_scores = !app.scores_for_run(&run.id).is_empty();
+
+    let mut back = false;
+    theme::card_frame()
+        .inner_margin(Margin::same(0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            Frame::new()
+                .inner_margin(Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("#{}", short_id(&run.id)))
+                                .font(FontId::monospace(13.0))
+                                .color(theme::text_primary()),
+                        );
+                        ui.label(
+                            RichText::new(
+                                run.branch.as_deref().unwrap_or(&truncate(&run.task, 40)),
+                            )
+                            .size(13.0)
                             .color(theme::text_primary()),
-                    );
-                });
-            });
-        });
-        ui.allocate_ui_with_layout(
-            Vec2::new(w - left - GAP, 0.0),
-            Layout::top_down(Align::Min),
-            |ui| {
-                ui.set_width(w - left - GAP);
-                theme::section_card(ui, None, |ui| {
-                    let worker = stage.worker.as_deref().or(bp.worker.as_deref());
-                    detail_row(ui, "Worker", worker.unwrap_or("-"));
-                    ui.label(theme::muted("Model"));
-                    let inherited = worker
-                        .and_then(|w| factory.workers.get(w))
-                        .and_then(|w| w.model.as_deref())
-                        .or_else(|| {
-                            factory
-                                .worker_defaults
-                                .as_ref()
-                                .and_then(|d| d.model.as_deref())
-                        })
-                        .unwrap_or(tr("CLI default"))
-                        .to_string();
-                    let current = stage.model().unwrap_or("").to_string();
-                    let inherit_label = trf("Inherited ({})", &[&inherited]);
-                    ComboBox::from_id_salt(("stage_model", &stage.name))
-                        .selected_text(if current.is_empty() {
-                            inherit_label.clone()
-                        } else {
-                            current.clone()
-                        })
-                        .width(ui.available_width().min(260.0))
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(current.is_empty(), &inherit_label)
-                                .clicked()
-                                && !current.is_empty()
-                            {
-                                edit.model = Some(String::new());
-                            }
-                            for (id, label) in harness::CLAUDE_MODELS {
-                                if ui.selectable_label(current == id, tr(label)).clicked()
-                                    && current != id
-                                {
-                                    edit.model = Some(id.to_string());
-                                }
+                        );
+                        mono_badge(
+                            ui,
+                            &format!("{} / {plan_name}", run.factory_name),
+                            theme::text_muted(),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if let Some(g) = pending.first() {
+                                theme::badge_pill(
+                                    ui,
+                                    &format!("◆ Gate · {}", g.stage),
+                                    theme::amber(),
+                                    theme::alpha(theme::amber(), 28),
+                                );
+                            } else {
+                                theme::status_pill(ui, &run.status);
                             }
                         });
-                    ui.label(theme::caption(
-                        "A launch profile with its own model still takes precedence.",
-                    ));
-                    ui.add_space(4.0);
-                    if let Some(i) = &stage.inputs {
-                        detail_row(ui, "Inputs", &i.as_vec().join("\n"));
-                    }
-                    if let Some(o) = &stage.outputs {
-                        detail_row(ui, "Outputs", &o.as_vec().join("\n"));
-                    }
-                    if !stage.gates.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(theme::muted("Gates"));
-                        for (name, g) in &stage.gates {
-                            ui.horizontal_wrapped(|ui| {
-                                diamond_icon(ui, theme::amber());
-                                ui.label(RichText::new(name).size(12.5).color(theme::amber()));
-                            });
-                            if let Some(w) = &g.when {
-                                ui.label(theme::caption(w));
-                            }
-                        }
-                    }
-                    if !stage.transitions.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(theme::muted("Transitions"));
-                        for tr in &stage.transitions {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(format!("→ {}", tr.stage))
-                                        .size(12.5)
-                                        .color(theme::accent()),
-                                );
-                            });
-                            if let Some(w) = &tr.when {
-                                ui.label(theme::caption(w));
-                            }
-                        }
-                    }
+                    });
                 });
-            },
-        );
-    });
-    edit
+            divider(ui);
+            Frame::new()
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let graph = format!("{} ({reached}/{stage_total})", tr("Graph"));
+                        let gates = format!("{} ({})", tr("Gates"), pending.len());
+                        let pr_label = pr
+                            .map(|n| format!("PR #{n}"))
+                            .unwrap_or_else(|| "GitHub".to_string());
+                        let tabs = [
+                            (RunHubTab::Terminal, tr("Terminal").to_string(), None),
+                            (RunHubTab::Graph, graph, None),
+                            (
+                                RunHubTab::Gates,
+                                gates,
+                                (!pending.is_empty()).then_some(theme::amber()),
+                            ),
+                            (
+                                RunHubTab::Scores,
+                                tr("Scores").to_string(),
+                                (!has_scores).then_some(theme::text_muted()),
+                            ),
+                            (RunHubTab::Pr, pr_label, None),
+                        ];
+                        for (tab, label, color) in tabs {
+                            let on = app.run_hub_tab == tab;
+                            let b = egui::Button::new(RichText::new(label).size(12.5).color(
+                                color.unwrap_or(if on {
+                                    theme::text_primary()
+                                } else {
+                                    theme::text_secondary()
+                                }),
+                            ))
+                            .fill(if on {
+                                theme::bg_elevated()
+                            } else {
+                                Color32::TRANSPARENT
+                            })
+                            .stroke(if on {
+                                Stroke::new(1.0_f32, theme::border_control())
+                            } else {
+                                Stroke::NONE
+                            })
+                            .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                            .min_size(Vec2::new(0.0, 26.0));
+                            if ui.add(b).clicked() {
+                                app.run_hub_tab = tab;
+                            }
+                        }
+                    });
+                });
+            divider(ui);
+            Frame::new()
+                .inner_margin(Margin::symmetric(14, 7))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let model = run.profile.as_deref().unwrap_or("-");
+                        let worktree = if run
+                            .worktree
+                            .as_deref()
+                            .is_some_and(|w| Path::new(w).exists())
+                        {
+                            tr("worktree active")
+                        } else {
+                            tr("no worktree")
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "{model} · {} tok · {} · {worktree}",
+                                theme::format_compact_int(run.tokens_in + run.tokens_out),
+                                theme::format_cost(run.cost_usd),
+                            ))
+                            .font(FontId::monospace(11.0))
+                            .color(theme::text_muted()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            back = ui
+                                .add(
+                                    egui::Button::new(theme::caption("Back to dashboard"))
+                                        .frame(false),
+                                )
+                                .clicked();
+                        });
+                    });
+                });
+        });
+    if back {
+        app.selected_tab = NavTab::Runs;
+        return;
+    }
+    ui.add_space(12.0);
+
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(Id::new(EMBEDDED), true));
+    match app.run_hub_tab {
+        RunHubTab::Terminal => hub_terminal(ui, app, &run),
+        RunHubTab::Graph => {
+            theme::card_frame()
+                .inner_margin(Margin::same(0))
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    render_plans(ui, app, Some(run.clone()));
+                });
+        }
+        RunHubTab::Gates => render_gates_view(ui, app),
+        RunHubTab::Scores => render_scores_view(ui, app),
+        RunHubTab::Pr => render_github_view(ui, app),
+    }
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(Id::new(EMBEDDED), false));
 }
 
-fn detail_row(ui: &mut Ui, label: &str, value: &str) {
-    ui.label(theme::muted(label));
-    ui.label(RichText::new(value).size(12.5));
-    ui.add_space(4.0);
+fn hub_terminal(ui: &mut Ui, app: &mut LocalFactoryApp, run: &RunRecord) {
+    if app.terminal_manager.get(&run.id).is_none() {
+        empty_state(
+            ui,
+            "No terminal for this run",
+            "Headless runs and runs from a previous session have no live terminal. Follow the graph instead.",
+        );
+        return;
+    }
+    app.active_terminal_run_id = Some(run.id.clone());
+    let mut kill = false;
+    ui.horizontal(|ui| {
+        ui.label(theme::muted(terminal_widget::RELEASE_FOCUS_HINT));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            kill = ui
+                .add(theme::tinted_button("Kill", theme::rose()).min_size(Vec2::new(0.0, 26.0)))
+                .clicked();
+        });
+    });
+    if kill {
+        app.close_pty_session(&run.id, true);
+        app.set_status(trf("Killed session {}", &[&short_id(&run.id)]), false);
+        return;
+    }
+    ui.add_space(6.0);
+    if let Some(session) = app.terminal_manager.get(&run.id) {
+        terminal_widget::render_terminal(ui, session, true);
+    }
 }
 
 // Gates
 
 fn render_gates_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
-    let scoped = app.filtered_gates();
+    let hub_run = is_embedded(ui)
+        .then(|| app.selected_run_id.clone())
+        .flatten();
+    let scoped: Vec<&GateRecord> = app
+        .filtered_gates()
+        .into_iter()
+        .filter(|g| hub_run.as_ref().is_none_or(|r| &g.run_id == r))
+        .collect();
     let pending: Vec<GateRecord> = scoped
         .iter()
         .filter(|g| g.decision.is_none())
@@ -3321,7 +5377,7 @@ fn render_scores_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
         .and_then(|id| app.run_by_id(id))
         .cloned()
     else {
-        empty_state(ui, "No run selected", "Pick a run to inspect its scores.");
+        scores_overview(ui, app);
         return;
     };
     let scores: Vec<ScoreRecord> = app.scores_for_run(&run.id).into_iter().cloned().collect();
@@ -3457,6 +5513,83 @@ fn render_scores_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 ui.add_space(GAP);
             }
         });
+}
+
+/// Without a selected run: the latest scored runs of the active project and the average per scorer.
+fn scores_overview(ui: &mut Ui, app: &mut LocalFactoryApp) {
+    let runs: Vec<RunRecord> = scoped_runs(app)
+        .into_iter()
+        .filter(|r| run_ratio(app, &r.id).is_some())
+        .take(12)
+        .collect();
+    if runs.is_empty() {
+        empty_state(ui, "No scores yet", "Re-score the run to evaluate it.");
+        return;
+    }
+    let mut per_scorer: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    for r in &runs {
+        for sc in app.scores_for_run(&r.id) {
+            per_scorer
+                .entry(sc.scorer.clone())
+                .or_default()
+                .push(ratio_of(sc.score, sc.max));
+        }
+    }
+    let mut pick: Option<String> = None;
+    theme::section_card(ui, Some("Average per scorer"), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (name, values) in &per_scorer {
+                if let Some(m) = mean(values) {
+                    theme::metric_badge(
+                        ui,
+                        name,
+                        &format!("{:.0}%", m * 100.0),
+                        Some(theme::score_color(m as f64, 1.0)),
+                    );
+                }
+            }
+        });
+    });
+    ui.add_space(GAP);
+    theme::section_card(ui, Some("Latest scored runs"), |ui| {
+        for r in &runs {
+            let ratio = run_ratio(app, &r.id).unwrap_or(0.0);
+            let (rect, resp) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+            if resp.hovered() {
+                ui.painter()
+                    .rect_filled(rect, theme::RADIUS_CONTROL, theme::bg_elevated());
+            }
+            let p = ui.painter();
+            p.text(
+                rect.left_center() + Vec2::new(8.0, 0.0),
+                Align2::LEFT_CENTER,
+                format!("#{}", short_id(&r.id)),
+                FontId::monospace(11.5),
+                theme::text_muted(),
+            );
+            p.text(
+                rect.left_center() + Vec2::new(70.0, 0.0),
+                Align2::LEFT_CENTER,
+                truncate(&r.task, 60),
+                FontId::proportional(13.0),
+                theme::text_primary(),
+            );
+            p.text(
+                rect.right_center() - Vec2::new(8.0, 0.0),
+                Align2::RIGHT_CENTER,
+                format!("{:.0}%", ratio * 100.0),
+                FontId::proportional(13.0),
+                theme::score_color(ratio as f64, 1.0),
+            );
+            if resp.clicked() {
+                pick = Some(r.id.clone());
+            }
+        }
+    });
+    if let Some(id) = pick {
+        app.selected_run_id = Some(id);
+    }
 }
 
 fn scorer_card(ui: &mut Ui, sc: &ScoreRecord) {
@@ -3843,7 +5976,11 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
         page_title(ui, "Improve", "Proposals learned from low-scoring runs");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let running = app.improve_running.contains(&factory_name);
-            let can = !running && !factory_name.is_empty();
+            let scored = app
+                .runs
+                .iter()
+                .any(|r| r.factory_name == factory_name && run_ratio(app, &r.id).is_some());
+            let can = !running && !factory_name.is_empty() && scored;
             let label = if running {
                 trf(
                     "Analyzing{}",
@@ -3852,18 +5989,39 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             } else {
                 "Run improve".to_string()
             };
-            if ui
-                .add_enabled(
-                    can,
-                    icon_button("sparkles", &label, true).min_size(Vec2::new(0.0, CONTROL_H)),
-                )
-                .clicked()
-            {
+            let cta = ui.add_enabled(
+                can,
+                icon_button("sparkles", &label, true).min_size(Vec2::new(0.0, CONTROL_H)),
+            );
+            if cta.clicked() {
                 let suite = (!app.improve_suite.trim().is_empty())
                     .then(|| app.improve_suite.trim().to_string());
                 run_req = Some((factory_name.clone(), suite));
             }
-            styled_input(ui, &mut app.improve_suite, 180.0, tr("benchmark suite"));
+            if !scored {
+                cta.on_disabled_hover_text(tr("No scored run yet: score a run first."));
+            }
+            let suites: Vec<String> = app
+                .get_loaded_factory(&factory_name)
+                .map(|f| f.benchmarks.keys().cloned().collect())
+                .unwrap_or_default();
+            if !app.improve_suite.is_empty() && !suites.contains(&app.improve_suite) {
+                app.improve_suite.clear();
+            }
+            let none = tr("No benchmark suite").to_string();
+            ComboBox::from_id_salt("improve_suite")
+                .selected_text(if app.improve_suite.is_empty() {
+                    none.clone()
+                } else {
+                    app.improve_suite.clone()
+                })
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut app.improve_suite, String::new(), &none);
+                    for s in &suites {
+                        ui.selectable_value(&mut app.improve_suite, s.clone(), s);
+                    }
+                });
         });
     });
     if let Some((f, s)) = run_req {
@@ -4084,6 +6242,9 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
 // Shared pieces
 
 fn page_title(ui: &mut Ui, title: &str, subtitle: &str) {
+    if is_embedded(ui) {
+        return;
+    }
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.label(
@@ -5064,24 +7225,13 @@ fn profile_label(p: &Profile) -> String {
 const GITHUB_REFRESH: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn render_editor_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
-    let mut open_new_proj = false;
-    ui.horizontal(|ui| {
-        page_title(
-            ui,
-            "Factory files",
-            "Read and edit stages, workers, skills and config",
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add(theme::primary_button("+  New project")).clicked() {
-                open_new_proj = true;
-            }
-        });
-    });
-    if open_new_proj {
-        app.open_new_project();
-    }
+    page_title(
+        ui,
+        "Files",
+        "Read and edit stages, workers, skills and config",
+    );
     let Some(rec) = app.active_factory_record().cloned() else {
-        empty_state(ui, "No factory", "Register a factory to edit its files.");
+        empty_state(ui, "No project", "Register a project to edit its files.");
         return;
     };
     ui.horizontal_wrapped(|ui| {
@@ -5097,6 +7247,9 @@ fn render_editor_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     ui.add_space(8.0);
     let root = PathBuf::from(&rec.path);
     app.editor_sync_root(&root);
+    if app.editor_file.is_none() && root.join("factory.yaml").is_file() {
+        app.editor_open(root.join("factory.yaml"));
+    }
     let dirty = app.editor_text != app.editor_saved;
 
     let w = ui.available_width();
@@ -5461,7 +7614,7 @@ fn diagnostics_panel(ui: &mut Ui, app: &mut LocalFactoryApp, root: &Path, rel: &
     theme::inset_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         if app.editor_lint_generation > 0 && app.editor_diagnostics.is_empty() {
-            ui.label(RichText::new(tr("✓ Factory is valid")).color(theme::emerald()));
+            ui.label(RichText::new(tr("✔ Factory is valid")).color(theme::emerald()));
             return;
         }
         ui.label(theme::muted(&trf(
@@ -6033,6 +8186,20 @@ fn icon_source(name: &str) -> egui::ImageSource<'static> {
         "chevron-right" => egui::include_image!("../../assets/icons/lucide/chevron-right.svg"),
         "layout-grid" => egui::include_image!("../../assets/icons/lucide/layout-grid.svg"),
         "github" => egui::include_image!("../../assets/icons/github.svg"),
+        "square-terminal" => egui::include_image!("../../assets/icons/lucide/square-terminal.svg"),
+        "shield-check" => egui::include_image!("../../assets/icons/lucide/shield-check.svg"),
+        "workflow" => egui::include_image!("../../assets/icons/lucide/workflow.svg"),
+        "bot" => egui::include_image!("../../assets/icons/lucide/bot.svg"),
+        "pencil" => egui::include_image!("../../assets/icons/lucide/pencil.svg"),
+        "arrow-right" => egui::include_image!("../../assets/icons/lucide/arrow-right.svg"),
+        "rotate-ccw" => egui::include_image!("../../assets/icons/lucide/rotate-ccw.svg"),
+        "arrow-up-right" => egui::include_image!("../../assets/icons/lucide/arrow-up-right.svg"),
+        "git-compare" => egui::include_image!("../../assets/icons/lucide/git-compare.svg"),
+        "chevron-left" => egui::include_image!("../../assets/icons/lucide/chevron-left.svg"),
+        "panel-left-close" => {
+            egui::include_image!("../../assets/icons/lucide/panel-left-close.svg")
+        }
+        "panel-left-open" => egui::include_image!("../../assets/icons/lucide/panel-left-open.svg"),
         _ => egui::include_image!("../../assets/icons/lucide/file.svg"),
     }
 }

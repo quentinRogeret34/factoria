@@ -36,13 +36,11 @@ fn translate(s: &str, french: bool) -> &str {
     }
     match s {
         // Navigation and chrome
-        "Main menu" => "Menu principal",
-        "Dashboard" => "Tableau de bord",
+                "Dashboard" => "Tableau de bord",
         "Projects" => "Projets",
         "Gates" => "Validations",
         "Improve" => "Amélioration",
-        "+ add" => "+ ajouter",
-        "All factories" => "Tous les projets",
+                "All factories" => "Tous les projets",
         "all factories" => "tous les projets",
         "+  New run" => "+  Nouveau run",
         "+  New project" => "+  Nouveau projet",
@@ -52,7 +50,7 @@ fn translate(s: &str, french: bool) -> &str {
             "Créer un dossier projet minimal Open Factory Spec."
         }
         "Project name" => "Nom du projet",
-        "Factory folder" => "Dossier de la factory",
+        "Factory folder" => "Dossier du projet",
         "Target git repository" => "Dépôt git cible",
         "Repository name" => "Nom du dépôt",
         "Repository local path" => "Chemin local du dépôt",
@@ -70,7 +68,7 @@ fn translate(s: &str, french: bool) -> &str {
         }
         "No project yet" => "Aucun projet",
         "Create a new project or click Sync to discover existing factories." => {
-            "Créez un nouveau projet ou cliquez sur Synchroniser pour détecter vos factories existantes."
+            "Créez un nouveau projet ou cliquez sur Synchroniser pour détecter vos projets existants."
         }
         "Open" => "Ouvrir",
         "Files" => "Fichiers",
@@ -100,8 +98,7 @@ fn translate(s: &str, french: bool) -> &str {
         "Each run launches the profile's agent CLI and `gh` with its model and folders." => "Chaque run lance le CLI d'agent du profil et `gh` avec son modèle et ses dossiers.",
         "Daemon online" => "Daemon en ligne",
         "Daemon offline" => "Daemon hors ligne",
-        "Search runs, tasks, stages..." => "Rechercher runs, tâches, étapes...",
-        "+  Add factory" => "+  Importer un projet",
+                "+  Add factory" => "+  Importer un projet",
         "{} live run" => "{} run actif",
         "{} live runs" => "{} runs actifs",
         "Idle" => "Au repos",
@@ -109,7 +106,7 @@ fn translate(s: &str, french: bool) -> &str {
         "Dismiss" => "Fermer",
 
         // Settings & model presets
-        "Factory default" => "Par défaut (factory)",
+        "Factory default" => "Par défaut (projet)",
         "Claude Opus (latest)" => "Claude Opus (dernier)",
         "Claude Sonnet (latest)" => "Claude Sonnet (dernier)",
         "Claude Haiku (latest)" => "Claude Haiku (dernier)",
@@ -128,7 +125,7 @@ fn translate(s: &str, french: bool) -> &str {
         }
         "Model override" => "Modèle utilisé",
         "Overrides the factory model for every session using this profile." => {
-            "Remplace le modèle par défaut de la factory pour ce profil."
+            "Remplace le modèle par défaut du projet pour ce profil."
         }
         "Each run launches `claude` and `gh` with the selected profile's model and folders." => {
             "Chaque session lance `claude` et `gh` avec le modèle et les dossiers du profil choisi."
@@ -147,7 +144,7 @@ fn translate(s: &str, french: bool) -> &str {
         }
 
         // Modals
-        "Add a factory" => "Ajouter une factory",
+        "Add a factory" => "Importer un projet",
         "Path to an Open Factory Spec directory (the one holding factory.yaml)." => {
             "Chemin d'un dossier Open Factory Spec (celui qui contient factory.yaml)."
         }
@@ -155,10 +152,10 @@ fn translate(s: &str, french: bool) -> &str {
         "Cancel" => "Annuler",
         "New run" => "Nouveau run",
         "Start a blueprint run on one of your factories." => {
-            "Lancer un run de blueprint sur une de vos factories."
+            "Lancer un run sur un plan de l'un de vos projets."
         }
         "No factory registered yet. Add one first." => {
-            "Aucune factory enregistrée. Ajoutez-en une d'abord."
+            "Aucun projet enregistré. Importez-en un d'abord."
         }
         "Task" => "Tâche",
         "Base branch" => "Branche de base",
@@ -167,7 +164,7 @@ fn translate(s: &str, french: bool) -> &str {
         "Close" => "Fermer",
         "Maximize" => "Agrandir",
         "Minimize" => "Réduire",
-        "✓ Factory is valid" => "✓ Factory valide",
+        "✔ Factory is valid" => "✔ Projet valide",
         "Problems ({})" => "Problèmes ({})",
         "line {}" => "ligne {}",
         "Drag to pan, Ctrl+scroll to zoom, drag a node to move it." => "Glisser pour se déplacer, Ctrl+molette pour zoomer, glisser une étape pour la déplacer.",
@@ -180,28 +177,28 @@ fn translate(s: &str, french: bool) -> &str {
         "Rename" => "Renommer",
         "Delete" => "Supprimer",
         "Delete {}?" => "Supprimer {} ?",
-        "The file is removed from disk. This factory folder is not a git repository unless you made it one, so it may not be recoverable." => "Le fichier est supprimé du disque. Si le dossier de la factory n'est pas un dépôt git, il ne pourra pas être récupéré.",
+        "The file is removed from disk. This factory folder is not a git repository unless you made it one, so it may not be recoverable." => "Le fichier est supprimé du disque. Si le dossier du projet n'est pas un dépôt git, il ne pourra pas être récupéré.",
         "folder name" => "nom du dossier",
         "file-name.md" => "nom-du-fichier.md",
         "Invalid name: {}" => "Nom invalide : {}",
         "Cannot create or rename {}: {}" => "Impossible de créer ou renommer {} : {}",
         "Cannot delete {}: {}" => "Impossible de supprimer {} : {}",
-        "Factory files" => "Fichiers de la factory",
+        "Factory files" => "Fichiers",
         "Read and edit stages, workers, skills and config" => "Consulter et éditer stages, workers, skills et config",
-        "Register a factory to edit its files." => "Enregistre une factory pour éditer ses fichiers.",
+        "Register a factory to edit its files." => "Enregistrez un projet pour éditer ses fichiers.",
         "No file open" => "Aucun fichier ouvert",
-        "Pick a file on the left." => "Choisis un fichier à gauche.",
+        "Pick a file on the left." => "Sélectionner un fichier à gauche.",
         "Revert" => "Annuler les modifications",
         "Edit" => "Éditer",
-        "Saved. Factory reloaded." => "Enregistré. Factory rechargée.",
-        "Saved, but the factory is invalid: {}" => "Enregistré, mais la factory est invalide : {}",
-        "Unsaved changes: save or revert first." => "Modifications non enregistrées : enregistre ou annule d'abord.",
+        "Saved. Factory reloaded." => "Enregistré. Projet rechargé.",
+        "Saved, but the factory is invalid: {}" => "Enregistré, mais le projet est invalide : {}",
+        "Unsaved changes: save or revert first." => "Modifications non enregistrées : enregistrer ou annuler d'abord.",
         "Cannot read {}: {}" => "Impossible de lire {} : {}",
         "Cannot write {}: {}" => "Impossible d'écrire {} : {}",
         "Migrate the City entity to Doctrine ORM..." => "Migrer l'entité City vers Doctrine ORM...",
         "Interactive terminal" => "Terminal interactif",
         "Launch run" => "Lancer le run",
-        "Claude profile" => "Profil Claude",
+        "Claude profile" => "Profil d'agent",
         "Language" => "Langue",
         "Theme" => "Thème",
         "Collapse" => "Replier",
@@ -247,7 +244,7 @@ fn translate(s: &str, french: bool) -> &str {
         "Spend" => "Dépense",
         "No runs yet" => "Aucun run",
         "Register a factory, then launch a run to see it here." => {
-            "Enregistrez une factory puis lancez un run pour le voir ici."
+            "Enregistrez un projet puis lancez un run pour le voir ici."
         }
         "Stage" => "Étape",
         "not started" => "non démarré",
@@ -266,7 +263,7 @@ fn translate(s: &str, french: bool) -> &str {
         "✔ Approve" => "✔ Approuver",
         "Review" => "Examiner",
         "Score trend over runs" => "Tendance des scores par run",
-        "No factory registered." => "Aucune factory enregistrée.",
+        "No factory registered." => "Aucun projet enregistré.",
 
         // Run and gate statuses (database values shown as-is in English)
         "working" | "running" => "en cours",
@@ -283,10 +280,10 @@ fn translate(s: &str, french: bool) -> &str {
         "gate" => "validation",
 
         // Sessions
-        "Interactive Claude Code terminals" => "Terminaux Claude Code interactifs",
+        "Interactive Claude Code terminals" => "Terminaux interactifs",
         "No active session" => "Aucune session active",
         "Launch an interactive run to drive Claude Code from here." => {
-            "Lancez un run interactif pour piloter Claude Code d'ici."
+            "Lancez un run interactif pour piloter l'agent d'ici."
         }
         "+  New interactive run" => "+  Nouveau run interactif",
         "Kill" => "Tuer",
@@ -298,15 +295,15 @@ fn translate(s: &str, french: bool) -> &str {
         "Process exited" => "Processus terminé",
 
         // Blueprint
-        "How work flows through the factory" => "Comment le travail traverse la factory",
-        "No factory" => "Aucune factory",
+        "How work flows through the factory" => "Comment le travail traverse le projet",
+        "No factory" => "Aucun projet",
         "Register a factory to see its blueprint." => {
-            "Enregistrez une factory pour voir son blueprint."
+            "Enregistrez un projet pour voir ses plans."
         }
-        "Factory not loaded" => "Factory non chargée",
+        "Factory not loaded" => "Projet non chargé",
         "Could not load '{}'." => "Impossible de charger '{}'.",
-        "No blueprint" => "Aucun blueprint",
-        "'{}' does not define a blueprint." => "'{}' ne définit pas de blueprint.",
+        "No blueprint" => "Aucun plan",
+        "'{}' does not define a blueprint." => "'{}' ne définit pas de plan.",
         "start" => "début",
         "end" => "fin",
         "(no prompt)" => "(pas de prompt)",
@@ -341,7 +338,7 @@ fn translate(s: &str, french: bool) -> &str {
 
         // Benchmarks
         "Replay real tasks to compare factory versions" => {
-            "Rejouer des tâches réelles pour comparer des versions de factory"
+            "Rejouer des tâches réelles pour comparer des versions du projet"
         }
         "Run a suite" => "Lancer une suite",
         "(none)" => "(aucune)",
@@ -350,7 +347,7 @@ fn translate(s: &str, french: bool) -> &str {
         "▶  Run suite" => "▶  Lancer la suite",
         "No benchmark results" => "Aucun résultat de benchmark",
         "Run a suite to compare two factory refs." => {
-            "Lancez une suite pour comparer deux refs de factory."
+            "Lancez une suite pour comparer deux refs du projet."
         }
         "Comparison" => "Comparaison",
         "Cost A" => "Coût A",
@@ -420,12 +417,12 @@ fn translate(s: &str, french: bool) -> &str {
         "Headless run {} finished: {}" => "Run headless {} terminé : {}",
         "Headless run {} failed: {}" => "Échec du run headless {} : {}",
         "Failed to resolve gate {}: {}" => "Impossible de résoudre la validation {} : {}",
-        "Factory path cannot be empty" => "Le chemin de la factory est vide",
-        "Invalid factory: {}" => "Factory invalide : {}",
-        "Registered factory '{}'" => "Factory '{}' enregistrée",
+        "Factory path cannot be empty" => "Le chemin du projet est vide",
+        "Invalid factory: {}" => "Projet invalide : {}",
+        "Registered factory '{}'" => "Projet '{}' enregistré",
         "Task prompt cannot be empty" => "La tâche ne peut pas être vide",
-        "Unknown factory '{}'" => "Factory inconnue '{}'",
-        "Failed to load factory: {}" => "Échec du chargement de la factory : {}",
+        "Unknown factory '{}'" => "Projet inconnu '{}'",
+        "Failed to load factory: {}" => "Échec du chargement du projet : {}",
         "Failed to create worktree: {}" => "Échec de création du worktree : {}",
         "Failed to generate run config: {}" => "Échec de génération de la config du run : {}",
         "Started interactive PTY run {} ({})" => "Run interactif {} lancé ({})",
@@ -436,7 +433,7 @@ fn translate(s: &str, french: bool) -> &str {
         "Gate {} marked '{}'" => "Validation {} marquée '{}'",
         "Gate {} marked '{}' (offline DB)" => "Validation {} marquée '{}' (base hors ligne)",
         "Run not found" => "Run introuvable",
-        "Factory not found for run" => "Factory introuvable pour ce run",
+        "Factory not found for run" => "Projet introuvable pour ce run",
         "Run has no worktree on disk to score" => "Le run n'a pas de worktree à noter",
         "Benchmark suite name cannot be empty" => "Le nom de la suite de benchmark est vide",
         "Benchmark '{}' completed for {} ({} task(s))" => {
@@ -446,6 +443,83 @@ fn translate(s: &str, french: bool) -> &str {
         "Created improvement proposal branch '{}'" => {
             "Branche de proposition d'amélioration '{}' créée"
         }
+        // Plans, run hub and navigation
+        "Factories" => "Projets",
+        "Factory" => "Projet",
+        "Execution" => "Exécution",
+        "Design" => "Conception",
+        "Quality" => "Qualité",
+        "Plans" => "Plans",
+        "Manage" => "Gérer",
+        "Click again to show all projects" => "Cliquer à nouveau pour afficher tous les projets",
+        "1 plan" => "1 plan",
+        "{} plans" => "{} plans",
+        "1 active" => "1 actif",
+        "{} active" => "{} actifs",
+        "Go to a project, plan, run or stage..." => "Aller à un projet, plan, run ou étape...",
+        "No match." => "Aucun résultat.",
+        "Project" => "Projet",
+        "Plan" => "Plan",
+        "No project" => "Aucun projet",
+        "Register a project to see its plans." => "Enregistrez un projet pour voir ses plans.",
+        "Project not loaded" => "Projet non chargé",
+        "No plan" => "Aucun plan",
+        "'{}' does not define a plan." => "'{}' ne définit pas de plan.",
+        "main" => "principal",
+        "inherited" => "hérité",
+        "Add a plan (x-blueprints in factory.yaml)" => "Ajouter un plan (x-blueprints dans factory.yaml)",
+        "Add a plan" => "Ajouter un plan",
+        "Project plans ({})" => "Plans du projet ({})",
+        "Project workers" => "Workers du projet",
+        "{} defined" => "{} définis",
+        "1 stage" => "1 étape",
+        "{} stages" => "{} étapes",
+        "1 gate" => "1 gate",
+        "{} gates" => "{} gates",
+        "Launch" => "Lancer",
+        "Follow a run" => "Suivre un run",
+        "Structure" => "Structure",
+        "No run on this plan yet." => "Aucun run sur ce plan pour l'instant.",
+        "waiting" => "attente",
+        "finished" => "terminé",
+        "Reset" => "Réinit.",
+        "Pending" => "En attente",
+        "Quick run access" => "Accès rapide au run",
+        "Open the terminal session" => "Voir la session terminal",
+        "Inspect the branch on GitHub" => "Inspecter la branche sur GitHub",
+        "Possible next steps" => "Suites possibles",
+        "{} lines" => "{} lignes",
+        "Gate" => "Validation (gate)",
+        "No gate on this stage." => "Aucune gate sur cette étape.",
+        "Always" => "Toujours",
+        "Inputs / outputs" => "Entrées / sorties",
+        "Input" => "Entrée",
+        "Output" => "Sortie",
+        "Note or revision request (optional)..." => "Note ou demande de révision (facultatif)...",
+        "Approve" => "Approuver",
+        "Revise" => "Réviser",
+        "Stage execution" => "Exécution de l'étape",
+        "Tokens / cost" => "Tokens / coût",
+        "Pick a run on the dashboard." => "Choisissez un run dans le tableau de bord.",
+        "Graph" => "Graphe",
+        "worktree active" => "worktree actif",
+        "no worktree" => "pas de worktree",
+        "Back to dashboard" => "Retour tableau de bord",
+        "No terminal for this run" => "Pas de terminal pour ce run",
+        "Headless runs and runs from a previous session have no live terminal. Follow the graph instead." => "Les runs headless et ceux d'une session précédente n'ont pas de terminal actif. Suivez plutôt le graphe.",
+        "average {}%" => "moyenne {}%",
+        "Plans:" => "Plans :",
+        "No scored run yet: score a run first." => "Aucun run noté : notez d'abord un run.",
+        "No benchmark suite" => "Aucune suite de benchmark",
+        "Average per scorer" => "Moyenne par scorer",
+        "Latest scored runs" => "Derniers runs notés",
+        "Register a project to edit its files." => "Enregistrez un projet pour éditer ses fichiers.",
+        "Agent profile" => "Profil d'agent",
+        "Collapse sidebar" => "Replier le menu",
+        "Expand sidebar" => "Déplier le menu",
+        "Collapse sidebar ({})" => "Replier le menu ({})",
+        "Expand sidebar ({})" => "Déplier le menu ({})",
+        "Manage projects" => "Gérer les projets",
         _ => s,
     }
 }
