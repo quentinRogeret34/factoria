@@ -32,6 +32,8 @@ jobs:
           version="${TAG#v}"
           mkdir dist
           cp "target/release/Factoria_${version}_aarch64.dmg" dist/
+          # Fixed name so releases/latest/download/Factoria_aarch64.dmg always serves the newest build.
+          cp "target/release/Factoria_${version}_aarch64.dmg" dist/Factoria_aarch64.dmg
           cp target/release/Factoria.app.tar.gz "dist/Factoria_${version}_aarch64.app.tar.gz"
           jq -n \
             --arg version "$version" \
