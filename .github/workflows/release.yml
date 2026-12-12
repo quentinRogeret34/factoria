@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --version 0.11.8 --locked
+      - name: Build, bundle and sign
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ""
+        run: cargo packager --release
+      - name: Collect assets and the update manifest
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          version="${TAG#v}"
+          mkdir dist
+          cp "target/release/Factoria_${version}_aarch64.dmg" dist/
+          cp target/release/Factoria.app.tar.gz "dist/Factoria_${version}_aarch64.app.tar.gz"
+          jq -n \
+            --arg version "$version" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg url "https://github.com/${REPO}/releases/download/${TAG}/Factoria_${version}_aarch64.app.tar.gz" \
+            --rawfile sig target/release/Factoria.app.tar.gz.sig \
+            '{version: $version, pub_date: $date, platforms: {"macos-aarch64": {url: $url, signature: $sig, format: "app"}}}' \
+            > dist/latest.json
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "Factoria ${TAG#v}" --generate-notes
+          fi

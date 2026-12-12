@@ -14,7 +14,7 @@ use crate::runner;
 use crate::scorers::Violation;
 use crate::ui::app::{
     aggregate_run_score, ordered_blueprint_stages, short_id, Completion, FolderPickerTarget,
-    LocalFactoryApp, NavTab, RunHubTab, RunMode, TreeEdit,
+    LocalFactoryApp, NavTab, RunHubTab, RunMode, TreeEdit, UpdateState,
 };
 use crate::ui::editor;
 use crate::ui::i18n::{tr, trf};
@@ -565,15 +565,11 @@ fn brand(ui: &mut Ui, daemon_alive: bool) {
         );
         resp.on_hover_text(status)
             .widget_info(|| WidgetInfo::labeled(Role::Label, true, status));
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(
-                RichText::new("Factoria")
-                    .size(16.5)
-                    .color(theme::text_primary()),
-            );
-            ui.label(theme::muted("Open Factory Spec v0.1"));
-        });
+        ui.label(
+            RichText::new("Factoria")
+                .size(16.5)
+                .color(theme::text_primary()),
+        );
     });
 }
 
@@ -825,54 +821,8 @@ pub fn render_top_bar(root: &mut Ui, app: &mut LocalFactoryApp) {
                         }
                     }
                     settings_popover(ui, app);
-                    let live = app
-                        .runs
-                        .iter()
-                        .filter(|r| theme::is_live_status(&r.status))
-                        .count();
-                    let text = match live {
-                        0 => tr("Idle").to_string(),
-                        1 => trf("{} live run", &[&live]),
-                        _ => trf("{} live runs", &[&live]),
-                    };
-                    let pill = Frame::new()
-                        .fill(theme::bg_elevated())
-                        .stroke(Stroke::new(1.0_f32, theme::border()))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
-                        .inner_margin(Margin::symmetric(10, 0))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                ui.label(
-                                    RichText::new(&text)
-                                        .size(12.0)
-                                        .color(theme::text_secondary()),
-                                );
-                                let (rect, _) =
-                                    ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                                let color = if live > 0 {
-                                    theme::text_secondary()
-                                } else {
-                                    theme::status_idle()
-                                };
-                                fx::status_dot(
-                                    ui.ctx(),
-                                    ui.painter(),
-                                    rect.center(),
-                                    color,
-                                    live > 0,
-                                );
-                            });
-                        })
-                        .response
-                        .interact(Sense::click());
-                    if live > 0 && pill.clicked() {
-                        if let Some(r) = app.runs.iter().find(|r| theme::is_live_status(&r.status))
-                        {
-                            let id = r.id.clone();
-                            open_run_hub(app, &id);
-                        }
-                    }
+                    activity_indicator(ui, app);
+                    update_button(ui, app);
                 });
             });
         });
@@ -1435,6 +1385,115 @@ fn open_run_hub(app: &mut LocalFactoryApp, run_id: &str) {
     app.selected_tab = NavTab::Run;
 }
 
+/// Logo that turns while runs are live, amber with a dot when a gate waits for a decision.
+fn activity_indicator(ui: &mut Ui, app: &mut LocalFactoryApp) {
+    let first_live = app
+        .runs
+        .iter()
+        .find(|r| theme::is_live_status(&r.status))
+        .map(|r| r.id.clone());
+    let (live, pending, text) = app.activity();
+    let tint = if pending > 0 {
+        theme::amber()
+    } else if live > 0 {
+        theme::text_primary()
+    } else {
+        theme::text_muted()
+    };
+    let resp = Frame::new()
+        .fill(theme::bg_elevated())
+        .stroke(Stroke::new(1.0_f32, theme::border()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+        .inner_margin(Margin::symmetric(10, 0))
+        .show(ui, |ui| {
+            // The top bar lays out right to left: the label goes first so the logo sits on its left.
+            ui.horizontal(|ui| {
+                ui.set_min_height(34.0);
+                ui.spacing_mut().item_spacing.x = 7.0;
+                ui.label(RichText::new(&text).size(12.0).color(if pending > 0 {
+                    theme::amber()
+                } else {
+                    theme::text_secondary()
+                }));
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                let angle = if live > 0 && !fx::reduced_motion() {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(33));
+                    fx::time(ui.ctx()) * std::f32::consts::TAU / 2.4
+                } else {
+                    0.0
+                };
+                egui::Image::new(egui::include_image!("../../assets/logo/factoria-mark.svg"))
+                    .tint(tint)
+                    .rotate(angle, Vec2::splat(0.5))
+                    .paint_at(ui, rect);
+                if pending > 0 {
+                    ui.painter().circle(
+                        rect.right_top() + Vec2::new(1.0, -1.0),
+                        3.5,
+                        theme::amber(),
+                        Stroke::new(1.5_f32, theme::bg_elevated()),
+                    );
+                }
+            });
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &text));
+    if resp.clicked() {
+        if pending > 0 {
+            app.selected_tab = NavTab::Gates;
+        } else if let Some(id) = first_live {
+            open_run_hub(app, &id);
+        } else {
+            app.selected_tab = NavTab::Runs;
+        }
+    }
+}
+
+/// Shown only once a newer release is found: install it, then restart on it.
+fn update_button(ui: &mut Ui, app: &mut LocalFactoryApp) {
+    let Some(state) = app.update.clone() else {
+        return;
+    };
+    let live = app.runs.iter().any(|r| theme::is_live_status(&r.status));
+    let (label, enabled, tip) = match &state {
+        UpdateState::Available(v) => (
+            trf("Update to {}", &[v]),
+            true,
+            tr("Download, verify and install the new version"),
+        ),
+        UpdateState::Installing(v) => (trf("Installing {}...", &[v]), false, ""),
+        UpdateState::Installed(_) => (
+            tr("Restart to update").to_string(),
+            !live,
+            if live {
+                tr("Wait for the live runs to finish: restarting stops them")
+            } else {
+                tr("Quit and reopen Factoria on the new version")
+            },
+        ),
+    };
+    let resp = ui.add_enabled(enabled, icon_button("refresh-cw", &label, false));
+    let resp = if tip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tip).on_disabled_hover_text(tip)
+    };
+    if resp.clicked() {
+        match state {
+            UpdateState::Available(_) => app.install_update(),
+            UpdateState::Installed(_) => {
+                if app.restart_for_update() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            UpdateState::Installing(_) => {}
+        }
+    }
+}
+
 fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
     let id = Id::unique("settings_popover");
     let mut open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
@@ -1512,6 +1571,13 @@ fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
                             app.settings_open = true;
                             open = false;
                         }
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new(format!("Factoria v{}", env!("CARGO_PKG_VERSION")))
+                                    .size(11.0)
+                                    .color(theme::text_muted()),
+                            );
+                        });
                     });
             });
         if area.response.clicked_elsewhere() && !resp.clicked() {

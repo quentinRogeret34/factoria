@@ -22,7 +22,7 @@ use crate::runner::{self, GatePolicy};
 use crate::scorers::{self, ScoreOutput, Violation};
 use crate::ui::i18n::{tr, trf};
 use crate::ui::settings::{Profile, Settings};
-use crate::ui::{github, i18n, theme, views, AppLaunchConfig};
+use crate::ui::{desktop, github, i18n, theme, views, AppLaunchConfig};
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(300);
 const HEALTH_CHECK_INTERVAL: Duration = Duration::from_millis(1500);
@@ -41,6 +41,14 @@ pub enum NavTab {
     GitHub,
     Editor,
     Run,
+}
+
+/// In-app update: found, being installed, or installed and waiting for a restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateState {
+    Available(String),
+    Installing(String),
+    Installed(String),
 }
 
 /// Sections of the run hub, the one view a run opens in.
@@ -98,6 +106,8 @@ pub enum BgEvent {
         result: Result<String, String>,
     },
     Snapshot(Box<DbSnapshot>),
+    UpdateFound(String),
+    UpdateInstalled(Result<String, String>),
     DaemonHealth(bool),
     GitHub {
         key: String,
@@ -244,6 +254,13 @@ pub struct LocalFactoryApp {
     pub stage_events: HashMap<String, Vec<StageEventRecord>>,
     pub loaded_factories: HashMap<String, Factory>,
     pub daemon_alive: bool,
+    pub update: Option<UpdateState>,
+    /// Gates and run statuses already seen, so only changes raise a notification.
+    seen_gates: HashSet<String>,
+    seen_run_status: HashMap<String, String>,
+    window_focused: bool,
+    #[cfg(target_os = "macos")]
+    menu_bar: Option<desktop::MenuBar>,
 
     // Top bar & modal state
     pub add_factory_open: bool,
@@ -356,6 +373,12 @@ impl LocalFactoryApp {
             stage_events: HashMap::new(),
             loaded_factories: HashMap::new(),
             daemon_alive: false,
+            update: None,
+            seen_gates: HashSet::new(),
+            seen_run_status: HashMap::new(),
+            window_focused: true,
+            #[cfg(target_os = "macos")]
+            menu_bar: None,
             add_factory_open: false,
             add_factory_path: String::new(),
             new_project_open: false,
@@ -446,6 +469,12 @@ impl LocalFactoryApp {
         }
         app.check_daemon_health();
         app.detect_harnesses();
+        app.check_for_update();
+        #[cfg(target_os = "macos")]
+        {
+            app.menu_bar = desktop::MenuBar::new();
+        }
+        app.note_activity(false);
         spawn_poller(
             app.db_path(),
             app.cfg.socket_path.clone(),
@@ -803,6 +832,112 @@ impl LocalFactoryApp {
 
     /// Fetches PRs and branch health for a factory's selected repo on a background thread,
     /// using the factory's profile `GH_CONFIG_DIR` / `GH_HOST` when configured.
+    /// Live runs, pending gates and the line that sums them up, shared by the top bar and the menu bar icon.
+    pub fn activity(&self) -> (usize, usize, String) {
+        let live = self
+            .runs
+            .iter()
+            .filter(|r| theme::is_live_status(&r.status))
+            .count();
+        let pending = self.pending_gate_count();
+        let text = match (pending, live) {
+            (1, _) => tr("1 gate waiting").to_string(),
+            (p, _) if p > 1 => trf("{} gates waiting", &[&p]),
+            (_, 0) => tr("Idle").to_string(),
+            (_, 1) => trf("{} live run", &[&live]),
+            _ => trf("{} live runs", &[&live]),
+        };
+        (live, pending, text)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_menu_bar(&mut self, ctx: &egui::Context) {
+        let (live, pending, text) = self.activity();
+        let Some(bar) = self.menu_bar.as_mut() else {
+            return;
+        };
+        bar.update(live, pending, &text);
+        if live > 0 {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        let Some(action) = bar.poll() else {
+            return;
+        };
+        match action {
+            desktop::MenuAction::Open | desktop::MenuAction::Gates => {
+                if matches!(action, desktop::MenuAction::Gates) {
+                    self.selected_tab = NavTab::Gates;
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            desktop::MenuAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    fn check_for_update(&self) {
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            if let Ok(Some((version, _notes))) = desktop::check() {
+                let _ = tx.send(BgEvent::UpdateFound(version));
+            }
+        });
+    }
+
+    pub fn install_update(&mut self) {
+        let Some(UpdateState::Available(version)) = self.update.clone() else {
+            return;
+        };
+        self.update = Some(UpdateState::Installing(version));
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let result = desktop::install().map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::UpdateInstalled(result));
+        });
+    }
+
+    /// Restarts on the installed update; the caller closes the window.
+    pub fn restart_for_update(&mut self) -> bool {
+        match desktop::relaunch_after_exit() {
+            Ok(()) => true,
+            Err(e) => {
+                self.set_status(trf("Restart failed: {}", &[&e]), true);
+                false
+            }
+        }
+    }
+
+    /// Notifies new pending gates and finished runs while the window is in the background.
+    /// The first call only records what exists, so launching the app notifies nothing.
+    fn note_activity(&mut self, notify: bool) {
+        let notify = notify && !self.window_focused;
+        for g in self.gates.iter().filter(|g| g.decision.is_none()) {
+            if self.seen_gates.insert(g.id.clone()) && notify {
+                desktop::notify(
+                    tr("Gate waiting for you").to_string(),
+                    format!("{} · {} · {}", g.factory_name, g.stage, g.gate),
+                );
+            }
+        }
+        for r in &self.runs {
+            let before = self.seen_run_status.insert(r.id.clone(), r.status.clone());
+            let was_live = before.as_deref().is_some_and(theme::is_live_status);
+            if !notify || !was_live || theme::is_live_status(&r.status) {
+                continue;
+            }
+            let title = match r.status.as_str() {
+                "done" => tr("Run finished"),
+                "failed" => tr("Run failed"),
+                _ => continue,
+            };
+            desktop::notify(
+                title.to_string(),
+                format!("#{} {} · {}", short_id(&r.id), r.task, r.factory_name),
+            );
+        }
+    }
+
     pub fn detect_harnesses(&self) {
         let tx = self.bg_tx.clone();
         std::thread::spawn(move || {
@@ -1382,7 +1517,24 @@ impl LocalFactoryApp {
         let mut need_refresh = false;
         while let Ok(ev) = self.bg_rx.try_recv() {
             match ev {
-                BgEvent::Snapshot(snap) => self.apply_snapshot(*snap),
+                BgEvent::Snapshot(snap) => {
+                    self.apply_snapshot(*snap);
+                    self.note_activity(true);
+                }
+                BgEvent::UpdateFound(version) => {
+                    if self.update.is_none() {
+                        self.update = Some(UpdateState::Available(version));
+                    }
+                }
+                BgEvent::UpdateInstalled(result) => match result {
+                    Ok(version) => self.update = Some(UpdateState::Installed(version)),
+                    Err(e) => {
+                        if let Some(UpdateState::Installing(v)) = self.update.take() {
+                            self.update = Some(UpdateState::Available(v));
+                        }
+                        self.set_status(trf("Update failed: {}", &[&e]), true);
+                    }
+                },
                 BgEvent::DaemonHealth(alive) => self.daemon_alive = alive,
                 BgEvent::Lint { generation, errors } => {
                     if generation == self.editor_lint_generation {
@@ -2240,7 +2392,10 @@ impl eframe::App for LocalFactoryApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
+        self.window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         self.drain_bg_events();
+        #[cfg(target_os = "macos")]
+        self.sync_menu_bar(ctx);
         if let Ok(mut rid) = self.poll_selected_run.lock() {
             rid.clone_from(&self.selected_run_id);
         }

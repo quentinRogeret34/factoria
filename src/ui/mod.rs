@@ -1,4 +1,5 @@
 pub mod app;
+pub mod desktop;
 pub mod editor;
 pub mod fx;
 pub mod github;
