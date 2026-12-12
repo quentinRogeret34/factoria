@@ -26,7 +26,7 @@
 
 Factoria runs every coding task through a blueprint you version: plan, implement, review, verify. Agent CLIs do the work in isolated git worktrees, you approve the steps that matter, and every run is scored.
 
-Factories are plain folders that follow the Open Factory Spec (OFS) v0.1. They live in their own repository, never in the client's code: nothing is written to the target repository except the branch the agents work on.
+Factories are plain folders that follow the [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) (OFS) v0.1, the open, MIT-licensed format published by Warp. They live in their own repository, never in the client's code: nothing is written to the target repository except the branch the agents work on.
 
 ## Features
 
@@ -72,13 +72,15 @@ To build the macOS bundle, install [cargo-packager](https://github.com/crabnebul
 ```
 my-factory/
 ├── factory.yaml          # repositories, defaults, blueprint
-├── targets.local.yaml    # gitignored: repository name -> local checkout
+├── targets.local.yaml    # Factoria only, gitignored: repository name -> local checkout
 ├── stages/               # long stage prompts
 ├── workers/              # worker.md per worker, with its own skills/
 ├── skills/               # shared skills (SKILL.md)
 ├── scorers/              # scorer.md per scorer
 └── benchmarks/           # suites of reference tasks
 ```
+
+Everything except `targets.local.yaml` comes from [OFS v0.1](https://github.com/warpdotdev/open-factory-spec/blob/main/SPEC.md). Factoria adds that local file to find each repository on disk. OFS also defines `automations/`, `runners/` and `webhooks/`, which Factoria does not use yet.
 
 ```yaml
 schemaVersion: "0.1"
