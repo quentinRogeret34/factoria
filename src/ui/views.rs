@@ -801,8 +801,7 @@ pub fn render_top_bar(root: &mut Ui, app: &mut LocalFactoryApp) {
                 Stroke::new(1.0_f32, theme::border_subtle()),
             );
             ui.horizontal_centered(|ui| {
-                if sidebar_toggle_button(ui, app.settings.sidebar_collapsed, Vec2::new(30.0, 30.0))
-                {
+                if sidebar_toggle_button(ui, app.settings.sidebar_collapsed, Vec2::splat(34.0)) {
                     app.toggle_sidebar();
                 }
                 ui.add_space(4.0);
@@ -813,10 +812,7 @@ pub fn render_top_bar(root: &mut Ui, app: &mut LocalFactoryApp) {
                         window_controls(ui, maximized);
                         ui.add_space(12.0);
                     }
-                    if ui
-                        .add(icon_button("plus", "New run", true).min_size(Vec2::new(0.0, 30.0)))
-                        .clicked()
-                    {
+                    if ui.add(icon_button("plus", "New run", true)).clicked() {
                         let shown_plan = app
                             .active_factory_record()
                             .map(|f| f.name.clone())
@@ -843,7 +839,7 @@ pub fn render_top_bar(root: &mut Ui, app: &mut LocalFactoryApp) {
                         .fill(theme::bg_elevated())
                         .stroke(Stroke::new(1.0_f32, theme::border()))
                         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
-                        .inner_margin(Margin::symmetric(10, 3))
+                        .inner_margin(Margin::symmetric(10, 0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -900,7 +896,7 @@ fn jump_search(ui: &mut Ui, app: &mut LocalFactoryApp) {
         .fill(theme::bg_card())
         .stroke(Stroke::new(1.0_f32, theme::border_control()))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
-        .inner_margin(Margin::symmetric(10, 3))
+        .inner_margin(Margin::symmetric(10, 0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -909,7 +905,8 @@ fn jump_search(ui: &mut Ui, app: &mut LocalFactoryApp) {
                     TextEdit::singleline(&mut app.search_query)
                         .id(field_id)
                         .frame(Frame::NONE)
-                        .margin(Margin::symmetric(0, 4))
+                        .margin(Margin::ZERO)
+                        .align(Align2::LEFT_CENTER)
                         .hint_text(
                             RichText::new(tr("Go to a project, plan, run or stage..."))
                                 .color(theme::text_muted()),
@@ -1142,7 +1139,7 @@ fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
         })
         .stroke(Stroke::new(1.0_f32, theme::border()))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
-        .min_size(Vec2::splat(30.0));
+        .min_size(Vec2::splat(32.0));
     let resp = ui.add(button).on_hover_text(tr("Settings"));
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr("Settings")));
     if resp.clicked() {
@@ -3594,6 +3591,9 @@ fn segment(ui: &mut Ui, labels: [&str; 2], active: usize) -> Option<usize> {
         .inner_margin(Margin::same(2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().interact_size.y = 28.0;
+            ui.spacing_mut().button_padding.y = 0.0;
+            ui.set_height(28.0);
             for (i, label) in labels.iter().enumerate() {
                 let on = i == active;
                 let b = egui::Button::new(RichText::new(*label).size(12.5).color(if on {
@@ -3612,7 +3612,7 @@ fn segment(ui: &mut Ui, labels: [&str; 2], active: usize) -> Option<usize> {
                     Stroke::NONE
                 })
                 .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
-                .min_size(Vec2::new(0.0, 24.0));
+                .min_size(Vec2::new(0.0, 28.0));
                 if ui.add(b).clicked() && !on {
                     clicked = Some(i);
                 }
@@ -3850,9 +3850,7 @@ fn plans_canvas(
             if in_hub {
                 return;
             }
-            launch = ui
-                .add(icon_button("play", "Launch", false).min_size(Vec2::new(0.0, 28.0)))
-                .clicked();
+            launch = ui.add(icon_button("play", "Launch", false)).clicked();
             let live = plan_runs.iter().any(|r| theme::is_live_status(&r.status));
             let follow_label = if live {
                 format!("{}  ●", tr("Follow a run"))
