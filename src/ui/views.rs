@@ -1985,7 +1985,7 @@ fn render_blueprint_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
         empty_state(ui, "No factory", "Register a factory to see its blueprint.");
         return;
     };
-    let Some(factory) = app.get_loaded_factory(&factory_name).cloned() else {
+    let Some(factory) = app.load_factory_on_demand(&factory_name).cloned() else {
         empty_state(ui, "Factory not loaded", &trf("Could not load '{}'.", &[&factory_name]));
         return;
     };

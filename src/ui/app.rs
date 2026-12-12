@@ -401,6 +401,16 @@ impl LocalFactoryApp {
         theme::set_light(app.settings.light);
         app.new_run_profile = app.settings.default_profile.clone();
         app.refresh_from_db();
+        // Interactive runs live in this process's terminals: any still marked live came from an app that has quit.
+        let orphans: Vec<String> = app
+            .runs
+            .iter()
+            .filter(|r| r.mode == "interactive" && theme::is_live_status(&r.status))
+            .map(|r| r.id.clone())
+            .collect();
+        for id in orphans {
+            app.close_pty_session(&id, false);
+        }
         app.check_daemon_health();
         app.detect_harnesses();
         spawn_poller(
@@ -447,6 +457,16 @@ impl LocalFactoryApp {
             }
         }
         self.factories.first()
+    }
+
+    /// Loads a factory that is not in the list, such as an archived one whose runs are still shown.
+    pub fn load_factory_on_demand(&mut self, factory_name: &str) -> Option<&Factory> {
+        if !self.loaded_factories.contains_key(factory_name) {
+            let rec = Database::open(&self.db_path()).ok()?.get_factory_by_name(factory_name).ok()??;
+            let parsed = ofs::load_factory(Path::new(&rec.path)).ok()?;
+            self.loaded_factories.insert(factory_name.to_string(), parsed);
+        }
+        self.loaded_factories.get(factory_name)
     }
 
     pub fn get_loaded_factory(&self, factory_name: &str) -> Option<&Factory> {
@@ -533,7 +553,20 @@ impl LocalFactoryApp {
             );
             return;
         }
-        let template = expand_home_path(&self.new_project_template).map(|t| target_dir.join(t));
+        // Resolve `..` by hand: the project folder does not exist yet, and the OS cannot walk out of a missing folder.
+        let template = expand_home_path(&self.new_project_template).map(|t| {
+            let mut resolved = PathBuf::new();
+            for part in target_dir.join(t).components() {
+                match part {
+                    std::path::Component::ParentDir => {
+                        resolved.pop();
+                    }
+                    std::path::Component::CurDir => {}
+                    other => resolved.push(other),
+                }
+            }
+            resolved
+        });
         if let Some(dir) = &template {
             if !dir.join("factory.yaml").is_file() {
                 self.set_status(trf("No factory.yaml in template {}", &[&dir.display()]), true);
