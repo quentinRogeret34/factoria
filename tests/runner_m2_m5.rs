@@ -471,7 +471,7 @@ fn m5_headless_runner_rejects_invalid_transition() {
     write_executable(
         &fake_claude,
         r#"#!/bin/sh
-printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"{\\\"outputs\\\":\\\"bad\\\",\\\"next\\\":\\\"handoff\\\",\\\"reason\\\":\\\"skip\\\"}","total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":5}}\n'
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"{\\"outputs\\":\\"bad\\",\\"next\\":\\"handoff\\",\\"reason\\":\\"skip\\"}","total_cost_usd":0.01,"usage":{"input_tokens":10,"output_tokens":5}}\n'
 "#,
     );
 
