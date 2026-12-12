@@ -173,7 +173,7 @@ fn brand(ui: &mut Ui, daemon_alive: bool) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-        egui::Image::new(egui::include_image!("../../assets/logo/factoria-mark.png"))
+        egui::Image::new(egui::include_image!("../../assets/logo/factoria-mark.svg"))
             .tint(theme::text_primary())
             .paint_at(ui, rect);
         let painter = ui.painter();
@@ -951,15 +951,20 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                         app.new_run_kind = kind.clone();
                     }
                 }
-                let preview = runner::slugify_branch(&runner::branch_source(&app.new_run_task));
+                // The suggestion is real text, not a hint, so it can be edited in place.
+                if !app.new_run_branch_edited {
+                    app.new_run_branch = runner::slugify_branch(&runner::branch_source(&app.new_run_task));
+                }
                 ui.label(theme::muted(&format!("{}/", app.new_run_kind)));
-                ui.add(
+                let resp = ui.add(
                     TextEdit::singleline(&mut app.new_run_branch)
                         .desired_width(f32::INFINITY)
                         .min_size(Vec2::new(0.0, CONTROL_H))
-                        .margin(Margin::symmetric(10, 6))
-                        .hint_text(preview),
+                        .margin(Margin::symmetric(10, 6)),
                 );
+                if resp.changed() {
+                    app.new_run_branch_edited = true;
+                }
             });
 
             ui.add_space(10.0);

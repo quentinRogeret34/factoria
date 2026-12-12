@@ -255,6 +255,8 @@ pub struct LocalFactoryApp {
     pub new_run_blueprint: String,
     pub new_run_kind: String,
     pub new_run_branch: String,
+    /// Set once the branch name is typed by hand; until then it follows the task.
+    pub new_run_branch_edited: bool,
     pub editor_root: Option<PathBuf>,
     /// Factory tree: (path, is_dir), sorted.
     pub editor_entries: Vec<(PathBuf, bool)>,
@@ -358,6 +360,7 @@ impl LocalFactoryApp {
             new_run_blueprint: String::new(),
             new_run_kind: "feat".to_string(),
             new_run_branch: String::new(),
+            new_run_branch_edited: false,
             editor_root: None,
             editor_entries: Vec::new(),
             editor_expanded: HashSet::new(),
@@ -1714,6 +1717,7 @@ impl LocalFactoryApp {
         self.new_run_task.clear();
         self.new_run_base.clear();
         self.new_run_branch.clear();
+        self.new_run_branch_edited = false;
 
         match mode {
             RunMode::InteractivePty => {
