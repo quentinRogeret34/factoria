@@ -4054,6 +4054,8 @@ fn layout_plan(
         .map(|(i, s)| (s.name.as_str(), i))
         .collect();
     let short = |w: &Option<String>| w.as_deref().map(|t| truncate(t, 22));
+    // Between stacked stages the label has a whole node width; side lanes would overlap the nodes.
+    let long = |w: &Option<String>| w.as_deref().map(|t| truncate(t, 38));
     let mut edges = Vec::new();
     if let Some(first) = bp.start.as_deref().and_then(|s| rects.get(s)) {
         edges.push(PlanEdge {
@@ -4084,7 +4086,7 @@ fn layout_plan(
                         b
                     };
                     PlanEdge {
-                        label: short(&t.when).map(|l| (a.lerp(b, 0.5), l)),
+                        label: long(&t.when).map(|l| (a.lerp(b, 0.5), l)),
                         points: vec![
                             a,
                             Pos2::new(a.x, (a.y + b.y) / 2.0),
@@ -4140,7 +4142,7 @@ fn layout_plan(
                     let a = from.center_bottom();
                     let b = Pos2::new(end.center().x, end.top());
                     PlanEdge {
-                        label: short(&t.when).map(|l| (a.lerp(b, 0.5), l)),
+                        label: long(&t.when).map(|l| (a.lerp(b, 0.5), l)),
                         points: vec![
                             a,
                             Pos2::new(a.x, (a.y + b.y) / 2.0),
@@ -4990,18 +4992,25 @@ fn structure_sections(
     plan: &str,
     model_edit: &mut Option<String>,
 ) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(format!("{}.stages.{}", plan_yaml_key(plan), stage.name))
-                .font(FontId::monospace(10.5))
-                .color(theme::text_muted()),
-        );
-        if let Some(file) = &stage.prompt_file {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), 22.0),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            if let Some(file) = &stage.prompt_file {
                 mono_badge(ui, &file.to_string_lossy(), theme::text_secondary());
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{}.stages.{}", plan_yaml_key(plan), stage.name))
+                            .font(FontId::monospace(10.5))
+                            .color(theme::text_muted()),
+                    )
+                    .truncate(),
+                );
             });
-        }
-    });
+        },
+    );
     inspector_card(ui, |ui| {
         let worker = stage.worker.as_deref().or(bp.worker.as_deref());
         ui.horizontal(|ui| {
