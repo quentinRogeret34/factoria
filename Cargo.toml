@@ -3,6 +3,9 @@ name = "lfactory"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.84"
+license = "Apache-2.0"
+repository = "https://github.com/quentinRogeret34/factoria"
+homepage = "https://factoria.qrogeret.xyz"
 description = "Factoria: a local software factory that drives agent CLIs (Claude Code, Codex, Gemini CLI, OpenCode, Antigravity) through Open Factory Spec (OFS) v0.1 blueprints"
 
 [lib]

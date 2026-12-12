@@ -1,11 +1,28 @@
 <p align="center">
-  <img src="assets/logo/factoria-icon.png" width="96" alt="Factoria logo">
+  <a href="https://factoria.qrogeret.xyz">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/banner-dark.png">
+      <img src="assets/readme/banner-light.png" alt="Factoria: a software factory that runs on your machine" width="100%">
+    </picture>
+  </a>
 </p>
 
-<h1 align="center">Factoria</h1>
+<p align="center">
+  <a href="https://github.com/quentinRogeret34/factoria/releases/latest"><img src="https://img.shields.io/github/v/release/quentinRogeret34/factoria?style=flat-square&color=18181b&label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-18181b?style=flat-square&logo=apple" alt="macOS Apple Silicon">
+  <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20egui-18181b?style=flat-square&logo=rust" alt="Built with Rust and egui">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-18181b?style=flat-square" alt="License Apache-2.0"></a>
+</p>
 
-<p align="center">A software factory that runs on your machine.<br>
-<a href="https://factoria.qrogeret.xyz">factoria.qrogeret.xyz</a></p>
+<p align="center">
+  <a href="https://factoria.qrogeret.xyz">Website</a> ·
+  <a href="https://github.com/quentinRogeret34/factoria/releases/latest">Download</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#a-factory-folder">Factory format</a> ·
+  <a href="#command-line">CLI</a>
+</p>
+
+---
 
 Factoria runs every coding task through a blueprint you version: plan, implement, review, verify. Agent CLIs do the work in isolated git worktrees, you approve the steps that matter, and every run is scored.
 
@@ -27,7 +44,7 @@ Factories are plain folders that follow the Open Factory Spec (OFS) v0.1. They l
 
 ### macOS app
 
-Download the `.dmg` from the [latest release](https://github.com/quentinRogeret34/qfactory/releases/latest) (Apple Silicon) and drag Factoria to Applications. The app is not notarized: on first launch, right-click it and choose Open, or run:
+Download the `.dmg` from the [latest release](https://github.com/quentinRogeret34/factoria/releases/latest) (Apple Silicon) and drag Factoria to Applications. The app is not notarized: on first launch, right-click it and choose Open, or run:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Factoria.app
@@ -134,3 +151,7 @@ make fmt
 ```
 
 The design file is `design-plans/design.fig` (OpenPencil): design system, app screens and website.
+
+## License
+
+Factoria is released under the [Apache License 2.0](LICENSE). The bundled Geist fonts are under the SIL Open Font License and the Lucide icons under the ISC license; their license files sit next to them in `assets/`.
