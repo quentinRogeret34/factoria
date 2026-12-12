@@ -1,6 +1,6 @@
 use egui::{
     Align2, Color32, CornerRadius, Event, EventFilter, FontId, Key, Modifiers, Pos2, Rect,
-    RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
+    RichText, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
 };
 
 use crate::pty::{egui_key_to_bytes, TerminalSession, TerminalSnapshot};
@@ -86,7 +86,7 @@ pub fn compute_grid_size(avail: Vec2, cell_w: f32, cell_h: f32) -> (u16, u16) {
 /// Render an interactive embedded PTY terminal widget for `session`.
 pub fn render_terminal(ui: &mut Ui, session: &TerminalSession, auto_focus: bool) {
     let font_id = FontId::monospace(TERMINAL_FONT_SIZE);
-    let (cell_w, cell_h) = ui.fonts(|f| {
+    let (cell_w, cell_h) = ui.fonts_mut(|f| {
         let w = f.glyph_width(&font_id, 'M').max(7.0);
         let h = f.row_height(&font_id).max(15.0);
         (w, h)
@@ -113,7 +113,7 @@ pub fn render_terminal(ui: &mut Ui, session: &TerminalSession, auto_focus: bool)
     }
     response.widget_info(|| {
         WidgetInfo::labeled(
-            WidgetType::Other,
+            Role::Unknown,
             true,
             format!("Terminal. {}", tr(RELEASE_FOCUS_HINT)),
         )
@@ -312,7 +312,11 @@ fn paint_snapshot(
             Pos2::new(rect.max.x - 165.0, rect.min.y + 8.0),
             Vec2::new(155.0, 24.0),
         );
-        let badge_resp = ui.interact(badge_rect, ui.id().with("scrollback_reset"), Sense::click());
+        let badge_resp = ui.interact(
+            badge_rect,
+            ui.scope_id().with("scrollback_reset"),
+            Sense::click(),
+        );
         painter.rect_filled(
             badge_rect,
             CornerRadius::same(theme::RADIUS_CARD),

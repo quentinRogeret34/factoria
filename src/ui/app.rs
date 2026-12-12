@@ -2234,7 +2234,8 @@ impl eframe::App for LocalFactoryApp {
         theme::bg_base().to_normalized_gamma_f32()
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         self.drain_bg_events();
         if let Ok(mut rid) = self.poll_selected_run.lock() {
             rid.clone_from(&self.selected_run_id);
@@ -2250,9 +2251,9 @@ impl eframe::App for LocalFactoryApp {
             ctx.request_repaint_after(REFRESH_INTERVAL);
         }
 
-        views::render_sidebar(ctx, self);
-        views::render_top_bar(ctx, self);
-        views::render_central_panel(ctx, self);
+        views::render_sidebar(ui, self);
+        views::render_top_bar(ui, self);
+        views::render_central_panel(ui, self);
         views::render_modals(ctx, self);
         views::render_toast(ctx, self);
         views::window_resize_edges(ctx);

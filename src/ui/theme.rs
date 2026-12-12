@@ -100,7 +100,7 @@ pub fn apply_visuals(ctx: &egui::Context) {
     visuals.window_fill = bg_card();
     visuals.extreme_bg_color = bg_elevated();
     visuals.faint_bg_color = bg_card_hover();
-    visuals.code_bg_color = bg_elevated();
+    visuals.code.bg_color = bg_elevated();
     visuals.override_text_color = Some(text_primary());
     visuals.hyperlink_color = accent();
     visuals.selection.bg_fill = alpha(accent(), 60);
@@ -150,7 +150,7 @@ pub fn apply_visuals(ctx: &egui::Context) {
 
     ctx.set_visuals(visuals);
 
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.global_style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
     style.spacing.window_margin = Margin::same(20);
@@ -163,7 +163,7 @@ pub fn apply_visuals(ctx: &egui::Context) {
         (TextStyle::Monospace, FontId::monospace(12.5)),
     ]
     .into();
-    ctx.set_style(style);
+    ctx.set_global_style(style);
 }
 
 /// Geist ships in the binary so the UI reads the same on every machine; JetBrains Mono is used when

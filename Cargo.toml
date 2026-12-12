@@ -2,7 +2,7 @@
 name = "lfactory"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.84"
+rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/quentinRogeret34/factoria"
 homepage = "https://factoria.qrogeret.xyz"
@@ -20,12 +20,12 @@ path = "src/main.rs"
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "=4.5.61", features = ["derive"] }
-eframe = { version = "=0.31.1", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
-egui = "=0.31.1"
-egui_extras = { version = "=0.31.1", default-features = false, features = ["svg"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
 marked-yaml = "0.7"
 portable-pty = "=0.9.0"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
@@ -33,8 +33,17 @@ tokio = { version = "=1.53.3", features = ["full"] }
 uuid = { version = "=1.12.1", features = ["v4"] }
 vt100 = "=0.17.0"
 
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+mem_forget = "warn"
+
 [target.'cfg(target_os = "linux")'.dependencies]
-eframe = { version = "=0.31.1", default-features = false, features = ["x11", "wayland"] }
+eframe = { version = "0.38", default-features = false, features = ["x11", "wayland"] }
 
 [package.metadata.packager]
 product-name = "Factoria"

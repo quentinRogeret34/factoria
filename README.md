@@ -52,7 +52,7 @@ xattr -dr com.apple.quarantine /Applications/Factoria.app
 
 ### From source
 
-Requires Rust 1.84 or newer and at least one supported agent CLI on the `PATH`.
+Requires Rust 1.95 or newer and at least one supported agent CLI on the `PATH`.
 
 ```sh
 make run            # build and launch the desktop app (release)

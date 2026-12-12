@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{
     Align, Align2, Color32, ComboBox, CornerRadius, FontId, Frame, Id, Layout, Margin, Pos2, Rect,
-    RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2, WidgetInfo, WidgetType,
+    RichText, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2, WidgetInfo,
 };
 
 use crate::db::{BenchResultRecord, GateRecord, ImproveProposalRecord, RunRecord, ScoreRecord};
@@ -38,11 +38,12 @@ const RUN_FILTERS: [(&str, Option<&str>); 5] = [
 
 type NavEntry = (NavTab, &'static str, &'static str, Option<(usize, Color32)>);
 
-pub fn render_sidebar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+pub fn render_sidebar(root: &mut Ui, app: &mut LocalFactoryApp) {
+    let ctx = &root.ctx().clone();
     let terminal_shown = app.selected_tab == NavTab::Terminal
         || (app.selected_tab == NavTab::Run && app.run_hub_tab == RunHubTab::Terminal);
     let allow_shortcut =
-        !ctx.wants_keyboard_input() && (cfg!(target_os = "macos") || !terminal_shown);
+        !ctx.egui_wants_keyboard_input() && (cfg!(target_os = "macos") || !terminal_shown);
     if allow_shortcut && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
         app.toggle_sidebar();
     }
@@ -89,9 +90,9 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
 
     let mut archive_req: Option<String> = None;
 
-    egui::SidePanel::left("nav_sidebar")
+    egui::Panel::left("nav_sidebar")
         .resizable(false)
-        .exact_width(if collapsed {
+        .exact_size(if collapsed {
             SIDEBAR_COLLAPSED_WIDTH
         } else {
             SIDEBAR_WIDTH
@@ -102,7 +103,7 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                 .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
                 .inner_margin(Margin::symmetric(12, 20)),
         )
-        .show(ctx, |ui| {
+        .show(root, |ui| {
             #[cfg(target_os = "macos")]
             ui.add_space(28.0);
             if collapsed {
@@ -259,11 +260,7 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                         )
                         .on_hover_text(tr("Sync workspace factories"));
                     sync.widget_info(|| {
-                        WidgetInfo::labeled(
-                            WidgetType::Button,
-                            true,
-                            tr("Sync workspace factories"),
-                        )
+                        WidgetInfo::labeled(Role::Button, true, tr("Sync workspace factories"))
                     });
                     if sync.clicked() {
                         app.sync_workspaces();
@@ -354,7 +351,7 @@ fn sidebar_toggle_button(ui: &mut Ui, collapsed: bool, size: Vec2) -> bool {
     } else {
         trf("Collapse sidebar ({})", &[&shortcut])
     };
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     resp.on_hover_text(tip).clicked()
 }
 
@@ -381,7 +378,7 @@ fn brand_compact(ui: &mut Ui, daemon_alive: bool) {
         Stroke::new(2.5_f32, theme::bg_sidebar()),
     );
     resp.on_hover_text(format!("Factoria · {status}"))
-        .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, status));
+        .widget_info(|| WidgetInfo::labeled(Role::Label, true, status));
 }
 
 fn nav_item_compact(
@@ -441,7 +438,7 @@ fn nav_item_compact(
         Some((count, _)) => format!("{label} ({count})"),
         None => label.to_string(),
     };
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, &tip));
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &tip));
     resp.on_hover_text(tip).clicked()
 }
 
@@ -495,12 +492,7 @@ fn project_row_compact(
     }
     focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
     resp.widget_info(|| {
-        WidgetInfo::selected(
-            WidgetType::SelectableLabel,
-            true,
-            selected,
-            format!("{name}, {sub}"),
-        )
+        WidgetInfo::selected(Role::Button, true, selected, format!("{name}, {sub}"))
     });
     let tip = if selected {
         format!("{name} ({sub})\n{}", tr("Click again to show all projects"))
@@ -515,7 +507,7 @@ fn project_row_compact(
             .clicked()
         {
             archive = true;
-            ui.close_menu();
+            ui.close();
         }
     });
     (resp.clicked(), archive)
@@ -572,7 +564,7 @@ fn brand(ui: &mut Ui, daemon_alive: bool) {
             Stroke::new(2.5_f32, theme::bg_sidebar()),
         );
         resp.on_hover_text(status)
-            .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, status));
+            .widget_info(|| WidgetInfo::labeled(Role::Label, true, status));
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(
@@ -662,7 +654,7 @@ fn nav_item(
             Some((count, _)) => format!("{label}, {count}"),
             None => label.to_string(),
         };
-        WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, name)
+        WidgetInfo::selected(Role::Button, true, selected, name)
     });
     resp.clicked()
 }
@@ -740,12 +732,7 @@ fn project_row(
     }
     focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
     resp.widget_info(|| {
-        WidgetInfo::selected(
-            WidgetType::SelectableLabel,
-            true,
-            selected,
-            format!("{name}, {sub}"),
-        )
+        WidgetInfo::selected(Role::Button, true, selected, format!("{name}, {sub}"))
     });
     let mut archive = false;
     let resp = resp.on_hover_text(if selected {
@@ -759,7 +746,7 @@ fn project_row(
             .clicked()
         {
             archive = true;
-            ui.close_menu();
+            ui.close();
         }
     });
     (resp.clicked(), archive)
@@ -783,20 +770,21 @@ fn plan_count_label(n: usize) -> String {
 
 // Top bar
 
-pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
-    egui::TopBottomPanel::top("top_bar")
-        .exact_height(52.0)
+pub fn render_top_bar(root: &mut Ui, app: &mut LocalFactoryApp) {
+    let ctx = &root.ctx().clone();
+    egui::Panel::top("top_bar")
+        .exact_size(52.0)
         .show_separator_line(false)
         .frame(
             Frame::new()
                 .fill(theme::bg_base())
                 .inner_margin(Margin::symmetric(18, 9)),
         )
-        .show(ctx, |ui| {
+        .show(root, |ui| {
             // Without system decorations (and under the transparent macOS title bar), the empty part of this bar moves the window.
             let bar = ui.interact(
                 ui.max_rect().expand(9.0),
-                Id::new("title_drag"),
+                Id::unique("title_drag"),
                 Sense::click_and_drag(),
             );
             let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -903,8 +891,8 @@ enum Jump {
 
 /// The search field jumps to a project, plan, run or stage; Cmd+K focuses it.
 fn jump_search(ui: &mut Ui, app: &mut LocalFactoryApp) {
-    let field_id = Id::new("global_search");
-    let hovered_id = Id::new("global_search_popup_hovered");
+    let field_id = Id::unique("global_search");
+    let hovered_id = Id::unique("global_search_popup_hovered");
     if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
         ui.memory_mut(|m| m.request_focus(field_id));
     }
@@ -920,7 +908,7 @@ fn jump_search(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 let edit = ui.add(
                     TextEdit::singleline(&mut app.search_query)
                         .id(field_id)
-                        .frame(false)
+                        .frame(Frame::NONE)
                         .margin(Margin::symmetric(0, 4))
                         .hint_text(
                             RichText::new(tr("Go to a project, plan, run or stage..."))
@@ -957,7 +945,7 @@ fn jump_search(ui: &mut Ui, app: &mut LocalFactoryApp) {
     let results = jump_results(app, &query);
     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     let mut picked: Option<usize> = enter.then_some(0).filter(|_| !results.is_empty());
-    let area = egui::Area::new(Id::new("global_search_popup"))
+    let area = egui::Area::new(Id::unique("global_search_popup"))
         .order(egui::Order::Foreground)
         .fixed_pos(frame.response.rect.left_bottom() + Vec2::new(0.0, 6.0))
         .show(ui.ctx(), |ui| {
@@ -1144,7 +1132,7 @@ fn open_run_hub(app: &mut LocalFactoryApp, run_id: &str) {
 }
 
 fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
-    let id = Id::new("settings_popover");
+    let id = Id::unique("settings_popover");
     let mut open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     let button = egui::Button::image(icon_image("settings", 16.0, theme::text_secondary()))
         .fill(if open {
@@ -1156,7 +1144,7 @@ fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .min_size(Vec2::splat(30.0));
     let resp = ui.add(button).on_hover_text(tr("Settings"));
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tr("Settings")));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr("Settings")));
     if resp.clicked() {
         open = !open;
     }
@@ -1259,7 +1247,7 @@ fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
     );
     focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
     let checked = *on;
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, checked, label));
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, checked, label));
     resp
 }
 
@@ -1307,7 +1295,7 @@ fn window_controls(ui: &mut Ui, maximized: bool) {
                 ("Minimize", egui::ViewportCommand::Minimized(true))
             }
         };
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tr(label)));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr(label)));
         if resp.clicked() {
             ctx.send_viewport_cmd(cmd);
         }
@@ -1324,8 +1312,8 @@ pub fn window_resize_edges(ctx: &egui::Context) {
     if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
         return;
     }
-    let screen = ctx.screen_rect();
-    egui::Area::new(Id::new("window_border"))
+    let screen = ctx.content_rect();
+    egui::Area::new(Id::unique("window_border"))
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .interactable(false)
@@ -1364,7 +1352,8 @@ pub fn window_resize_edges(ctx: &egui::Context) {
 
 // Central router
 
-pub fn render_central_panel(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+pub fn render_central_panel(root: &mut Ui, app: &mut LocalFactoryApp) {
+    let ctx = &root.ctx().clone();
     egui::CentralPanel::default()
         .frame(Frame::new().fill(theme::bg_base()).inner_margin(
             if app.selected_tab == NavTab::Blueprint {
@@ -1378,10 +1367,10 @@ pub fn render_central_panel(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                 }
             },
         ))
-        .show(ctx, |ui| {
+        .show(root, |ui| {
             let fade = fx::tween(
                 ctx,
-                Id::new(("view_fade", app.selected_tab as u8)),
+                Id::unique(("view_fade", app.selected_tab as u8)),
                 1.0,
                 0.35,
             );
@@ -1423,7 +1412,7 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     if app.add_factory_open {
         let mut register = false;
         let mut browse = false;
-        let resp = egui::Modal::new(Id::new("add_factory_modal"))
+        let resp = egui::Modal::new(Id::unique("add_factory_modal"))
             .backdrop_color(Color32::from_black_alpha(170))
             .frame(modal_frame())
             .show(ctx, |ui| {
@@ -1485,7 +1474,7 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
         return;
     }
     let mut launch = false;
-    let resp = egui::Modal::new(Id::new("new_run_modal"))
+    let resp = egui::Modal::new(Id::unique("new_run_modal"))
         .backdrop_color(Color32::from_black_alpha(170))
         .frame(modal_frame())
         .show(ctx, |ui| {
@@ -1733,7 +1722,7 @@ pub fn render_toast(ctx: &egui::Context, app: &mut LocalFactoryApp) {
         return;
     };
     let now = ctx.input(|i| i.time);
-    let born_id = Id::new(("toast_born", &msg));
+    let born_id = Id::unique(("toast_born", &msg));
     let born = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(born_id, || now));
     let age = (now - born) as f32;
     // Errors stay until dismissed: the user may be away when a background job fails.
@@ -1757,7 +1746,7 @@ pub fn render_toast(ctx: &egui::Context, app: &mut LocalFactoryApp) {
         theme::emerald()
     };
 
-    let area = egui::Area::new(Id::new("toast"))
+    let area = egui::Area::new(Id::unique("toast"))
         .anchor(
             Align2::RIGHT_BOTTOM,
             Vec2::new(-24.0, -24.0 + (1.0 - k) * 30.0),
@@ -1782,9 +1771,8 @@ pub fn render_toast(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                         ui.label(RichText::new(if is_error { "⚠" } else { "✔" }).color(color));
                         ui.label(RichText::new(&msg).size(13.0));
                         let close = ui.add(egui::Button::new(theme::muted("✕")).frame(false));
-                        close.widget_info(|| {
-                            WidgetInfo::labeled(WidgetType::Button, true, tr("Dismiss"))
-                        });
+                        close
+                            .widget_info(|| WidgetInfo::labeled(Role::Button, true, tr("Dismiss")));
                         if close.clicked() {
                             app.status_banner = None;
                         }
@@ -2112,7 +2100,7 @@ fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         .as_deref()
                         .unwrap_or(tr("all factories"))],
                 )));
-                let shown = fx::tween(&ctx, Id::new("hero_avg"), avg.unwrap_or(0.0), 1.2);
+                let shown = fx::tween(&ctx, Id::unique("hero_avg"), avg.unwrap_or(0.0), 1.2);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.label(
@@ -2174,7 +2162,7 @@ fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 ui,
                 w,
                 "Live runs",
-                fx::tween(&ctx, Id::new("kpi_live"), live as f32, 0.8),
+                fx::tween(&ctx, Id::unique("kpi_live"), live as f32, 0.8),
                 |v| format!("{:.0}", v),
                 theme::text_primary(),
             );
@@ -2182,7 +2170,7 @@ fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 ui,
                 w,
                 "Pending gates",
-                fx::tween(&ctx, Id::new("kpi_gates"), gates as f32, 0.8),
+                fx::tween(&ctx, Id::unique("kpi_gates"), gates as f32, 0.8),
                 |v| format!("{:.0}", v),
                 theme::text_secondary(),
             );
@@ -2190,7 +2178,7 @@ fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 ui,
                 w,
                 "Spend",
-                fx::tween(&ctx, Id::new("kpi_spend"), spend as f32, 1.0),
+                fx::tween(&ctx, Id::unique("kpi_spend"), spend as f32, 1.0),
                 |v| format!("${v:.2}"),
                 theme::text_muted(),
             );
@@ -2198,7 +2186,7 @@ fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 ui,
                 w,
                 "Tokens",
-                fx::tween(&ctx, Id::new("kpi_tokens"), tokens as f32, 1.0),
+                fx::tween(&ctx, Id::unique("kpi_tokens"), tokens as f32, 1.0),
                 |v| theme::format_compact_int(v as i64),
                 theme::border_control(),
             );
@@ -2408,7 +2396,7 @@ fn run_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord, width: f32) -> 
             theme::text_muted(),
         );
     } else {
-        let progress = fx::reveal(&ctx, Id::new(("card_chart", &run.id, values.len())), 1.1);
+        let progress = fx::reveal(&ctx, Id::unique(("card_chart", &run.id, values.len())), 1.1);
         fx::area_chart(&painter, chart, &values, color, progress, marker);
     }
 
@@ -2433,11 +2421,7 @@ fn run_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord, width: f32) -> 
         );
     }
     resp.widget_info(|| {
-        WidgetInfo::labeled(
-            WidgetType::Button,
-            true,
-            format!("{}, {}", run.task, run.status),
-        )
+        WidgetInfo::labeled(Role::Button, true, format!("{}, {}", run.task, run.status))
     });
     resp.on_hover_text(format!("{}\n{}", run.task, short_id(&run.id)))
         .clicked()
@@ -2591,7 +2575,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
             x += col(3);
             match run_ratio(app, &run.id) {
                 Some(r) => {
-                    let shown = fx::tween(ui.ctx(), Id::new(("row_score", &run.id)), r, 0.9);
+                    let shown = fx::tween(ui.ctx(), Id::unique(("row_score", &run.id)), r, 0.9);
                     fx::bar(
                         painter,
                         Rect::from_min_size(
@@ -2822,7 +2806,7 @@ fn top_factories_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
             );
             if !history.is_empty() {
                 let progress =
-                    fx::reveal(ui.ctx(), Id::new(("spark", &f.name, history.len())), 1.0);
+                    fx::reveal(ui.ctx(), Id::unique(("spark", &f.name, history.len())), 1.0);
                 fx::area_chart(
                     painter,
                     spark,
@@ -3334,7 +3318,7 @@ fn plans_column(
                         .min_size(Vec2::splat(26.0)),
                 )
                 .on_hover_text(tr("Add a plan (x-blueprints in factory.yaml)"));
-            b.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tr("Add a plan")));
+            b.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr("Add a plan")));
             add_plan = b.clicked();
         });
     });
@@ -3448,7 +3432,7 @@ fn plans_column(
                 ),
                 theme::text_muted(),
             );
-            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "factory.yaml"));
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "factory.yaml"));
             open_yaml = resp.clicked();
         },
     );
@@ -3564,7 +3548,7 @@ fn plan_card(ui: &mut Ui, bp: &BlueprintConfig, plan: &str, selected: bool, live
         theme::text_muted(),
     );
     focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, &label));
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &label));
     resp.clicked()
 }
 
@@ -4053,7 +4037,7 @@ fn plans_canvas(
                     let rect = layout.rects[&stage.name];
                     let resp = ui.interact(
                         rect,
-                        Id::new(("plan_node", &key, &stage.name)),
+                        Id::unique(("plan_node", &key, &stage.name)),
                         Sense::click_and_drag(),
                     );
                     if resp.dragged() {
@@ -4084,7 +4068,7 @@ fn plans_canvas(
                     }
                     resp.widget_info(|| {
                         WidgetInfo::selected(
-                            WidgetType::SelectableLabel,
+                            Role::Button,
                             true,
                             selected.as_deref() == Some(stage.name.as_str()),
                             stage.display_name.as_deref().unwrap_or(&stage.name),
@@ -4182,7 +4166,7 @@ fn draw_plan_node(
     let painter = ui.painter();
     let hover = fx::tween(
         ctx,
-        Id::new(("plan_node_hover", &stage.name)),
+        Id::unique(("plan_node_hover", &stage.name)),
         if hovered { 1.0 } else { 0.0 },
         0.15,
     );
@@ -4436,7 +4420,7 @@ fn link_row(ui: &mut Ui, icon_name: &str, label: &str, detail: &str, mono: bool)
         FontId::proportional(11.0),
         theme::text_muted(),
     );
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     resp.clicked()
 }
 
@@ -4975,7 +4959,7 @@ const EMBEDDED: &str = "embedded_view";
 
 fn is_embedded(ui: &Ui) -> bool {
     ui.ctx()
-        .data(|d| d.get_temp::<bool>(Id::new(EMBEDDED)))
+        .data(|d| d.get_temp::<bool>(Id::unique(EMBEDDED)))
         .unwrap_or(false)
 }
 
@@ -5154,7 +5138,7 @@ fn render_run_hub(ui: &mut Ui, app: &mut LocalFactoryApp) {
     ui.add_space(12.0);
 
     ui.ctx()
-        .data_mut(|d| d.insert_temp(Id::new(EMBEDDED), true));
+        .data_mut(|d| d.insert_temp(Id::unique(EMBEDDED), true));
     match app.run_hub_tab {
         RunHubTab::Terminal => hub_terminal(ui, app, &run),
         RunHubTab::Graph => {
@@ -5170,7 +5154,7 @@ fn render_run_hub(ui: &mut Ui, app: &mut LocalFactoryApp) {
         RunHubTab::Pr => render_github_view(ui, app),
     }
     ui.ctx()
-        .data_mut(|d| d.insert_temp(Id::new(EMBEDDED), false));
+        .data_mut(|d| d.insert_temp(Id::unique(EMBEDDED), false));
 }
 
 fn hub_terminal(ui: &mut Ui, app: &mut LocalFactoryApp, run: &RunRecord) {
@@ -5239,7 +5223,7 @@ fn render_gates_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             for (i, gate) in pending.iter().enumerate() {
                 let appear = fx::reveal(
                     ui.ctx(),
-                    Id::new(("gate_in", &gate.id)),
+                    Id::unique(("gate_in", &gate.id)),
                     0.4 + 0.1 * i as f32,
                 );
                 ui.add_space((1.0 - appear) * 12.0);
@@ -5406,7 +5390,7 @@ fn render_scores_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                             );
                             let target = ratio.unwrap_or(0.0);
                             let shown =
-                                fx::tween(ui.ctx(), Id::new(("ring", &run.id)), target, 1.3);
+                                fx::tween(ui.ctx(), Id::unique(("ring", &run.id)), target, 1.3);
                             let color = theme::score_color(target as f64, 1.0);
                             fx::ring(ui.painter(), rect.center(), 66.0, 12.0, shown, color);
                             ui.painter().text(
@@ -5472,7 +5456,7 @@ fn render_scores_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                             } else {
                                 let progress = fx::reveal(
                                     ui.ctx(),
-                                    Id::new(("history", &run.factory_name, values.len())),
+                                    Id::unique(("history", &run.factory_name, values.len())),
                                     1.3,
                                 );
                                 fx::area_chart(
@@ -5614,7 +5598,7 @@ fn scorer_card(ui: &mut Ui, sc: &ScoreRecord) {
         ui.add_space(6.0);
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
-        let shown = fx::tween(ui.ctx(), Id::new(("scorer_bar", sc.id)), ratio, 1.0);
+        let shown = fx::tween(ui.ctx(), Id::unique(("scorer_bar", sc.id)), ratio, 1.0);
         fx::bar(ui.painter(), rect, shown, color);
         if !sc.rationale.trim().is_empty() {
             ui.add_space(8.0);
@@ -5870,8 +5854,10 @@ fn render_bench_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         theme::text_primary(),
                     );
                     let bar_w = rect.width() - label_w - 60.0;
-                    let a_shown = fx::tween(ui.ctx(), Id::new(("bench_a", task, &ref_a)), a, 1.0);
-                    let b_shown = fx::tween(ui.ctx(), Id::new(("bench_b", task, &ref_b)), b, 1.2);
+                    let a_shown =
+                        fx::tween(ui.ctx(), Id::unique(("bench_a", task, &ref_a)), a, 1.0);
+                    let b_shown =
+                        fx::tween(ui.ctx(), Id::unique(("bench_b", task, &ref_b)), b, 1.2);
                     fx::bar(
                         painter,
                         Rect::from_min_size(
@@ -6101,7 +6087,7 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 ui.horizontal_top(|ui| {
                     let ds = fx::tween(
                         ui.ctx(),
-                        Id::new(("imp_score", &prop.id)),
+                        Id::unique(("imp_score", &prop.id)),
                         prop.score_delta as f32,
                         1.0,
                     );
@@ -6113,7 +6099,7 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                     );
                     let dc = fx::tween(
                         ui.ctx(),
-                        Id::new(("imp_cost", &prop.id)),
+                        Id::unique(("imp_cost", &prop.id)),
                         prop.cost_delta_usd as f32,
                         1.0,
                     );
@@ -6351,7 +6337,7 @@ fn chip_inner(ui: &mut Ui, lead: Option<(&str, bool)>, label: &str, selected: bo
         .response
         .interact(Sense::click());
     focus_ring(ui, &resp, resp.rect, theme::RADIUS_CONTROL);
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, label));
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
     resp.clicked()
 }
 
@@ -6369,7 +6355,7 @@ fn focus_ring(ui: &Ui, resp: &egui::Response, rect: Rect, radius: u8) {
 /// Cuts `s` with an ellipsis so it fits `max_width` once laid out in `font`.
 fn fit_text(ui: &Ui, s: &str, font: &FontId, max_width: f32) -> String {
     let width = |t: &str| {
-        ui.fonts(|f| {
+        ui.fonts_mut(|f| {
             f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE)
                 .size()
                 .x
@@ -6531,7 +6517,7 @@ fn render_new_project_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
         .map(|p| p.name.clone())
         .collect();
 
-    let resp = egui::Modal::new(Id::new("new_project_modal"))
+    let resp = egui::Modal::new(Id::unique("new_project_modal"))
         .backdrop_color(Color32::from_black_alpha(170))
         .frame(modal_frame())
         .show(ctx, |ui| {
@@ -6679,7 +6665,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     let detected = app.harnesses.as_deref();
     let (models, models_loading) = (&app.models, &app.models_loading);
 
-    let resp = egui::Modal::new(Id::new("settings_modal"))
+    let resp = egui::Modal::new(Id::unique("settings_modal"))
         .backdrop_color(Color32::from_black_alpha(170))
         .frame(modal_frame())
         .show(ctx, |ui| {
@@ -6786,7 +6772,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                             name = format!("{} {n}", h.label);
                             n += 1;
                         }
-                        ui.ctx().data_mut(|data| data.insert_temp(Id::new(("profile_open", d.profiles.len())), true));
+                        ui.ctx().data_mut(|data| data.insert_temp(Id::unique(("profile_open", d.profiles.len())), true));
                         d.profiles.push(Profile {
                             name,
                             icon: h.logo.to_string(),
@@ -6809,7 +6795,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                     for (i, p) in d.profiles.iter_mut().enumerate() {
                         theme::inset_frame().show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            let open_id = Id::new(("profile_open", i));
+                            let open_id = Id::unique(("profile_open", i));
                             let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
 
                             ui.horizontal(|ui| {
@@ -6824,7 +6810,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                     )
                                     .on_hover_text(tr(if open { "Collapse" } else { "Expand" }));
                                 toggle.widget_info(|| {
-                                    WidgetInfo::labeled(WidgetType::Button, true, tr(if open { "Collapse" } else { "Expand" }))
+                                    WidgetInfo::labeled(Role::Button, true, tr(if open { "Collapse" } else { "Expand" }))
                                 });
                                 if toggle.clicked() {
                                     open = !open;
@@ -6998,7 +6984,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                         }
                                         let model = p.model.trim().to_string();
                                         let known = model.is_empty() || list.iter().any(|(id, _)| *id == model);
-                                        let custom_open = Id::new(("profile_model_custom", i));
+                                        let custom_open = Id::unique(("profile_model_custom", i));
                                         let mut picked_custom = ui.ctx().data(|d| d.get_temp::<bool>(custom_open)).unwrap_or(false);
                                         let custom = picked_custom || (!known && !loading);
                                         let selected_label = if model.is_empty() {
@@ -7040,7 +7026,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                                 )
                                                 .on_hover_text(tr("Reload the model list"));
                                             refresh.widget_info(|| {
-                                                WidgetInfo::labeled(WidgetType::Button, true, tr("Reload the model list"))
+                                                WidgetInfo::labeled(Role::Button, true, tr("Reload the model list"))
                                             });
                                             if refresh.clicked() {
                                                 fetch_req.push((p.clone(), true));
@@ -7136,7 +7122,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                         d.profiles.remove(i);
                     }
                     if ui.add(theme::ghost_button("+  Add profile")).clicked() {
-                        ui.ctx().data_mut(|data| data.insert_temp(Id::new(("profile_open", d.profiles.len())), true));
+                        ui.ctx().data_mut(|data| data.insert_temp(Id::unique(("profile_open", d.profiles.len())), true));
                         d.profiles.push(Profile {
                             name: format!("profile-{}", d.profiles.len() + 1),
                             icon: "claude".to_string(),
@@ -7374,7 +7360,7 @@ fn render_editor_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             .display()
             .to_string();
         let mut confirmed = false;
-        let resp = egui::Modal::new(Id::new("editor_delete_modal"))
+        let resp = egui::Modal::new(Id::unique("editor_delete_modal"))
             .backdrop_color(Color32::from_black_alpha(170))
             .frame(modal_frame())
             .show(ui.ctx(), |ui| {
@@ -7413,7 +7399,7 @@ fn line_start_char(text: &str, line: usize) -> usize {
 }
 
 fn set_editor_cursor(ctx: &egui::Context, char_idx: usize) {
-    let id = Id::new(EDITOR_ID);
+    let id = Id::unique(EDITOR_ID);
     let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     state
         .cursor
@@ -7428,9 +7414,9 @@ fn apply_completion(ctx: &egui::Context, app: &mut LocalFactoryApp, item: &str) 
     let Some(c) = app.editor_completion.take() else {
         return;
     };
-    let cursor = egui::TextEdit::load_state(ctx, Id::new(EDITOR_ID))
+    let cursor = egui::TextEdit::load_state(ctx, Id::unique(EDITOR_ID))
         .and_then(|s| s.cursor.char_range())
-        .map_or(c.start, |r| r.primary.index)
+        .map_or(c.start, |r| r.primary.index.0)
         .max(c.start);
     let (b0, b1) = (
         editor::byte_at(&app.editor_text, c.start),
@@ -7469,7 +7455,7 @@ fn code_editor(
         .collect();
     let markdown = path.extension().is_some_and(|e| e == "md");
     let font = FontId::monospace(editor::FONT_SIZE);
-    let row_h = ui.fonts(|f| f.row_height(&font));
+    let row_h = ui.fonts_mut(|f| f.row_height(&font));
 
     let mut trigger = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Space));
     let mut accept: Option<String> = None;
@@ -7539,11 +7525,13 @@ fn code_editor(
                         bottom: 10,
                     })
                     .show(ui, |ui| ui.add(egui::Label::new(gutter).selectable(false)));
-                let mut layouter = |ui: &Ui, text: &str, _wrap: f32| {
-                    ui.fonts(|f| f.layout_job(editor::highlight(text, markdown, &error_lines)))
+                let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
+                    ui.fonts_mut(|f| {
+                        f.layout_job(editor::highlight(text.as_str(), markdown, &error_lines))
+                    })
                 };
                 TextEdit::multiline(&mut app.editor_text)
-                    .id(Id::new(EDITOR_ID))
+                    .id(Id::unique(EDITOR_ID))
                     .code_editor()
                     .desired_width(f32::INFINITY)
                     .desired_rows(30)
@@ -7559,7 +7547,7 @@ fn code_editor(
     if changed {
         app.editor_lint_due = Some(now + std::time::Duration::from_millis(400));
     }
-    if let Some(cursor) = output.cursor_range.map(|r| r.primary.ccursor.index) {
+    if let Some(cursor) = output.cursor_range.map(|r| r.primary.index.0) {
         let (start, word) = editor::word_before(&app.editor_text, cursor);
         let auto = changed
             && editor::in_yaml(&app.editor_text, cursor, markdown)
@@ -7582,10 +7570,10 @@ fn code_editor(
         if let Some(c) = &app.editor_completion {
             let caret = output
                 .galley
-                .pos_from_ccursor(egui::text::CCursor::new(cursor));
+                .pos_from_cursor(egui::text::CCursor::new(cursor));
             let pos = output.galley_pos + caret.left_bottom().to_vec2() + Vec2::new(0.0, 2.0);
             let mut clicked = None;
-            egui::Area::new(Id::new("editor_completion"))
+            egui::Area::new(Id::unique("editor_completion"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(pos)
                 .show(&ctx, |ui| {
@@ -7715,24 +7703,24 @@ fn file_tree(
                 if is_dir {
                     if ui.button(tr("New file")).clicked() {
                         actions.push(TreeAction::Start(TreeEdit::NewFile(path.clone())));
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui.button(tr("New folder")).clicked() {
                         actions.push(TreeAction::Start(TreeEdit::NewFolder(path.clone())));
-                        ui.close_menu();
+                        ui.close();
                     }
                     ui.separator();
                 }
                 if ui.button(tr("Rename")).clicked() {
                     actions.push(TreeAction::Start(TreeEdit::Rename(path.clone())));
-                    ui.close_menu();
+                    ui.close();
                 }
                 if ui
                     .button(RichText::new(tr("Delete")).color(theme::rose()))
                     .clicked()
                 {
                     actions.push(TreeAction::Delete(path.clone()));
-                    ui.close_menu();
+                    ui.close();
                 }
             });
         }
@@ -7859,7 +7847,7 @@ fn tree_row(
         FontId::proportional(13.0),
         text_color,
     );
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, name));
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, name));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -8433,8 +8421,11 @@ mod tests {
             let Some(egui::ImageSource::Bytes { bytes, .. }) = logo_source(name) else {
                 panic!("no embedded logo for {name}");
             };
-            let img = egui_extras::image::load_svg_bytes(&bytes).unwrap();
-            assert!(img.pixels.iter().any(|p| p.a() > 0), "{name} renders blank");
+            let img = egui_extras::image::load_svg_bytes(&bytes, &Default::default()).unwrap();
+            assert!(
+                img.pixels().iter().any(|p| p.a() > 0),
+                "{name} renders blank"
+            );
         }
     }
 
