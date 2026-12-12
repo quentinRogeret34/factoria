@@ -149,7 +149,8 @@ pub fn run_improve_with_profile(
     })?;
 
     // The factory may sit in a subfolder of a repository holding several factories.
-    let prefix = run_git(factory_repo, &["rev-parse", "--show-prefix"])
+    let prefix = run_git(factory_repo, &["rev-parse", "--verify", "HEAD"])
+        .and_then(|_| run_git(factory_repo, &["rev-parse", "--show-prefix"]))
         .map(|p| p.trim().to_string())
         .map_err(|_| {
             anyhow!(
