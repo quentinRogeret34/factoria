@@ -13,7 +13,7 @@ MODE    ?= interactive
 LIMIT   ?= 5
 JSON    ?=
 
-.PHONY: help run dev build build-release install test check fmt clippy clean \
+.PHONY: help run dev build build-release install test check fmt fmt-check clippy deny typos machete lint ci hooks clean \
         validate server run-task score bench improve
 
 ##@ General
@@ -66,6 +66,25 @@ fmt: ## Format Rust source files with rustfmt
 
 clippy: ## Run clippy linter on all targets with warnings denied
 	$(CARGO) clippy --all-targets -- -D warnings
+
+fmt-check: ## Fail if Rust sources are not rustfmt-formatted
+	$(CARGO) fmt --check
+
+deny: ## Check dependency advisories, licenses and sources (cargo-deny)
+	$(CARGO) deny check
+
+typos: ## Spell-check sources and docs (typos-cli)
+	typos
+
+machete: ## Find unused dependencies (cargo-machete)
+	cargo machete
+
+lint: fmt-check clippy typos ## Fast local gate: formatting, clippy, spelling
+
+ci: lint test deny machete ## Everything CI runs
+
+hooks: ## Install the git pre-commit hook (runs `make lint`)
+	git config core.hooksPath .githooks
 
 ##@ lfactory CLI Workflows
 

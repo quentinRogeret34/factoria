@@ -1,0 +1,6 @@
+[files]
+# i18n.rs holds the French translations.
+extend-exclude = ["target/", "design-plans/", "assets/", "*.lock", "src/ui/i18n.rs"]
+
+[default.extend-words]
+projet = "projet"
