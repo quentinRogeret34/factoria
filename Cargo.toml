@@ -3,7 +3,7 @@ name = "lfactory"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.84"
-description = "Local software-factory runtime driving Claude Code CLI with Open Factory Spec (OFS) v0.1"
+description = "Factoria: a local software factory that drives agent CLIs (Claude Code, Codex, Gemini CLI, OpenCode, Antigravity) through Open Factory Spec (OFS) v0.1 blueprints"
 
 [lib]
 name = "lfactory"

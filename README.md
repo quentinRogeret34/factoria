@@ -1,0 +1,136 @@
+<p align="center">
+  <img src="assets/logo/factoria-icon.png" width="96" alt="Factoria logo">
+</p>
+
+<h1 align="center">Factoria</h1>
+
+<p align="center">A software factory that runs on your machine.<br>
+<a href="https://factoria.qrogeret.xyz">factoria.qrogeret.xyz</a></p>
+
+Factoria runs every coding task through a blueprint you version: plan, implement, review, verify. Agent CLIs do the work in isolated git worktrees, you approve the steps that matter, and every run is scored.
+
+Factories are plain folders that follow the Open Factory Spec (OFS) v0.1. They live in their own repository, never in the client's code: nothing is written to the target repository except the branch the agents work on.
+
+## Features
+
+- **Blueprints**: stages, workers, transitions and gates described in YAML, with a live graph of each run.
+- **Several agent CLIs**: Claude Code, Codex, Gemini CLI, OpenCode and Antigravity, detected on the machine and set up per profile (account folder, model, gateway such as OpenRouter or Ollama).
+- **Interactive or headless runs**: drive the agent in an embedded terminal, or let the daemon walk the blueprint stage by stage.
+- **Gates**: a run stops for your approval on a plan, a diff or a release, and resumes on approve or revise.
+- **Scores**: scorers grade each run (tests, lint, diff size, plan adherence) with a justification.
+- **Benchmarks**: replay a suite of reference tasks after each blueprint change and compare refs.
+- **Self-improvement**: proposals touch only `skills/`, `workers/` and `stages/`, on an `improve/<date>` branch. Nothing is merged for you.
+- **GitHub**: pull requests and checks per run, with per-client `gh` accounts.
+- **Desktop app**: native egui app with light and dark themes, in English and French.
+
+## Install
+
+### macOS app
+
+Download the `.dmg` from the [latest release](https://github.com/quentinRogeret34/qfactory/releases/latest) (Apple Silicon) and drag Factoria to Applications. The app is not notarized: on first launch, right-click it and choose Open, or run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Factoria.app
+```
+
+### From source
+
+Requires Rust 1.84 or newer and at least one supported agent CLI on the `PATH`.
+
+```sh
+make run            # build and launch the desktop app (release)
+make install        # install the lfactory binary into ~/.cargo/bin
+```
+
+To build the macOS bundle, install [cargo-packager](https://github.com/crabnebula-dev/cargo-packager) and run `cargo packager --release`. The `.dmg` lands in `target/release/`.
+
+## Quick start
+
+1. Launch the app and open the settings. The **Agent CLIs** card lists the CLIs found on the machine: create a profile for one in a click.
+2. Click **New project**: pick a folder for the factory, the local path of the repository to work on, and optionally a template to copy.
+3. Click **New run**, describe the task, choose a branch name and a mode, and launch.
+
+## A factory folder
+
+```
+my-factory/
+├── factory.yaml          # repositories, defaults, blueprint
+├── targets.local.yaml    # gitignored: repository name -> local checkout
+├── stages/               # long stage prompts
+├── workers/              # worker.md per worker, with its own skills/
+├── skills/               # shared skills (SKILL.md)
+├── scorers/              # scorer.md per scorer
+└── benchmarks/           # suites of reference tasks
+```
+
+```yaml
+schemaVersion: "0.1"
+name: my-factory
+repositories:
+  - name: app-backend
+blueprint:
+  worker: foreman
+  start:
+    to: plan
+  stages:
+    plan:
+      prompt: Analyze the task and outline a concise plan.
+      gates:
+        plan_signoff:
+          when: Always.
+          prompt: Review the plan before any code is written.
+      to: implement
+    implement:
+      worker: implementer
+      x-model: sonnet
+      prompt: Implement the plan and add tests.
+      to: verify
+    verify:
+      worker: implementer
+      prompt: Run linters and tests.
+      to:
+        - stage: end
+          when: All checks pass.
+        - stage: implement
+          when: Checks fail.
+```
+
+Unknown keys are ignored. Local extensions start with `x-`, for example `x-model` (model of a stage), `x-profile` (default launch profile) or `x-client` (grouping in the sidebar).
+
+## Command line
+
+The `lfactory` binary is both the app and a CLI. Run `lfactory --help` for every option.
+
+| Command | What it does |
+|---|---|
+| `lfactory` / `lfactory app [path]` | Launch the desktop app |
+| `lfactory init <dir>` | Scaffold a new factory folder |
+| `lfactory validate <factory>` | Validate a factory against OFS v0.1 |
+| `lfactory sync [dir]` | Register every factory found under a folder |
+| `lfactory run <factory> <task>` | Start a run for a task |
+| `lfactory gate <id> <decision>` | Approve or revise a pending gate |
+| `lfactory score <run-id>` | Run every scorer on a finished run |
+| `lfactory bench` | Run a benchmark suite against a git ref |
+| `lfactory improve` | Run the self-improvement loop |
+| `lfactory report` | Runs, costs, tokens and scores per client and factory |
+| `lfactory gc` | Prune old run worktrees and caches |
+| `lfactory server` | Run the daemon on its own |
+
+The Makefile wraps the common ones: `make help` lists them.
+
+## How it works
+
+- A local daemon keeps state in SQLite and listens on a Unix socket. The app starts one if none is running.
+- Each run gets its own git worktree and a generated config (plugins, MCP server, hooks, system prompt) passed to the agent CLI through flags, so the target repository is never modified.
+- Gates and stage transitions reach the daemon through an MCP server (`lfactory mcp`) and hooks (`lfactory hook`).
+- Data lives in `~/.local/share/lfactory` (override with `LFACTORY_DATA_DIR`), caches in `~/.cache/lfactory`, the socket in `$XDG_RUNTIME_DIR` or the temp folder.
+
+## Development
+
+```sh
+make test       # tests, warnings denied
+make clippy     # lints, warnings denied
+make fmt
+```
+
+The design file is `design-plans/design.fig` (OpenPencil): design system, app screens and website.

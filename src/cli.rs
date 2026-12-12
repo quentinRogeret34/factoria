@@ -20,7 +20,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Launch the standalone Local Factory desktop app.
+    /// Launch the standalone Factoria desktop app.
     App {
         /// Optional factory directory to open on launch.
         factory: Option<PathBuf>,
