@@ -123,6 +123,8 @@ pub struct Settings {
     #[serde(default)]
     pub french: bool,
     #[serde(default)]
+    pub light: bool,
+    #[serde(default)]
     pub profiles: Vec<Profile>,
     #[serde(default)]
     pub default_profile: String,
@@ -136,6 +138,7 @@ impl Default for Settings {
         let french = std::env::var("LANG").is_ok_and(|l| l.starts_with("fr"));
         Self {
             french,
+            light: false,
             profiles: vec![Profile {
                 name: "Default".to_string(),
                 icon: "claude".to_string(),

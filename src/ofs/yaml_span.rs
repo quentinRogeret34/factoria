@@ -58,6 +58,11 @@ impl YamlLineIndex {
         1 + self.line_offset
     }
 
+    /// 1-based line of the mapping key at exactly `path`, without falling back to ancestors.
+    pub fn exact_key_line(&self, path: &str) -> Option<usize> {
+        self.key_lines.get(path).copied()
+    }
+
     /// Look up the 1-based line number of a mapping key specifically.
     pub fn key_line_of(&self, path: &str) -> usize {
         if let Some(&line) = self.key_lines.get(path) {

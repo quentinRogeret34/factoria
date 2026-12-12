@@ -22,7 +22,7 @@ use crate::runner::{self, GatePolicy};
 use crate::scorers::{self, ScoreOutput, Violation};
 use crate::ui::i18n::{tr, trf};
 use crate::ui::settings::{Profile, Settings};
-use crate::ui::{github, i18n, views, AppLaunchConfig};
+use crate::ui::{github, i18n, theme, views, AppLaunchConfig};
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(300);
 const HEALTH_CHECK_INTERVAL: Duration = Duration::from_millis(1500);
@@ -233,7 +233,7 @@ pub struct LocalFactoryApp {
     pub new_project_repo_name: String,
     pub new_project_repo_path: String,
     pub new_project_profile: String,
-    pub new_project_extends: String,
+    pub new_project_template: String,
     pub new_project_group: String,
     pub new_run_open: bool,
     pub new_run_factory: String,
@@ -336,7 +336,7 @@ impl LocalFactoryApp {
             new_project_repo_name: String::new(),
             new_project_repo_path: String::new(),
             new_project_profile: String::new(),
-            new_project_extends: String::new(),
+            new_project_template: String::new(),
             new_project_group: String::new(),
             new_run_open: false,
             new_run_factory: String::new(),
@@ -398,6 +398,7 @@ impl LocalFactoryApp {
         };
         app.settings = Settings::load(&app.cfg.data_dir);
         i18n::set_french(app.settings.french);
+        theme::set_light(app.settings.light);
         app.new_run_profile = app.settings.default_profile.clone();
         app.refresh_from_db();
         app.check_daemon_health();
@@ -478,10 +479,10 @@ impl LocalFactoryApp {
         self.new_project_repo_name.clear();
         self.new_project_repo_path.clear();
         self.new_project_profile = self.settings.default_profile.clone();
-        self.new_project_extends.clear();
+        self.new_project_template.clear();
         let root = expand_home_path(&self.new_project_dir).unwrap_or_default();
         if Path::new(&root).join("_templates/base/factory.yaml").is_file() {
-            self.new_project_extends = "../_templates/base".to_string();
+            self.new_project_template = "../_templates/base".to_string();
         }
         self.new_project_group.clear();
         self.new_project_open = true;
@@ -532,6 +533,13 @@ impl LocalFactoryApp {
             );
             return;
         }
+        let template = expand_home_path(&self.new_project_template).map(|t| target_dir.join(t));
+        if let Some(dir) = &template {
+            if !dir.join("factory.yaml").is_file() {
+                self.set_status(trf("No factory.yaml in template {}", &[&dir.display()]), true);
+                return;
+            }
+        }
         if let Err(e) = std::fs::create_dir_all(&target_dir) {
             self.set_status(trf("Cannot create {}: {}", &[&target_dir.display(), &e]), true);
             return;
@@ -552,24 +560,47 @@ impl LocalFactoryApp {
             }
         };
 
-        let extends = self.new_project_extends.trim();
         let profile = self.new_project_profile.trim();
         let group = self.new_project_group.trim();
 
-        let mut yaml = format!("schemaVersion: \"0.1\"\nname: {slug}\n");
-        if !group.is_empty() {
-            yaml.push_str(&format!("x-client: {group}\n"));
-        }
-        if !profile.is_empty() {
-            yaml.push_str(&format!("x-profile: {profile}\n"));
-        }
-        if !extends.is_empty() {
-            yaml.push_str(&format!("x-extends: {extends}\n"));
-        }
-        if let Some(rname) = &repo_name {
-            yaml.push_str(&format!("repositories:\n  - name: {rname}\n"));
-        }
-        if extends.is_empty() {
+        let yaml = if let Some(dir) = &template {
+            // The template is copied rather than referenced with x-extends: a reference breaks as soon as
+            // either folder is moved or renamed in the Finder.
+            let copied = copy_template(dir, &target_dir).and_then(|()| {
+                let raw = std::fs::read_to_string(dir.join("factory.yaml"))?;
+                let mut doc: serde_yaml::Mapping = serde_yaml::from_str(&raw)?;
+                doc.insert("name".into(), slug.clone().into());
+                if !group.is_empty() {
+                    doc.insert("x-client".into(), group.into());
+                }
+                if !profile.is_empty() {
+                    doc.insert("x-profile".into(), profile.into());
+                }
+                if let Some(rname) = &repo_name {
+                    let mut repo = serde_yaml::Mapping::new();
+                    repo.insert("name".into(), rname.clone().into());
+                    doc.insert("repositories".into(), vec![serde_yaml::Value::Mapping(repo)].into());
+                }
+                Ok(serde_yaml::to_string(&doc)?)
+            });
+            match copied {
+                Ok(yaml) => yaml,
+                Err(e) => {
+                    self.set_status(trf("Cannot copy template: {}", &[&e]), true);
+                    return;
+                }
+            }
+        } else {
+            let mut yaml = format!("schemaVersion: \"0.1\"\nname: {slug}\n");
+            if !group.is_empty() {
+                yaml.push_str(&format!("x-client: {group}\n"));
+            }
+            if !profile.is_empty() {
+                yaml.push_str(&format!("x-profile: {profile}\n"));
+            }
+            if let Some(rname) = &repo_name {
+                yaml.push_str(&format!("repositories:\n  - name: {rname}\n"));
+            }
             yaml.push_str(
                 "blueprint:\n\
                  \x20 worker: foreman\n\
@@ -607,7 +638,8 @@ impl LocalFactoryApp {
                 target_dir.join("workers/implementer/worker.md"),
                 "---\nname: implementer\nworkerRole: custom\ndescription: Implements and verifies code changes\n---\nImplement the requested task cleanly and verify with the repository's test suite.\n",
             );
-        }
+            yaml
+        };
 
         if let Err(e) = std::fs::write(target_dir.join("factory.yaml"), yaml) {
             self.set_status(trf("Cannot write factory.yaml: {}", &[&e]), true);
@@ -636,6 +668,7 @@ impl LocalFactoryApp {
         }
         self.settings = self.settings_draft.clone();
         i18n::set_french(self.settings.french);
+        theme::set_light(self.settings.light);
         if self.settings.profile(&self.new_run_profile).is_none() {
             self.new_run_profile = self.settings.default_profile.clone();
         }
@@ -989,6 +1022,72 @@ impl LocalFactoryApp {
         }
     }
 
+    /// Writes `x-model` on a stage by editing its lines, so comments and layout of the file survive.
+    pub fn set_stage_model(&mut self, factory_name: &str, stage_path: &str, stage: &StageConfig, model: &str) {
+        let Some(root) = self.get_loaded_factory(factory_name).map(|f| f.root.clone()) else {
+            return;
+        };
+        let path = root.join(&stage.source_file);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.set_status(trf("Cannot read {}: {}", &[&path.display(), &e]), true);
+                return;
+            }
+        };
+        let Ok(idx) = ofs::yaml_span::YamlLineIndex::parse(&text, 0) else {
+            self.set_status(trf("Cannot parse {}", &[&path.display()]), true);
+            return;
+        };
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let indent_of = |l: &str| l.len() - l.trim_start().len();
+        if let Some(line) = idx.exact_key_line(&format!("{stage_path}.x-model")) {
+            let i = line - 1;
+            if model.is_empty() {
+                lines.remove(i);
+            } else {
+                lines[i] = format!("{}x-model: {model}", " ".repeat(indent_of(&lines[i])));
+            }
+        } else if !model.is_empty() {
+            let Some(line) = idx.exact_key_line(stage_path) else {
+                self.set_status(trf("Stage '{}' is not defined in {}", &[&stage.name, &path.display()]), true);
+                return;
+            };
+            if lines[line - 1].contains('{') {
+                self.set_status(tr("Inline stages cannot be edited here; use the file editor."), true);
+                return;
+            }
+            let stage_indent = indent_of(&lines[line - 1]);
+            let child_indent = lines[line..]
+                .iter()
+                .find(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+                .map(|l| indent_of(l))
+                .filter(|&n| n > stage_indent)
+                .unwrap_or(stage_indent + 2);
+            lines.insert(line, format!("{}x-model: {model}", " ".repeat(child_indent)));
+        } else {
+            return;
+        }
+        let mut out = lines.join("\n");
+        if text.ends_with('\n') {
+            out.push('\n');
+        }
+        if let Err(e) = std::fs::write(&path, out) {
+            self.set_status(trf("Cannot write {}: {}", &[&path.display(), &e]), true);
+            return;
+        }
+        match ofs::load_factory(&root) {
+            Ok(f) => {
+                self.loaded_factories.insert(factory_name.to_string(), f);
+                self.set_status(tr("Stage model saved."), false);
+            }
+            Err(errs) => {
+                let joined = errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+                self.set_status(trf("Saved, but the factory is invalid: {}", &[&joined]), true);
+            }
+        }
+    }
+
     pub fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
         self.status_banner = Some((msg.into(), is_error));
     }
@@ -1231,7 +1330,7 @@ impl LocalFactoryApp {
         let rpc_ok = protocol::call_daemon_blocking(
             &self.cfg.socket_path,
             "factory.register",
-            json!({ "path": canonical.to_string_lossy() }),
+            json!({ "path": canonical.to_string_lossy(), "unarchive": true }),
             Some(Duration::from_secs(3)),
         )
         .map(|r| r.ok)
@@ -1239,12 +1338,9 @@ impl LocalFactoryApp {
 
         if !rpc_ok {
             if let Ok(db) = Database::open(&self.db_path()) {
-                let _ = db.upsert_factory_with_client(
-                    &parsed.name,
-                    &canonical.to_string_lossy(),
-                    None,
-                    parsed.client(),
-                );
+                let _ = db
+                    .upsert_factory_with_client(&parsed.name, &canonical.to_string_lossy(), None, parsed.client())
+                    .and_then(|rec| db.set_factory_archived(&rec.id, false));
             }
         }
 
@@ -1888,6 +1984,11 @@ impl LocalFactoryApp {
 }
 
 impl eframe::App for LocalFactoryApp {
+    // The 1px gaps between panels show the clear color; eframe's default near-black reads as a hard line in light mode.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::bg_base().to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_bg_events();
         if let Ok(mut rid) = self.poll_selected_run.lock() {
@@ -1911,6 +2012,25 @@ impl eframe::App for LocalFactoryApp {
     }
 }
 
+/// Copies a template factory folder, except the files that belong to the new project.
+fn copy_template(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if matches!(name.to_str(), Some("factory.yaml" | "targets.local.yaml" | ".git")) {
+            continue;
+        }
+        let to = dst.join(&name);
+        if entry.file_type()?.is_dir() {
+            copy_template(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), to)?;
+        }
+    }
+    Ok(())
+}
+
 fn expand_home_path(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1924,7 +2044,7 @@ fn expand_home_path(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-fn collapse_home_path(path: &str) -> String {
+pub(crate) fn collapse_home_path(path: &str) -> String {
     if let Ok(home) = std::env::var("HOME") {
         if let Some(rest) = path.strip_prefix(&format!("{home}/")) {
             return format!("~/{rest}");

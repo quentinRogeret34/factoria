@@ -164,6 +164,11 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
                 git_ref,
                 client,
             )?;
+            let rec = if params.get("unarchive").and_then(Value::as_bool).unwrap_or(false) && rec.archived {
+                db.set_factory_archived(&rec.id, false)?
+            } else {
+                rec
+            };
             state.refresh_snapshots(&db)?;
             Ok(serde_json::to_value(rec)?)
         }

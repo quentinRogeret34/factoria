@@ -36,13 +36,13 @@ pub fn vt100_color_to_egui(color: vt100::Color, is_fg: bool, bold: bool) -> Colo
     match color {
         vt100::Color::Default => {
             if is_fg {
-                if bold {
+                if bold && !theme::is_light() {
                     Color32::from_rgb(245, 249, 255)
                 } else {
-                    theme::TEXT_PRIMARY
+                    theme::text_primary()
                 }
             } else {
-                theme::BG_TERMINAL
+                theme::bg_terminal()
             }
         }
         vt100::Color::Idx(idx) => {
@@ -202,8 +202,8 @@ fn paint_snapshot(
     let painter = ui.painter_at(rect);
 
     // Terminal background & focus border
-    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_CARD), theme::BG_TERMINAL);
-    let border_color = if focused { theme::ACCENT } else { theme::BORDER };
+    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS_CARD), theme::bg_terminal());
+    let border_color = if focused { theme::accent() } else { theme::border() };
     painter.rect_stroke(
         rect,
         CornerRadius::same(theme::RADIUS_CARD),
@@ -246,7 +246,7 @@ fn paint_snapshot(
             let x = origin.x + start_col as f32 * cell_w;
             let run_w = run_len as f32 * cell_w;
 
-            if bg != theme::BG_TERMINAL {
+            if bg != theme::bg_terminal() {
                 let bg_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(run_w, cell_h));
                 painter.rect_filled(bg_rect, CornerRadius::ZERO, bg);
             }
@@ -286,7 +286,7 @@ fn paint_snapshot(
             painter.rect_stroke(
                 cursor_rect,
                 CornerRadius::same(1),
-                Stroke::new(1.0_f32, theme::TEXT_SECONDARY),
+                Stroke::new(1.0_f32, theme::text_secondary()),
                 StrokeKind::Inside,
             );
         }
@@ -307,7 +307,7 @@ fn paint_snapshot(
         painter.rect_stroke(
             badge_rect,
             CornerRadius::same(theme::RADIUS_CARD),
-            Stroke::new(1.0_f32, theme::STATUS_BLOCKED),
+            Stroke::new(1.0_f32, theme::status_blocked()),
             StrokeKind::Inside,
         );
         painter.text(
@@ -315,7 +315,7 @@ fn paint_snapshot(
             Align2::CENTER_CENTER,
             trf("Scroll +{} (jump ↓)", &[&snapshot.scrollback_offset]),
             FontId::proportional(11.5),
-            theme::STATUS_BLOCKED,
+            theme::status_blocked(),
         );
         if badge_resp.clicked() {
             session.set_scrollback(0);
@@ -342,7 +342,7 @@ fn paint_snapshot(
             Align2::CENTER_CENTER,
             RichText::new(exit_text).text().to_string(),
             FontId::proportional(12.0),
-            theme::TEXT_SECONDARY,
+            theme::text_secondary(),
         );
     }
 }
@@ -378,11 +378,11 @@ mod tests {
     fn maps_vt100_colors_correctly() {
         assert_eq!(
             vt100_color_to_egui(vt100::Color::Default, true, false),
-            theme::TEXT_PRIMARY
+            theme::text_primary()
         );
         assert_eq!(
             vt100_color_to_egui(vt100::Color::Default, false, false),
-            theme::BG_TERMINAL
+            theme::bg_terminal()
         );
         assert_eq!(
             vt100_color_to_egui(vt100::Color::Idx(2), true, false),

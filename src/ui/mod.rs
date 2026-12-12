@@ -28,7 +28,7 @@ pub struct AppLaunchConfig {
     pub runtime_dir: PathBuf,
 }
 
-/// Launch the standalone Local Factory desktop application.
+/// Launch the standalone Factoria desktop application.
 ///
 /// Automatically starts an embedded background daemon on `cfg.socket_path` if one is not already
 /// listening, registers `cfg.initial_factory` when provided, and opens the native `eframe` window.
@@ -43,7 +43,11 @@ pub fn launch_desktop_app(cfg: AppLaunchConfig) -> Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: window_chrome(
             egui::ViewportBuilder::default()
-                .with_title("Local Factory")
+                .with_title("Factoria")
+                .with_icon(
+                    eframe::icon_data::from_png_bytes(include_bytes!("../../assets/logo/factoria-icon.png"))
+                        .unwrap_or_default(),
+                )
                 .with_inner_size([1360.0, 860.0])
                 .with_min_inner_size([960.0, 640.0]),
         ),
@@ -51,13 +55,14 @@ pub fn launch_desktop_app(cfg: AppLaunchConfig) -> Result<()> {
     };
 
     let run_result = eframe::run_native(
-        "Local Factory",
+        "Factoria",
         native_options,
         Box::new(move |cc| {
+            let app = app::LocalFactoryApp::new(launch_cfg);
             theme::apply_theme(&cc.egui_ctx);
             egui_extras::install_image_loaders(&cc.egui_ctx);
             fx::set_reduced_motion(fx::system_prefers_reduced_motion());
-            Ok(Box::new(app::LocalFactoryApp::new(launch_cfg)))
+            Ok(Box::new(app))
         }),
     );
 

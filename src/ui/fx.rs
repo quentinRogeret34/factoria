@@ -157,10 +157,10 @@ pub fn area_chart(
             let p = pts[i];
             painter.line_segment(
                 [Pos2::new(p.x, rect.top()), Pos2::new(p.x, rect.bottom())],
-                Stroke::new(1.0_f32, theme::alpha(Color32::WHITE, 70)),
+                Stroke::new(1.0_f32, theme::alpha(theme::text_primary(), 70)),
             );
-            painter.circle_filled(p, 4.5, theme::BG_CARD);
-            painter.circle_stroke(p, 4.5, Stroke::new(2.0_f32, Color32::WHITE));
+            painter.circle_filled(p, 4.5, theme::bg_card());
+            painter.circle_stroke(p, 4.5, Stroke::new(2.0_f32, theme::text_primary()));
         }
     } else if let Some(last) = visible.last() {
         painter.circle_filled(*last, 3.0, color);
@@ -205,7 +205,7 @@ fn clip_polyline(pts: &[Pos2], progress: f32) -> Vec<Pos2> {
 
 /// Ring gauge, sweeping clockwise from 12 o'clock.
 pub fn ring(painter: &Painter, center: Pos2, radius: f32, width: f32, ratio: f32, color: Color32) {
-    painter.circle_stroke(center, radius, Stroke::new(width, theme::BG_ELEVATED));
+    painter.circle_stroke(center, radius, Stroke::new(width, theme::bg_elevated()));
     let ratio = ratio.clamp(0.0, 1.0);
     if ratio <= 0.0 {
         return;
@@ -223,7 +223,7 @@ pub fn ring(painter: &Painter, center: Pos2, radius: f32, width: f32, ratio: f32
 /// Horizontal progress bar with rounded ends.
 pub fn bar(painter: &Painter, rect: Rect, ratio: f32, color: Color32) {
     let r = (rect.height() / 2.0) as u8;
-    painter.rect_filled(rect, r, theme::BG_ELEVATED);
+    painter.rect_filled(rect, r, theme::bg_elevated());
     let mut fill = rect;
     fill.set_width(rect.width() * ratio.clamp(0.0, 1.0));
     if fill.width() > 1.0 {
@@ -272,7 +272,7 @@ pub fn edge(
         let u = ((t * 0.45) + k as f32 / 3.0).fract();
         let p = curve.sample(u);
         painter.circle_filled(p, 6.0, theme::alpha(color, 40));
-        painter.circle_filled(p, 2.6, Color32::WHITE);
+        painter.circle_filled(p, 2.6, theme::text_primary());
     }
     arrow_head(painter, &poly, color);
 }

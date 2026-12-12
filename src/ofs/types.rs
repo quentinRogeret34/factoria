@@ -578,6 +578,17 @@ pub struct StageConfig {
     pub extensions: Extensions,
 }
 
+impl StageConfig {
+    /// `x-model` on the stage: wins over the worker and factory models, not over the launch profile's.
+    pub fn model(&self) -> Option<&str> {
+        self.extensions
+            .get("x-model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GateConfig {
     pub name: String,

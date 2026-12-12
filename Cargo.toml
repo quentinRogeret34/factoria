@@ -19,7 +19,8 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "=4.5.61", features = ["derive"] }
 eframe = { version = "=0.31.1", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
 egui = "=0.31.1"
-egui_extras = { version = "=0.31.1", default-features = false, features = ["svg"] }
+egui_extras = { version = "=0.31.1", default-features = false, features = ["svg", "image"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 marked-yaml = "0.7"
 portable-pty = "=0.9.0"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -32,6 +33,16 @@ vt100 = "=0.17.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "=0.31.1", default-features = false, features = ["x11", "wayland"] }
+
+[package.metadata.packager]
+product-name = "Factoria"
+identifier = "ooo.kura.factoria"
+icons = ["assets/logo/factoria-icon.png"]
+category = "DeveloperTool"
+before-packaging-command = "cargo build --release"
+out-dir = "./target/release"
+binaries = [{ path = "lfactory", main = true }]
+formats = ["dmg"]
 
 [dev-dependencies]
 tempfile = "=3.15.0"

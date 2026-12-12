@@ -8,7 +8,7 @@ use egui::{
 
 use crate::db::{BenchResultRecord, GateRecord, ImproveProposalRecord, RunRecord, ScoreRecord};
 use crate::improve::{ChangedFileStat, TaskDelta};
-use crate::ofs::{BlueprintConfig, StageConfig, DEFAULT_BLUEPRINT};
+use crate::ofs::{BlueprintConfig, Factory, StageConfig, DEFAULT_BLUEPRINT};
 use crate::runner;
 use crate::scorers::Violation;
 use crate::ui::app::{
@@ -44,8 +44,8 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
         .exact_width(SIDEBAR_WIDTH)
         .frame(
             Frame::new()
-                .fill(theme::BG_SIDEBAR)
-                .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                .fill(theme::bg_sidebar())
+                .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
                 .inner_margin(Margin::symmetric(16, 20)),
         )
         .show(ctx, |ui| {
@@ -67,14 +67,14 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                             NavTab::Terminal,
                             "monitor",
                             "Sessions",
-                            (active_ptys > 0).then_some((active_ptys, theme::SKY)),
+                            (active_ptys > 0).then_some((active_ptys, theme::sky())),
                         ),
                         (NavTab::Blueprint, "map", "Blueprint", None),
                         (
                             NavTab::Gates,
                             "octagon-alert",
                             "Gates",
-                            (pending_gates > 0).then_some((pending_gates, theme::AMBER)),
+                            (pending_gates > 0).then_some((pending_gates, theme::amber())),
                         ),
                         (NavTab::Scores, "chart-column", "Scores", None),
                         (NavTab::Bench, "flag", "Benchmarks", None),
@@ -99,7 +99,7 @@ pub fn render_sidebar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                 app.open_new_project();
                             }
                             let sync = ui
-                                .add(egui::Button::image(icon_image("refresh-cw", 12.0, theme::TEXT_MUTED)).frame(false))
+                                .add(egui::Button::image(icon_image("refresh-cw", 12.0, theme::text_muted())).frame(false))
                                 .on_hover_text(tr("Sync workspace factories"));
                             sync.widget_info(|| {
                                 WidgetInfo::labeled(WidgetType::Button, true, tr("Sync workspace factories"))
@@ -162,29 +162,23 @@ fn brand(ui: &mut Ui, daemon_alive: bool) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+        egui::Image::new(egui::include_image!("../../assets/logo/factoria-mark.png"))
+            .tint(theme::text_primary())
+            .paint_at(ui, rect);
         let painter = ui.painter();
-        painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::ACCENT_STRONG);
-        let c = rect.center();
-        for (dx, dy) in [(-5.0, -5.0), (5.0, -5.0), (-5.0, 5.0), (5.0, 5.0)] {
-            painter.rect_filled(
-                Rect::from_center_size(c + Vec2::new(dx, dy), Vec2::splat(7.0)),
-                2,
-                theme::TEXT_ON_ACCENT,
-            );
-        }
         let status = tr(if daemon_alive { "Daemon online" } else { "Daemon offline" });
         let dot = rect.min + Vec2::new(31.5, 34.5);
         painter.circle(
             dot,
             5.5,
-            if daemon_alive { theme::STATUS_DONE } else { theme::STATUS_FAILED },
-            Stroke::new(2.5_f32, theme::BG_SIDEBAR),
+            if daemon_alive { theme::status_done() } else { theme::status_failed() },
+            Stroke::new(2.5_f32, theme::bg_sidebar()),
         );
         resp.on_hover_text(status)
             .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, status));
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(RichText::new("Local Factory").size(16.5).color(theme::TEXT_PRIMARY));
+            ui.label(RichText::new("Factoria").size(16.5).color(theme::text_primary()));
             ui.label(theme::muted("Open Factory Spec v0.1"));
         });
     });
@@ -209,9 +203,9 @@ fn nav_item(
     let painter = ui.painter();
     if hover > 0.01 {
         let fill = if selected {
-            theme::BG_ELEVATED
+            theme::bg_elevated()
         } else {
-            theme::alpha(theme::BG_ELEVATED, (hover * 160.0) as u8)
+            theme::alpha(theme::bg_elevated(), (hover * 160.0) as u8)
         };
         painter.rect_filled(rect, theme::RADIUS_CONTROL, fill);
     }
@@ -219,21 +213,21 @@ fn nav_item(
         painter.rect_stroke(
             rect,
             10,
-            Stroke::new(1.0_f32, theme::BORDER),
+            Stroke::new(1.0_f32, theme::border()),
             egui::StrokeKind::Inside,
         );
     }
     let fg = if selected {
-        theme::TEXT_PRIMARY
+        theme::text_primary()
     } else {
-        theme::lerp_color(theme::TEXT_SECONDARY, theme::TEXT_PRIMARY, hover)
+        theme::lerp_color(theme::text_secondary(), theme::text_primary(), hover)
     };
     let icon_pos = Pos2::new(rect.left() + 14.0 + hover * 2.0, rect.center().y);
     paint_icon(
         ui,
         icon,
         Rect::from_min_size(icon_pos - Vec2::new(0.0, 8.0), Vec2::splat(16.0)),
-        theme::TEXT_SECONDARY,
+        theme::text_secondary(),
     );
     painter.text(
         Pos2::new(rect.left() + 40.0 + hover * 2.0, rect.center().y),
@@ -280,7 +274,7 @@ fn factory_row_with_menu(
     let resp = factory_row_resp(ui, Some(name), selected, runs, avg);
     let mut archive = false;
     resp.context_menu(|ui| {
-        if ui.button(RichText::new(tr("Archive factory")).color(theme::AMBER)).clicked() {
+        if ui.button(RichText::new(tr("Archive factory")).color(theme::amber())).clicked() {
             archive = true;
             ui.close_menu();
         }
@@ -305,7 +299,7 @@ fn factory_row_resp(
     );
     let painter = ui.painter();
     if hover > 0.01 {
-        painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::alpha(theme::BG_ELEVATED, (hover * 200.0) as u8));
+        painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::alpha(theme::bg_elevated(), (hover * 200.0) as u8));
     }
     let avatar_center = Pos2::new(rect.left() + 22.0, rect.center().y);
     match name {
@@ -314,13 +308,13 @@ fn factory_row_resp(
             painter.rect_filled(
                 Rect::from_center_size(avatar_center, Vec2::splat(26.0)),
                 theme::RADIUS_CONTROL,
-                theme::BG_ELEVATED,
+                theme::bg_elevated(),
             );
             paint_icon(
                 ui,
                 "layout-grid",
                 Rect::from_center_size(avatar_center, Vec2::splat(16.0)),
-                theme::TEXT_SECONDARY,
+                theme::text_secondary(),
             );
         }
     }
@@ -329,14 +323,14 @@ fn factory_row_resp(
         Align2::LEFT_CENTER,
         name.unwrap_or(tr("All factories")),
         FontId::proportional(13.0),
-        if selected { theme::TEXT_PRIMARY } else { theme::TEXT_SECONDARY },
+        if selected { theme::text_primary() } else { theme::text_secondary() },
     );
     painter.text(
         Pos2::new(rect.left() + 44.0, rect.center().y + 9.0),
         Align2::LEFT_CENTER,
         format!("{runs} run{}", if runs == 1 { "" } else { "s" }),
         FontId::proportional(11.0),
-        theme::TEXT_MUTED,
+        theme::text_muted(),
     );
     if let Some(a) = avg {
         painter.text(
@@ -364,7 +358,8 @@ fn factory_row_resp(
 pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     egui::TopBottomPanel::top("top_bar")
         .exact_height(64.0)
-        .frame(Frame::new().fill(theme::BG_BASE).inner_margin(Margin::symmetric(24, 13)))
+        .show_separator_line(false)
+        .frame(Frame::new().fill(theme::bg_base()).inner_margin(Margin::symmetric(24, 13)))
         .show(ctx, |ui| {
             // Without system decorations (and under the transparent macOS title bar), the empty part of this bar moves the window.
             let bar = ui.interact(ui.max_rect().expand(14.0), Id::new("title_drag"), Sense::click_and_drag());
@@ -379,23 +374,23 @@ pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
             ui.painter().hline(
                 bar_rect.x_range(),
                 bar_rect.bottom() - 0.5,
-                Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+                Stroke::new(1.0_f32, theme::border_subtle()),
             );
             ui.horizontal_centered(|ui| {
                 Frame::new()
-                    .fill(theme::BG_CARD)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_CONTROL))
+                    .fill(theme::bg_card())
+                    .stroke(Stroke::new(1.0_f32, theme::border_control()))
                     .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                     .inner_margin(Margin::symmetric(12, 3))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
-                            icon(ui, "search", 16.0, theme::TEXT_SECONDARY);
+                            icon(ui, "search", 16.0, theme::text_secondary());
                             ui.add(
                                 TextEdit::singleline(&mut app.search_query)
                                     .frame(false)
                                     .margin(Margin::ZERO)
-                                    .hint_text(RichText::new(tr("Search runs, tasks, stages...")).color(theme::TEXT_SECONDARY))
+                                    .hint_text(RichText::new(tr("Search runs, tasks, stages...")).color(theme::text_secondary()))
                                     .desired_width(304.0),
                             );
                         });
@@ -428,9 +423,9 @@ pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                         1 => trf("{} live run", &[&live]),
                         _ => trf("{} live runs", &[&live]),
                     };
-                    ui.label(RichText::new(text).size(12.5).color(theme::TEXT_SECONDARY));
+                    ui.label(RichText::new(text).size(12.5).color(theme::text_secondary()));
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                    let color = if live > 0 { theme::SKY } else { theme::STATUS_IDLE };
+                    let color = if live > 0 { theme::sky() } else { theme::status_idle() };
                     fx::status_dot(ui.ctx(), ui.painter(), rect.center(), color, live > 0);
                 });
             });
@@ -440,9 +435,9 @@ pub fn render_top_bar(ctx: &egui::Context, app: &mut LocalFactoryApp) {
 fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
     let id = Id::new("settings_popover");
     let mut open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    let button = egui::Button::image(icon_image("settings", 16.0, theme::TEXT_SECONDARY))
-        .fill(if open { theme::BG_HOVER } else { theme::BG_ELEVATED })
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+    let button = egui::Button::image(icon_image("settings", 16.0, theme::text_secondary()))
+        .fill(if open { theme::bg_hover() } else { theme::bg_elevated() })
+        .stroke(Stroke::new(1.0_f32, theme::border()))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .min_size(Vec2::splat(34.0));
     let resp = ui.add(button).on_hover_text(tr("Settings"));
@@ -456,8 +451,8 @@ fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
             .fixed_pos(Pos2::new(resp.rect.right() - 280.0, resp.rect.bottom() + 8.0))
             .show(ui.ctx(), |ui| {
                 Frame::new()
-                    .fill(theme::BG_ELEVATED)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .fill(theme::bg_elevated())
+                    .stroke(Stroke::new(1.0_f32, theme::border()))
                     .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                     .inner_margin(Margin::same(16))
                     .shadow(egui::Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(77) })
@@ -467,13 +462,13 @@ fn settings_popover(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         ui.label(
                             RichText::new(tr("Appearance").to_uppercase())
                                 .font(theme::semibold(11.0))
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::text_muted()),
                         );
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
-                                ui.label(RichText::new(tr("Reduce motion")).size(12.5).color(theme::TEXT_PRIMARY));
-                                ui.label(RichText::new(tr("Follows the system setting")).size(11.0).color(theme::TEXT_MUTED));
+                                ui.label(RichText::new(tr("Reduce motion")).size(12.5).color(theme::text_primary()));
+                                ui.label(RichText::new(tr("Follows the system setting")).size(11.0).color(theme::text_muted()));
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let mut reduced = fx::reduced_motion();
@@ -511,14 +506,14 @@ fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
     painter.rect(
         rect,
         theme::RADIUS_CONTROL,
-        theme::lerp_color(theme::BG_HOVER, theme::ACCENT_STRONG, t),
-        Stroke::new(1.0_f32, theme::lerp_color(theme::BORDER_CONTROL, theme::ACCENT_STRONG, t)),
+        theme::lerp_color(theme::bg_hover(), theme::accent_strong(), t),
+        Stroke::new(1.0_f32, theme::lerp_color(theme::border_control(), theme::accent_strong(), t)),
         egui::StrokeKind::Inside,
     );
     painter.rect_filled(
         Rect::from_min_size(rect.min + Vec2::new(2.0 + 16.0 * t, 2.0), Vec2::splat(14.0)),
         1,
-        theme::lerp_color(theme::TEXT_SECONDARY, theme::TEXT_ON_ACCENT, t),
+        theme::lerp_color(theme::text_secondary(), theme::text_on_accent(), t),
     );
     focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
     let checked = *on;
@@ -533,11 +528,11 @@ fn window_controls(ui: &mut Ui, maximized: bool) {
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
         let close = kind == 0;
         if resp.hovered() {
-            let fill = if close { theme::alpha(theme::ROSE, 200) } else { theme::BG_HOVER };
+            let fill = if close { theme::alpha(theme::rose(), 200) } else { theme::bg_hover() };
             ui.painter().rect_filled(rect, theme::RADIUS_CONTROL, fill);
         }
         let c = rect.center();
-        let stroke = Stroke::new(1.3, if resp.hovered() { theme::TEXT_PRIMARY } else { theme::TEXT_SECONDARY });
+        let stroke = Stroke::new(1.3, if resp.hovered() { theme::text_primary() } else { theme::text_secondary() });
         let p = ui.painter();
         let (label, cmd) = match kind {
             0 => {
@@ -577,7 +572,7 @@ pub fn window_resize_edges(ctx: &egui::Context) {
         .fixed_pos(screen.min)
         .interactable(false)
         .show(ctx, |ui| {
-            ui.painter().rect_stroke(screen, 0, Stroke::new(1.0_f32, theme::BORDER), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(screen, 0, Stroke::new(1.0_f32, theme::border()), egui::StrokeKind::Inside);
         });
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
     let m = 6.0;
@@ -608,7 +603,7 @@ pub fn render_central_panel(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     egui::CentralPanel::default()
         .frame(
             Frame::new()
-                .fill(theme::BG_BASE)
+                .fill(theme::bg_base())
                 .inner_margin(Margin { left: 24, right: 24, top: 4, bottom: 20 }),
         )
         .show(ctx, |ui| {
@@ -720,7 +715,7 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
 
             if app.factories.is_empty() {
                 ui.label(
-                    RichText::new(tr("No factory registered yet. Add one first.")).color(theme::AMBER),
+                    RichText::new(tr("No factory registered yet. Add one first.")).color(theme::amber()),
                 );
             } else {
                 ui.label(theme::muted("Factory"));
@@ -895,8 +890,8 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
 
 fn modal_frame() -> Frame {
     Frame::new()
-        .fill(theme::BG_CARD)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER))
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border()))
         .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::same(24))
         .shadow(egui::Shadow {
@@ -930,7 +925,7 @@ pub fn render_toast(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     let enter = fx::ease_out_cubic(age / 0.35);
     let leave = fx::ease_out_cubic((ttl - age) / 0.35);
     let k = enter.min(leave);
-    let color = if is_error { theme::ROSE } else { theme::EMERALD };
+    let color = if is_error { theme::rose() } else { theme::emerald() };
 
     let area = egui::Area::new(Id::new("toast"))
         .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-24.0, -24.0 + (1.0 - k) * 30.0))
@@ -938,7 +933,7 @@ pub fn render_toast(ctx: &egui::Context, app: &mut LocalFactoryApp) {
         .show(ctx, |ui| {
             ui.multiply_opacity(k);
             Frame::new()
-                .fill(theme::BG_ELEVATED)
+                .fill(theme::bg_elevated())
                 .stroke(Stroke::new(1.0_f32, theme::alpha(color, 120)))
                 .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                 .inner_margin(Margin::symmetric(14, 10))
@@ -1104,22 +1099,22 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                             ui.label(
                                                 RichText::new(&f.name)
                                                     .size(16.0)
-                                                    .color(theme::TEXT_PRIMARY),
+                                                    .color(theme::text_primary()),
                                             );
                                             if let Some(group) = &f.client {
                                                 theme::badge_pill(
                                                     ui,
                                                     group,
-                                                    theme::TEXT_SECONDARY,
-                                                    theme::BG_ELEVATED,
+                                                    theme::text_secondary(),
+                                                    theme::bg_elevated(),
                                                 );
                                             }
                                             if let Some(prof) = &profile_name {
                                                 theme::badge_pill(
                                                     ui,
                                                     prof,
-                                                    theme::TEXT_PRIMARY,
-                                                    theme::ACCENT_SUBTLE,
+                                                    theme::text_primary(),
+                                                    theme::accent_subtle(),
                                                 );
                                             }
                                         });
@@ -1149,7 +1144,7 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                             ui,
                                             "Live",
                                             &live.to_string(),
-                                            Some(theme::SKY),
+                                            Some(theme::sky()),
                                         );
                                     }
                                     if pending_gates > 0 {
@@ -1157,14 +1152,14 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                             ui,
                                             "Gates",
                                             &pending_gates.to_string(),
-                                            Some(theme::AMBER),
+                                            Some(theme::amber()),
                                         );
                                     }
                                     theme::metric_badge(
                                         ui,
                                         "Spend",
                                         &theme::format_cost(spend),
-                                        Some(theme::ACCENT),
+                                        Some(theme::accent()),
                                     );
                                     theme::metric_badge(
                                         ui,
@@ -1247,9 +1242,9 @@ fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
                             None => "--".to_string(),
                         })
                         .size(44.0)
-                        .color(theme::TEXT_PRIMARY),
+                        .color(theme::text_primary()),
                     );
-                    ui.label(RichText::new("/ 100").size(16.0).color(theme::TEXT_MUTED));
+                    ui.label(RichText::new("/ 100").size(16.0).color(theme::text_muted()));
                 });
                 match (recent, previous) {
                     (Some(r), Some(p)) => {
@@ -1288,16 +1283,16 @@ fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
             ui.spacing_mut().item_spacing.x = GAP;
             kpi(ui, w, "Live runs", fx::tween(&ctx, Id::new("kpi_live"), live as f32, 0.8), |v| {
                 format!("{:.0}", v)
-            }, theme::TEXT_PRIMARY);
+            }, theme::text_primary());
             kpi(ui, w, "Pending gates", fx::tween(&ctx, Id::new("kpi_gates"), gates as f32, 0.8), |v| {
                 format!("{:.0}", v)
-            }, theme::TEXT_SECONDARY);
+            }, theme::text_secondary());
             kpi(ui, w, "Spend", fx::tween(&ctx, Id::new("kpi_spend"), spend as f32, 1.0), |v| {
                 format!("${v:.2}")
-            }, theme::TEXT_MUTED);
+            }, theme::text_muted());
             kpi(ui, w, "Tokens", fx::tween(&ctx, Id::new("kpi_tokens"), tokens as f32, 1.0), |v| {
                 theme::format_compact_int(v as i64)
-            }, theme::BORDER_CONTROL);
+            }, theme::border_control());
         });
 
         if !app.factories.is_empty() {
@@ -1327,7 +1322,7 @@ fn kpi(ui: &mut Ui, width: f32, label: &str, value: f32, fmt: impl Fn(f32) -> St
             ui.painter().rect_filled(rect.shrink2(Vec2::new(0.0, 2.0)), 2, color);
             ui.label(theme::caption(label));
         });
-        ui.label(RichText::new(fmt(value)).size(22.0).color(theme::TEXT_PRIMARY));
+        ui.label(RichText::new(fmt(value)).size(22.0).color(theme::text_primary()));
     });
 }
 
@@ -1387,11 +1382,11 @@ fn run_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord, width: f32) -> 
         let p = fx::pulse(&ctx, 2.4);
         fx::glow(&painter, card, theme::RADIUS_CARD, theme::status_color(&run.status), 0.25 + 0.35 * p);
     }
-    painter.rect_filled(card, theme::RADIUS_CARD, theme::lerp_color(theme::BG_CARD, theme::BG_CARD_HOVER, hover));
+    painter.rect_filled(card, theme::RADIUS_CARD, theme::lerp_color(theme::bg_card(), theme::bg_card_hover(), hover));
     painter.rect_stroke(
         card,
         theme::RADIUS_CARD,
-        Stroke::new(1.0_f32, theme::lerp_color(theme::BORDER_SUBTLE, theme::alpha(color, 120), hover)),
+        Stroke::new(1.0_f32, theme::lerp_color(theme::border_subtle(), theme::alpha(color, 120), hover)),
         egui::StrokeKind::Inside,
     );
 
@@ -1402,7 +1397,7 @@ fn run_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord, width: f32) -> 
         Align2::LEFT_CENTER,
         fit_text(ui, &run.task, &FontId::proportional(13.5), inner.width() - 110.0),
         FontId::proportional(13.5),
-        theme::TEXT_PRIMARY,
+        theme::text_primary(),
     );
     let status_color = theme::status_color(&run.status);
     let status_pos = Pos2::new(inner.right(), inner.top() + 11.0);
@@ -1426,18 +1421,18 @@ fn run_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord, width: f32) -> 
         Align2::LEFT_CENTER,
         tr("Stage"),
         FontId::proportional(12.0),
-        theme::TEXT_MUTED,
+        theme::text_muted(),
     );
     painter.text(
         Pos2::new(inner.left(), inner.top() + 70.0),
         Align2::LEFT_CENTER,
         run.current_stage.as_deref().unwrap_or(tr("not started")),
         FontId::proportional(22.0),
-        theme::TEXT_PRIMARY,
+        theme::text_primary(),
     );
     let score_text = match run_ratio(app, &run.id) {
         Some(r) => (format!("{:.0} / 100", r * 100.0), theme::score_color(r as f64, 1.0)),
-        None => (theme::format_cost(run.cost_usd), theme::TEXT_SECONDARY),
+        None => (theme::format_cost(run.cost_usd), theme::text_secondary()),
     };
     painter.text(
         Pos2::new(inner.right(), inner.top() + 70.0),
@@ -1457,7 +1452,7 @@ fn run_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord, width: f32) -> 
             Align2::CENTER_CENTER,
             tr("no scores yet"),
             FontId::proportional(11.5),
-            theme::TEXT_MUTED,
+            theme::text_muted(),
         );
     } else {
         let progress = fx::reveal(&ctx, Id::new(("card_chart", &run.id, values.len())), 1.1);
@@ -1477,7 +1472,7 @@ fn run_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord, width: f32) -> 
     );
 
     if resp.has_focus() {
-        painter.rect_stroke(card, theme::RADIUS_CARD, Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+        painter.rect_stroke(card, theme::RADIUS_CARD, Stroke::new(2.0_f32, theme::accent()), egui::StrokeKind::Inside);
     }
     resp.widget_info(|| {
         WidgetInfo::labeled(WidgetType::Button, true, format!("{}, {}", run.task, run.status))
@@ -1508,11 +1503,11 @@ fn stage_progress(
         let is_current = run.current_stage.as_deref() == Some(stage.as_str()) && !done_run;
         let color = if is_current {
             let p = fx::pulse(ctx, 1.4);
-            theme::lerp_color(theme::alpha(theme::ACCENT, 120), theme::ACCENT, p)
+            theme::lerp_color(theme::alpha(theme::accent(), 120), theme::accent(), p)
         } else if entered.contains(stage) || done_run {
-            theme::EMERALD
+            theme::emerald()
         } else {
-            theme::BG_ELEVATED
+            theme::bg_elevated()
         };
         painter.rect_filled(seg, theme::RADIUS_CONTROL, color);
     }
@@ -1546,13 +1541,13 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
                 Align2::LEFT_CENTER,
                 tr(h),
                 FontId::proportional(12.0),
-                theme::TEXT_MUTED,
+                theme::text_muted(),
             );
             x += width * c;
         }
         ui.painter().line_segment(
             [head.left_bottom(), head.right_bottom()],
-            Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
+            Stroke::new(1.0_f32, theme::border_subtle()),
         );
 
         if rows.is_empty() {
@@ -1568,7 +1563,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
                 fx::tween(ui.ctx(), resp.id.with("hover"), if resp.hovered() { 1.0 } else { 0.0 }, 0.15);
             let painter = ui.painter();
             if hover > 0.01 {
-                painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::alpha(theme::BG_ELEVATED, (hover * 200.0) as u8));
+                painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::alpha(theme::bg_elevated(), (hover * 200.0) as u8));
             }
             let y = rect.center().y;
             let mut x = rect.left();
@@ -1580,14 +1575,14 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
                 Align2::LEFT_CENTER,
                 fit_text(ui, &run.task, &FontId::proportional(13.0), col(0) - 50.0),
                 FontId::proportional(13.0),
-                theme::TEXT_PRIMARY,
+                theme::text_primary(),
             );
             painter.text(
                 Pos2::new(x + 42.0, y + 9.0),
                 Align2::LEFT_CENTER,
                 format!("#{} · {}", short_id(&run.id), run.mode),
                 FontId::proportional(11.0),
-                theme::TEXT_MUTED,
+                theme::text_muted(),
             );
             x += col(0);
             painter.text(
@@ -1595,7 +1590,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
                 Align2::LEFT_CENTER,
                 &run.factory_name,
                 FontId::proportional(12.5),
-                theme::TEXT_SECONDARY,
+                theme::text_secondary(),
             );
             x += col(1);
             painter.text(
@@ -1603,7 +1598,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
                 Align2::LEFT_CENTER,
                 truncate(run.current_stage.as_deref().unwrap_or("-"), 16),
                 FontId::proportional(12.5),
-                theme::TEXT_PRIMARY,
+                theme::text_primary(),
             );
             x += col(2);
             let sc = theme::status_color(&run.status);
@@ -1630,7 +1625,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
                         Align2::RIGHT_CENTER,
                         format!("{:.0}", r * 100.0),
                         FontId::proportional(12.5),
-                        theme::TEXT_PRIMARY,
+                        theme::text_primary(),
                     );
                 }
                 None => {
@@ -1639,7 +1634,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
                         Align2::LEFT_CENTER,
                         "-",
                         FontId::proportional(12.5),
-                        theme::TEXT_MUTED,
+                        theme::text_muted(),
                     );
                 }
             }
@@ -1649,7 +1644,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
                 Align2::LEFT_CENTER,
                 theme::format_cost(run.cost_usd),
                 FontId::proportional(12.5),
-                theme::TEXT_SECONDARY,
+                theme::text_secondary(),
             );
             x += col(5);
             painter.text(
@@ -1657,7 +1652,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
                 Align2::LEFT_CENTER,
                 theme::time_ago(&run.started_at),
                 FontId::proportional(12.0),
-                theme::TEXT_MUTED,
+                theme::text_muted(),
             );
 
             if resp.clicked() {
@@ -1683,7 +1678,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
 
 fn segmented(ui: &mut Ui, value: &mut Option<&'static str>) {
     Frame::new()
-        .fill(theme::BG_ELEVATED)
+        .fill(theme::bg_elevated())
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .inner_margin(Margin::same(3))
         .show(ui, |ui| {
@@ -1691,13 +1686,13 @@ fn segmented(ui: &mut Ui, value: &mut Option<&'static str>) {
             for (label, f) in RUN_FILTERS.iter().rev() {
                 let selected = *value == *f;
                 let text = RichText::new(tr(label)).size(12.0).color(if selected {
-                    theme::TEXT_PRIMARY
+                    theme::text_primary()
                 } else {
-                    theme::TEXT_SECONDARY
+                    theme::text_secondary()
                 });
                 let btn = egui::Button::new(text)
-                    .fill(if selected { theme::BG_CARD_HOVER } else { Color32::TRANSPARENT })
-                    .stroke(if selected { Stroke::new(1.0_f32, theme::BORDER) } else { Stroke::NONE })
+                    .fill(if selected { theme::bg_card_hover() } else { Color32::TRANSPARENT })
+                    .stroke(if selected { Stroke::new(1.0_f32, theme::border()) } else { Stroke::NONE })
                     .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                     .min_size(Vec2::new(0.0, 26.0));
                 if ui.add(btn).clicked() {
@@ -1722,13 +1717,13 @@ fn pending_gates_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
         ui.horizontal(|ui| {
             ui.label(theme::card_title("Pending gates"));
             if !pending.is_empty() {
-                theme::badge_pill(ui, &pending.len().to_string(), theme::AMBER, theme::alpha(theme::AMBER, 36));
+                theme::badge_pill(ui, &pending.len().to_string(), theme::amber(), theme::alpha(theme::amber(), 36));
             }
         });
         ui.add_space(10.0);
         if pending.is_empty() {
             ui.horizontal(|ui| {
-                icon(ui, "check", 14.0, theme::STATUS_DONE);
+                icon(ui, "check", 14.0, theme::status_done());
                 ui.label(theme::caption("Nothing is waiting on you."));
             });
             return;
@@ -1736,14 +1731,14 @@ fn pending_gates_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
         let p = fx::pulse(ui.ctx(), 2.0);
         for gate in pending.iter().take(4) {
             Frame::new()
-                .fill(theme::lerp_color(theme::BG_CARD, theme::AMBER, 0.06))
-                .stroke(Stroke::new(1.0_f32, theme::alpha(theme::AMBER, (70.0 + 90.0 * p) as u8)))
+                .fill(theme::lerp_color(theme::bg_card(), theme::amber(), 0.06))
+                .stroke(Stroke::new(1.0_f32, theme::alpha(theme::amber(), (70.0 + 90.0 * p) as u8)))
                 .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        diamond_icon(ui, theme::AMBER);
+                        diamond_icon(ui, theme::amber());
                         ui.label(RichText::new(format!("{} · {}", gate.stage, gate.gate)).size(13.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(theme::muted(&theme::time_ago(&gate.requested_at)));
@@ -1752,7 +1747,7 @@ fn pending_gates_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
                     ui.label(theme::muted(&format!("{} · {}", gate.factory_name, truncate(&gate.task, 40))));
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if ui.add(theme::tinted_button("✔ Approve", theme::EMERALD)).clicked() {
+                        if ui.add(theme::tinted_button("✔ Approve", theme::emerald())).clicked() {
                             approve = Some(gate.id.clone());
                         }
                         if ui.add(theme::ghost_button("Review")).clicked() {
@@ -1790,7 +1785,7 @@ fn top_factories_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
             let hover = fx::tween(ui.ctx(), resp.id.with("hover"), if resp.hovered() { 1.0 } else { 0.0 }, 0.15);
             let painter = ui.painter();
             if hover > 0.01 {
-                painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::alpha(theme::BG_ELEVATED, (hover * 200.0) as u8));
+                painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::alpha(theme::bg_elevated(), (hover * 200.0) as u8));
             }
             avatar(painter, Pos2::new(rect.left() + 20.0, rect.center().y), 14.0, &f.name);
             painter.text(
@@ -1798,14 +1793,14 @@ fn top_factories_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 Align2::LEFT_CENTER,
                 &f.name,
                 FontId::proportional(13.5),
-                theme::TEXT_PRIMARY,
+                theme::text_primary(),
             );
             painter.text(
                 Pos2::new(rect.left() + 44.0, rect.center().y + 9.0),
                 Align2::LEFT_CENTER,
                 format!("{runs} run{}", if runs == 1 { "" } else { "s" }),
                 FontId::proportional(11.0),
-                theme::TEXT_MUTED,
+                theme::text_muted(),
             );
             let spark = Rect::from_min_size(
                 Pos2::new(rect.right() - 140.0, rect.top() + 10.0),
@@ -1821,7 +1816,7 @@ fn top_factories_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 Align2::RIGHT_CENTER,
                 avg.map(|a| format!("{:.0}", a * 100.0)).unwrap_or_else(|| "--".into()),
                 FontId::proportional(14.0),
-                avg.map(|a| theme::score_color(a as f64, 1.0)).unwrap_or(theme::TEXT_MUTED),
+                avg.map(|a| theme::score_color(a as f64, 1.0)).unwrap_or(theme::text_muted()),
             );
             if resp.clicked() {
                 select = Some(f.name.clone());
@@ -1870,16 +1865,16 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             let alive = app.terminal_manager.get(id).map(|s| s.is_alive()).unwrap_or(false);
             let status = run.as_ref().map(|r| r.status.clone()).unwrap_or_default();
             let color = if status == "blocked" {
-                theme::AMBER
+                theme::amber()
             } else if alive {
-                theme::EMERALD
+                theme::emerald()
             } else {
-                theme::STATUS_IDLE
+                theme::status_idle()
             };
             let active = id == &active_id;
             Frame::new()
-                .fill(if active { theme::BG_ELEVATED } else { theme::BG_CARD })
-                .stroke(Stroke::new(1.0_f32, if active { theme::BORDER } else { theme::BORDER_SUBTLE }))
+                .fill(if active { theme::bg_elevated() } else { theme::bg_card() })
+                .stroke(Stroke::new(1.0_f32, if active { theme::border() } else { theme::border_subtle() }))
                 .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                 .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
@@ -1924,14 +1919,14 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     theme::status_pill(ui, &r.status);
-                    theme::metric_badge(ui, "Stage", r.current_stage.as_deref().unwrap_or("-"), Some(theme::ACCENT));
+                    theme::metric_badge(ui, "Stage", r.current_stage.as_deref().unwrap_or("-"), Some(theme::accent()));
                     theme::metric_badge(ui, "Cost", &theme::format_cost(r.cost_usd), None);
                     theme::metric_badge(ui, "Tokens", &theme::format_tokens(r.tokens_in, r.tokens_out), None);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(theme::tinted_button("Kill", theme::ROSE)).clicked() {
+                        if ui.add(theme::tinted_button("Kill", theme::rose())).clicked() {
                             kill = true;
                         }
-                        if r.status == "blocked" && ui.add(theme::tinted_button("Review gate", theme::AMBER)).clicked() {
+                        if r.status == "blocked" && ui.add(theme::tinted_button("Review gate", theme::amber())).clicked() {
                             review = true;
                         }
                     });
@@ -2111,7 +2106,7 @@ fn render_blueprint_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                     }
                     draw_node(ui.ctx(), &painter, rect, stage, &bp, i, &state, resp.hovered());
                     if resp.has_focus() {
-                        painter.rect_stroke(rect, theme::RADIUS_CARD, Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Outside);
+                        painter.rect_stroke(rect, theme::RADIUS_CARD, Stroke::new(2.0_f32, theme::accent()), egui::StrokeKind::Outside);
                     }
                     resp.widget_info(|| {
                         WidgetInfo::selected(
@@ -2144,9 +2139,16 @@ fn render_blueprint_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
         let edit = ScrollArea::vertical()
             .id_salt("bp_details")
             .auto_shrink([false; 2])
-            .show(ui, |ui| stage_details(ui, &stage, &bp))
+            .show(ui, |ui| stage_details(ui, &stage, &bp, &factory))
             .inner;
-        if edit {
+        if let Some(model) = edit.model {
+            let key = match shown.as_deref() {
+                None | Some(DEFAULT_BLUEPRINT) => "blueprint".to_string(),
+                Some(n) => format!("x-blueprints.{n}"),
+            };
+            app.set_stage_model(&factory_name, &format!("{key}.stages.{}", stage.name), &stage, &model);
+        }
+        if edit.open {
             let rel = stage.prompt_file.clone().unwrap_or_else(|| stage.source_file.clone());
             app.selected_factory_name = Some(factory_name.clone());
             app.selected_tab = NavTab::Editor;
@@ -2167,10 +2169,10 @@ fn legend(ui: &mut Ui, factory: &str, run: Option<&RunRecord>) {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 for (label, color) in [
-                    ("pending", theme::STATUS_IDLE),
-                    ("gate", theme::AMBER),
-                    ("done", theme::EMERALD),
-                    ("active", theme::ACCENT),
+                    ("pending", theme::status_idle()),
+                    ("gate", theme::amber()),
+                    ("done", theme::emerald()),
+                    ("active", theme::accent()),
                 ] {
                     ui.label(theme::muted(label));
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
@@ -2193,7 +2195,7 @@ fn dotted_grid(painter: &egui::Painter, rect: Rect) {
     while y < rect.bottom() {
         let mut x = (rect.left() / step).ceil() * step;
         while x < rect.right() {
-            painter.circle_filled(Pos2::new(x, y), 0.9, theme::alpha(Color32::WHITE, 14));
+            painter.circle_filled(Pos2::new(x, y), 0.9, theme::alpha(theme::text_primary(), 14));
             x += step;
         }
         y += step;
@@ -2232,21 +2234,21 @@ fn draw_edges(
         stages.iter().enumerate().map(|(i, s)| (s.name.as_str(), i)).collect();
     let reached = |s: &str| entered.contains(s) || current == Some(s);
 
-    painter.circle_filled(layout.start, 9.0, theme::BG_ELEVATED);
-    painter.circle_stroke(layout.start, 9.0, Stroke::new(1.5_f32, theme::TEXT_MUTED));
-    painter.text(layout.start + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, tr("start"), FontId::proportional(11.0), theme::TEXT_MUTED);
-    let end_color = if run_done { theme::EMERALD } else { theme::TEXT_MUTED };
-    painter.circle_filled(layout.end, 9.0, theme::BG_ELEVATED);
+    painter.circle_filled(layout.start, 9.0, theme::bg_elevated());
+    painter.circle_stroke(layout.start, 9.0, Stroke::new(1.5_f32, theme::text_muted()));
+    painter.text(layout.start + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, tr("start"), FontId::proportional(11.0), theme::text_muted());
+    let end_color = if run_done { theme::emerald() } else { theme::text_muted() };
+    painter.circle_filled(layout.end, 9.0, theme::bg_elevated());
     painter.circle_stroke(layout.end, 9.0, Stroke::new(1.5_f32, end_color));
     painter.circle_filled(layout.end, 4.0, end_color);
-    painter.text(layout.end + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, tr("end"), FontId::proportional(11.0), theme::TEXT_MUTED);
+    painter.text(layout.end + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, tr("end"), FontId::proportional(11.0), theme::text_muted());
 
     if let Some(first) = bp.start.as_deref().and_then(|s| layout.rects.get(s)) {
         let from = layout.start + Vec2::new(10.0, 0.0);
         let to = first.left_center();
         let active = current == bp.start.as_deref() && !run_done;
         let traversed = bp.start.as_deref().is_some_and(reached) || run_done;
-        let color = if active || traversed { theme::ACCENT } else { theme::BORDER };
+        let color = if active || traversed { theme::accent() } else { theme::border() };
         fx::edge(painter, straight(from, to), color, 1.6, active.then_some(t));
     }
 
@@ -2259,9 +2261,9 @@ fn draw_edges(
             let traversed = reached(&stage.name)
                 && (tr.stage == "end" && run_done || target_idx.is_some_and(|_| entered.contains(&tr.stage)));
             let color = if into_current || traversed {
-                theme::ACCENT
+                theme::accent()
             } else {
-                theme::alpha(theme::TEXT_MUTED, 120)
+                theme::alpha(theme::text_muted(), 120)
             };
             let flow = into_current.then_some(t);
 
@@ -2346,24 +2348,24 @@ fn draw_node(
     let hover = fx::tween(ctx, Id::new(("bp_node_hover", &stage.name)), if hovered { 1.0 } else { 0.0 }, 0.18);
 
     let accent = if state.current {
-        theme::ACCENT
+        theme::accent()
     } else if state.done {
-        theme::EMERALD
+        theme::emerald()
     } else {
-        theme::BORDER
+        theme::border()
     };
     if state.gate_pending {
-        fx::glow(painter, rect, 14, theme::AMBER, 0.3 + 0.5 * fx::pulse(ctx, 1.2));
+        fx::glow(painter, rect, 14, theme::amber(), 0.3 + 0.5 * fx::pulse(ctx, 1.2));
     } else if state.current {
-        fx::glow(painter, rect, 14, theme::ACCENT, 0.3 + 0.5 * fx::pulse(ctx, 1.8));
+        fx::glow(painter, rect, 14, theme::accent(), 0.3 + 0.5 * fx::pulse(ctx, 1.8));
     }
     let fill = if state.current {
-        theme::lerp_color(theme::BG_CARD, theme::ACCENT, 0.10)
+        theme::lerp_color(theme::bg_card(), theme::accent(), 0.10)
     } else {
-        theme::lerp_color(theme::BG_ELEVATED, theme::BG_CARD_HOVER, hover)
+        theme::lerp_color(theme::bg_elevated(), theme::bg_card_hover(), hover)
     };
     painter.rect_filled(rect, theme::RADIUS_CARD, theme::alpha(fill, (255.0 * appear) as u8));
-    let border = if state.selected { theme::TEXT_SECONDARY } else { accent };
+    let border = if state.selected { theme::text_secondary() } else { accent };
     painter.rect_stroke(rect, theme::RADIUS_CARD, Stroke::new(if state.current || state.selected { 1.5_f32 } else { 1.0_f32 }, border), egui::StrokeKind::Inside);
 
     let inner = rect.shrink(14.0);
@@ -2372,48 +2374,54 @@ fn draw_node(
         Align2::LEFT_TOP,
         format!("{:02}", index + 1),
         FontId::monospace(11.0),
-        theme::TEXT_MUTED,
+        theme::text_muted(),
     );
     let badge_center = Pos2::new(inner.right() - 8.0, inner.top() + 7.0);
     if state.done {
-        painter.circle_filled(badge_center, 9.0, theme::alpha(theme::EMERALD, 40));
-        painter.text(badge_center, Align2::CENTER_CENTER, "✔", FontId::proportional(11.0), theme::EMERALD);
+        painter.circle_filled(badge_center, 9.0, theme::alpha(theme::emerald(), 40));
+        painter.text(badge_center, Align2::CENTER_CENTER, "✔", FontId::proportional(11.0), theme::emerald());
     } else if state.current {
-        fx::status_dot(ctx, painter, badge_center, theme::ACCENT, true);
+        fx::status_dot(ctx, painter, badge_center, theme::accent(), true);
     }
     painter.text(
         Pos2::new(inner.left(), inner.top() + 22.0),
         Align2::LEFT_TOP,
         truncate(stage.display_name.as_deref().unwrap_or(&stage.name), 18),
         FontId::proportional(15.5),
-        theme::TEXT_PRIMARY,
+        theme::text_primary(),
     );
     let worker = stage.worker.as_deref().or(bp.worker.as_deref()).unwrap_or("-");
-    painter.circle_stroke(Pos2::new(inner.left() + 4.0, inner.bottom() - 7.0), 3.5, Stroke::new(1.2_f32, theme::TEXT_MUTED));
+    painter.circle_stroke(Pos2::new(inner.left() + 4.0, inner.bottom() - 7.0), 3.5, Stroke::new(1.2_f32, theme::text_muted()));
     painter.text(
         Pos2::new(inner.left() + 13.0, inner.bottom()),
         Align2::LEFT_BOTTOM,
         worker,
         FontId::proportional(11.5),
-        theme::TEXT_SECONDARY,
+        theme::text_secondary(),
     );
     if !stage.gates.is_empty() {
         let c = Pos2::new(inner.right() - 6.0, inner.bottom() - 6.0);
-        diamond(painter, c, 6.0, theme::AMBER);
+        diamond(painter, c, 6.0, theme::amber());
         if stage.gates.len() > 1 {
             painter.text(
                 c - Vec2::new(12.0, 0.0),
                 Align2::RIGHT_CENTER,
                 stage.gates.len().to_string(),
                 FontId::proportional(11.0),
-                theme::AMBER,
+                theme::amber(),
             );
         }
     }
 }
 
-fn stage_details(ui: &mut Ui, stage: &StageConfig, bp: &BlueprintConfig) -> bool {
-    let mut edit = false;
+struct StageEdit {
+    open: bool,
+    /// New `x-model`; empty removes it.
+    model: Option<String>,
+}
+
+fn stage_details(ui: &mut Ui, stage: &StageConfig, bp: &BlueprintConfig, factory: &Factory) -> StageEdit {
+    let mut edit = StageEdit { open: false, model: None };
     let w = ui.available_width();
     let left = (w - GAP) * 0.58;
     ui.horizontal_top(|ui| {
@@ -2425,7 +2433,7 @@ fn stage_details(ui: &mut Ui, stage: &StageConfig, bp: &BlueprintConfig) -> bool
                     ui.label(theme::card_title(stage.display_name.as_deref().unwrap_or(&stage.name)));
                     ui.label(theme::muted(&stage.name));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        edit = ui.add(theme::ghost_button("Edit")).clicked();
+                        edit.open = ui.add(theme::ghost_button("Edit")).clicked();
                     });
                 });
                 if let Some(d) = &stage.description {
@@ -2438,7 +2446,7 @@ fn stage_details(ui: &mut Ui, stage: &StageConfig, bp: &BlueprintConfig) -> bool
                     ui.label(
                         RichText::new(stage.prompt.as_deref().unwrap_or(tr("(no prompt)")))
                             .font(FontId::monospace(13.0))
-                            .color(theme::TEXT_PRIMARY),
+                            .color(theme::text_primary()),
                     );
                 });
             });
@@ -2446,7 +2454,32 @@ fn stage_details(ui: &mut Ui, stage: &StageConfig, bp: &BlueprintConfig) -> bool
         ui.allocate_ui_with_layout(Vec2::new(w - left - GAP, 0.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(w - left - GAP);
             theme::section_card(ui, None, |ui| {
-                detail_row(ui, "Worker", stage.worker.as_deref().or(bp.worker.as_deref()).unwrap_or("-"));
+                let worker = stage.worker.as_deref().or(bp.worker.as_deref());
+                detail_row(ui, "Worker", worker.unwrap_or("-"));
+                ui.label(theme::muted("Model"));
+                let inherited = worker
+                    .and_then(|w| factory.workers.get(w))
+                    .and_then(|w| w.model.as_deref())
+                    .or_else(|| factory.worker_defaults.as_ref().and_then(|d| d.model.as_deref()))
+                    .unwrap_or(tr("CLI default"))
+                    .to_string();
+                let current = stage.model().unwrap_or("").to_string();
+                let inherit_label = trf("Inherited ({})", &[&inherited]);
+                ComboBox::from_id_salt(("stage_model", &stage.name))
+                    .selected_text(if current.is_empty() { inherit_label.clone() } else { current.clone() })
+                    .width(ui.available_width().min(260.0))
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(current.is_empty(), &inherit_label).clicked() && !current.is_empty() {
+                            edit.model = Some(String::new());
+                        }
+                        for (id, label) in harness::CLAUDE_MODELS {
+                            if ui.selectable_label(current == id, tr(label)).clicked() && current != id {
+                                edit.model = Some(id.to_string());
+                            }
+                        }
+                    });
+                ui.label(theme::caption("A launch profile with its own model still takes precedence."));
+                ui.add_space(4.0);
                 if let Some(i) = &stage.inputs {
                     detail_row(ui, "Inputs", &i.as_vec().join("\n"));
                 }
@@ -2458,8 +2491,8 @@ fn stage_details(ui: &mut Ui, stage: &StageConfig, bp: &BlueprintConfig) -> bool
                     ui.label(theme::muted("Gates"));
                     for (name, g) in &stage.gates {
                         ui.horizontal_wrapped(|ui| {
-                            diamond_icon(ui, theme::AMBER);
-                            ui.label(RichText::new(name).size(12.5).color(theme::AMBER));
+                            diamond_icon(ui, theme::amber());
+                            ui.label(RichText::new(name).size(12.5).color(theme::amber()));
                         });
                         if let Some(w) = &g.when {
                             ui.label(theme::caption(w));
@@ -2471,7 +2504,7 @@ fn stage_details(ui: &mut Ui, stage: &StageConfig, bp: &BlueprintConfig) -> bool
                     ui.label(theme::muted("Transitions"));
                     for tr in &stage.transitions {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(format!("→ {}", tr.stage)).size(12.5).color(theme::ACCENT));
+                            ui.label(RichText::new(format!("→ {}", tr.stage)).size(12.5).color(theme::accent()));
                         });
                         if let Some(w) = &tr.when {
                             ui.label(theme::caption(w));
@@ -2508,13 +2541,13 @@ fn render_gates_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             let appear = fx::reveal(ui.ctx(), Id::new(("gate_in", &gate.id)), 0.4 + 0.1 * i as f32);
             ui.add_space((1.0 - appear) * 12.0);
             let resp = theme::card_frame()
-                .stroke(Stroke::new(1.0_f32, theme::alpha(theme::AMBER, (80.0 + 110.0 * p) as u8)))
+                .stroke(Stroke::new(1.0_f32, theme::alpha(theme::amber(), (80.0 + 110.0 * p) as u8)))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 15.0, theme::alpha(theme::AMBER, 30));
-                        diamond(ui.painter(), rect.center(), 6.0, theme::AMBER);
+                        ui.painter().circle_filled(rect.center(), 15.0, theme::alpha(theme::amber(), 30));
+                        diamond(ui.painter(), rect.center(), 6.0, theme::amber());
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label(RichText::new(format!("{} · {}", gate.stage, gate.gate)).size(15.0));
@@ -2543,10 +2576,10 @@ fn render_gates_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                     );
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if ui.add(theme::tinted_button("✔  Approve", theme::EMERALD)).clicked() {
+                        if ui.add(theme::tinted_button("✔  Approve", theme::emerald())).clicked() {
                             actions.push((gate.id.clone(), "approved", Some(fb.clone())));
                         }
-                        if ui.add(theme::tinted_button("↺  Revise", theme::AMBER)).clicked() {
+                        if ui.add(theme::tinted_button("↺  Revise", theme::amber())).clicked() {
                             actions.push((gate.id.clone(), "revise", Some(fb.clone())));
                         }
                     });
@@ -2644,14 +2677,14 @@ fn render_scores_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         Align2::CENTER_CENTER,
                         ratio.map(|_| format!("{:.0}", shown * 100.0)).unwrap_or_else(|| "--".into()),
                         FontId::proportional(36.0),
-                        theme::TEXT_PRIMARY,
+                        theme::text_primary(),
                     );
                     ui.painter().text(
                         rect.center() + Vec2::new(0.0, 22.0),
                         Align2::CENTER_CENTER,
                         format!("{} scorer{}", scores.len(), if scores.len() == 1 { "" } else { "s" }),
                         FontId::proportional(11.5),
-                        theme::TEXT_MUTED,
+                        theme::text_muted(),
                     );
                 });
             });
@@ -2671,11 +2704,11 @@ fn render_scores_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         let y = rect.bottom() - 6.0 - (rect.height() - 12.0) * k as f32 / 4.0;
                         ui.painter().line_segment(
                             [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-                            Stroke::new(1.0_f32, theme::alpha(Color32::WHITE, 8)),
+                            Stroke::new(1.0_f32, theme::alpha(theme::text_primary(), 8)),
                         );
                     }
                     if values.is_empty() {
-                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr("no scored runs yet"), FontId::proportional(12.0), theme::TEXT_MUTED);
+                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr("no scored runs yet"), FontId::proportional(12.0), theme::text_muted());
                     } else {
                         let progress = fx::reveal(ui.ctx(), Id::new(("history", &run.factory_name, values.len())), 1.3);
                         fx::area_chart(ui.painter(), rect, &values, theme::series_color(&run.factory_name), progress, marker);
@@ -2727,13 +2760,13 @@ fn scorer_card(ui: &mut Ui, sc: &ScoreRecord) {
         }
         if !violations.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new(format!("{} violation(s)", violations.len())).size(12.0).color(theme::ROSE));
+            ui.label(RichText::new(format!("{} violation(s)", violations.len())).size(12.0).color(theme::rose()));
             for v in &violations {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!("{}:{}", v.file, v.line))
                             .font(FontId::monospace(11.5))
-                            .color(theme::AMBER),
+                            .color(theme::amber()),
                     );
                     ui.label(RichText::new(&v.rule).size(12.0));
                 });
@@ -2763,8 +2796,8 @@ fn render_bench_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             ui.spacing_mut().item_spacing.x = 14.0;
             labeled(ui, "Factory", |ui| {
                 Frame::new()
-                    .fill(theme::BG_ELEVATED)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                    .fill(theme::bg_elevated())
+                    .stroke(Stroke::new(1.0_f32, theme::border()))
                     .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                     .inner_margin(Margin::symmetric(12, 6))
                     .show(ui, |ui| {
@@ -2776,7 +2809,7 @@ fn render_bench_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                 &factory_name
                             })
                             .size(13.0)
-                            .color(theme::TEXT_PRIMARY),
+                            .color(theme::text_primary()),
                         );
                     });
             });
@@ -2888,9 +2921,9 @@ fn render_bench_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             let ref_a = app.bench_compare_ref_a.clone();
             let ref_b = app.bench_compare_ref_b.clone();
             ui.horizontal(|ui| {
-                legend_dot(ui, theme::ACCENT, &ref_a);
+                legend_dot(ui, theme::accent(), &ref_a);
                 ui.add_space(10.0);
-                legend_dot(ui, theme::SKY, &ref_b);
+                legend_dot(ui, theme::sky(), &ref_b);
             });
             ui.add_space(8.0);
 
@@ -2900,12 +2933,12 @@ fn render_bench_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 let b = map_b.get(task).map(|r| ratio_of(r.score, r.max)).unwrap_or(0.0);
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
                 let painter = ui.painter();
-                painter.text(Pos2::new(rect.left(), rect.center().y), Align2::LEFT_CENTER, truncate(task, 24), FontId::proportional(12.5), theme::TEXT_PRIMARY);
+                painter.text(Pos2::new(rect.left(), rect.center().y), Align2::LEFT_CENTER, truncate(task, 24), FontId::proportional(12.5), theme::text_primary());
                 let bar_w = rect.width() - label_w - 60.0;
                 let a_shown = fx::tween(ui.ctx(), Id::new(("bench_a", task, &ref_a)), a, 1.0);
                 let b_shown = fx::tween(ui.ctx(), Id::new(("bench_b", task, &ref_b)), b, 1.2);
-                fx::bar(painter, Rect::from_min_size(Pos2::new(rect.left() + label_w, rect.top() + 9.0), Vec2::new(bar_w, 9.0)), a_shown, theme::ACCENT);
-                fx::bar(painter, Rect::from_min_size(Pos2::new(rect.left() + label_w, rect.top() + 22.0), Vec2::new(bar_w, 9.0)), b_shown, theme::SKY);
+                fx::bar(painter, Rect::from_min_size(Pos2::new(rect.left() + label_w, rect.top() + 9.0), Vec2::new(bar_w, 9.0)), a_shown, theme::accent());
+                fx::bar(painter, Rect::from_min_size(Pos2::new(rect.left() + label_w, rect.top() + 22.0), Vec2::new(bar_w, 9.0)), b_shown, theme::sky());
                 let d = (b - a) as f64 * 100.0;
                 painter.text(Pos2::new(rect.right(), rect.center().y), Align2::RIGHT_CENTER, format!("{d:+.0}"), FontId::proportional(13.0), delta_color(d, true));
             }
@@ -2932,7 +2965,7 @@ fn render_bench_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                     ui.label(RichText::new(format_signed_cost(c2 - c1)).color(delta_color(c2 - c1, false)));
                     ui.end_row();
                 }
-                ui.label(RichText::new("Total").color(theme::ACCENT));
+                ui.label(RichText::new("Total").color(theme::accent()));
                 ui.label(format!("{sa:.2}/{ma:.2}"));
                 ui.label(format!("{sb:.2}/{mb:.2}"));
                 ui.label(RichText::new(format!("{:+.2}", sb - sa)).color(delta_color(sb - sa, true)));
@@ -2975,8 +3008,8 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     }
 
     Frame::new()
-        .fill(theme::BG_CARD)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
         .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
@@ -2984,7 +3017,7 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             ui.label(
                 RichText::new(tr("Proposals only touch skills/, workers/ and stages/ on an improve/<date> branch. Nothing is merged for you."))
                     .size(12.5)
-                    .color(theme::ACCENT),
+                    .color(theme::accent()),
             );
         });
     ui.add_space(GAP);
@@ -3023,7 +3056,7 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(&prop.branch).size(17.0).color(theme::ACCENT));
+            ui.label(RichText::new(&prop.branch).size(17.0).color(theme::accent()));
             ui.label(theme::muted(&trf("from {} · {}", &[&prop.base_ref, &theme::time_ago(&prop.created_at)])));
             ui.add_space(10.0);
             ui.horizontal_top(|ui| {
@@ -3036,7 +3069,7 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             ui.label(RichText::new(&prop.summary).size(13.0));
             ui.add_space(8.0);
             theme::inset_frame().show(ui, |ui| {
-                ui.label(RichText::new(format!("git merge {}", prop.branch)).font(FontId::monospace(12.0)).color(theme::AMBER));
+                ui.label(RichText::new(format!("git merge {}", prop.branch)).font(FontId::monospace(12.0)).color(theme::amber()));
             });
         });
         ui.add_space(GAP);
@@ -3050,10 +3083,10 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(120.0, 8.0), Sense::hover());
                         let ins = rect.width() * f.insertions as f32 / max;
                         let del = rect.width() * f.deletions as f32 / max;
-                        ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(ins, 8.0)), theme::RADIUS_CONTROL, theme::EMERALD);
-                        ui.painter().rect_filled(Rect::from_min_size(rect.min + Vec2::new(ins, 0.0), Vec2::new(del, 8.0)), theme::RADIUS_CONTROL, theme::ROSE);
-                        ui.label(RichText::new(format!("-{}", f.deletions)).font(FontId::monospace(12.0)).color(theme::ROSE));
-                        ui.label(RichText::new(format!("+{}", f.insertions)).font(FontId::monospace(12.0)).color(theme::EMERALD));
+                        ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(ins, 8.0)), theme::RADIUS_CONTROL, theme::emerald());
+                        ui.painter().rect_filled(Rect::from_min_size(rect.min + Vec2::new(ins, 0.0), Vec2::new(del, 8.0)), theme::RADIUS_CONTROL, theme::rose());
+                        ui.label(RichText::new(format!("-{}", f.deletions)).font(FontId::monospace(12.0)).color(theme::rose()));
+                        ui.label(RichText::new(format!("+{}", f.insertions)).font(FontId::monospace(12.0)).color(theme::emerald()));
                     });
                 });
             }
@@ -3103,7 +3136,7 @@ fn render_improve_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
 fn page_title(ui: &mut Ui, title: &str, subtitle: &str) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(RichText::new(tr(title)).size(22.0).color(theme::TEXT_PRIMARY));
+        ui.label(RichText::new(tr(title)).size(22.0).color(theme::text_primary()));
         ui.label(theme::caption(subtitle));
     });
     ui.add_space(8.0);
@@ -3111,7 +3144,7 @@ fn page_title(ui: &mut Ui, title: &str, subtitle: &str) {
 
 fn section_header(ui: &mut Ui, title: &str, right: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(tr(title)).size(16.0).color(theme::TEXT_PRIMARY));
+        ui.label(RichText::new(tr(title)).size(16.0).color(theme::text_primary()));
         ui.with_layout(Layout::right_to_left(Align::Center), right);
     });
     ui.add_space(8.0);
@@ -3123,8 +3156,8 @@ fn empty_state(ui: &mut Ui, title: &str, body: &str) {
         ui.vertical_centered(|ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
             let p = fx::pulse(ui.ctx(), 3.0);
-            ui.painter().circle_filled(rect.center(), 20.0 + 2.0 * p, theme::BG_ELEVATED);
-            ui.painter().circle_filled(rect.center(), 6.0, theme::ACCENT);
+            ui.painter().circle_filled(rect.center(), 20.0 + 2.0 * p, theme::bg_elevated());
+            ui.painter().circle_filled(rect.center(), 6.0, theme::accent());
             ui.add_space(8.0);
             ui.label(RichText::new(tr(title)).size(15.0));
             ui.label(theme::caption(body));
@@ -3134,7 +3167,7 @@ fn empty_state(ui: &mut Ui, title: &str, body: &str) {
 
 fn divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0, theme::BORDER_SUBTLE);
+    ui.painter().rect_filled(rect, 0, theme::border_subtle());
 }
 
 fn chip(ui: &mut Ui, avatar_name: Option<&str>, label: &str, selected: bool) -> bool {
@@ -3149,8 +3182,8 @@ fn logo_chip(ui: &mut Ui, icon: &str, label: &str, selected: bool) -> bool {
 fn chip_inner(ui: &mut Ui, lead: Option<(&str, bool)>, label: &str, selected: bool) -> bool {
     let label = tr(label);
     let resp = Frame::new()
-        .fill(if selected { theme::ACCENT_SUBTLE } else { theme::BG_ELEVATED })
-        .stroke(Stroke::new(1.0_f32, if selected { theme::ACCENT_BORDER } else { theme::BORDER_SUBTLE }))
+        .fill(if selected { theme::accent_subtle() } else { theme::bg_elevated() })
+        .stroke(Stroke::new(1.0_f32, if selected { theme::accent_border() } else { theme::border_subtle() }))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .inner_margin(Margin { left: if lead.is_some() { 5 } else { 12 }, right: 12, top: 5, bottom: 5 })
         .show(ui, |ui| {
@@ -3168,9 +3201,9 @@ fn chip_inner(ui: &mut Ui, lead: Option<(&str, bool)>, label: &str, selected: bo
                 // Not selectable: a selectable label takes the click and the chip never sees it.
                 ui.add(
                     egui::Label::new(RichText::new(label).size(12.5).color(if selected {
-                        theme::TEXT_PRIMARY
+                        theme::text_primary()
                     } else {
-                        theme::TEXT_SECONDARY
+                        theme::text_secondary()
                     }))
                     .selectable(false),
                 );
@@ -3185,7 +3218,7 @@ fn chip_inner(ui: &mut Ui, lead: Option<(&str, bool)>, label: &str, selected: bo
 
 fn focus_ring(ui: &Ui, resp: &egui::Response, rect: Rect, radius: u8) {
     if resp.has_focus() {
-        ui.painter().rect_stroke(rect, radius, Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, radius, Stroke::new(2.0_f32, theme::accent()), egui::StrokeKind::Inside);
     }
 }
 
@@ -3213,12 +3246,12 @@ fn avatar(painter: &egui::Painter, center: Pos2, radius: f32, name: &str) {
     painter.rect(
         Rect::from_center_size(center, Vec2::splat(radius * 2.0)),
         theme::RADIUS_CONTROL,
-        theme::BG_ELEVATED,
-        Stroke::new(1.0_f32, theme::BORDER_CONTROL),
+        theme::bg_elevated(),
+        Stroke::new(1.0_f32, theme::border_control()),
         egui::StrokeKind::Inside,
     );
     let initial = name.chars().next().map(|c| c.to_ascii_uppercase()).unwrap_or('?');
-    painter.text(center, Align2::CENTER_CENTER, initial, theme::semibold(radius * 1.05), theme::TEXT_PRIMARY);
+    painter.text(center, Align2::CENTER_CENTER, initial, theme::semibold(radius * 1.05), theme::text_primary());
 }
 
 fn diamond(painter: &egui::Painter, c: Pos2, d: f32, color: Color32) {
@@ -3246,14 +3279,14 @@ fn styled_input(ui: &mut Ui, value: &mut String, width: f32, hint: &str) -> egui
             .desired_width(width)
             .min_size(Vec2::new(width, CONTROL_H))
             .margin(Margin::symmetric(10, 6))
-            .hint_text(RichText::new(hint).color(theme::TEXT_MUTED)),
+            .hint_text(RichText::new(hint).color(theme::text_muted())),
     )
 }
 
 fn compact_button(label: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(label).size(12.5).color(theme::TEXT_PRIMARY))
-        .fill(theme::BG_ELEVATED)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER_CONTROL))
+    egui::Button::new(RichText::new(label).size(12.5).color(theme::text_primary()))
+        .fill(theme::bg_elevated())
+        .stroke(Stroke::new(1.0_f32, theme::border_control()))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .min_size(Vec2::new(28.0, 26.0))
 }
@@ -3261,11 +3294,11 @@ fn compact_button(label: &str) -> egui::Button<'_> {
 fn browse_button(ui: &mut Ui) -> egui::Response {
     ui.add(
         egui::Button::image_and_text(
-            icon_image("folder", 14.0, theme::TEXT_SECONDARY),
-            RichText::new(tr("Browse")).size(12.0).color(theme::TEXT_PRIMARY),
+            icon_image("folder", 14.0, theme::text_secondary()),
+            RichText::new(tr("Browse")).size(12.0).color(theme::text_primary()),
         )
-        .fill(theme::BG_ELEVATED)
-        .stroke(Stroke::new(1.0_f32, theme::BORDER_CONTROL))
+        .fill(theme::bg_elevated())
+        .stroke(Stroke::new(1.0_f32, theme::border_control()))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .min_size(Vec2::new(0.0, CONTROL_H)),
     )
@@ -3407,10 +3440,10 @@ fn render_new_project_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                             }
                         });
                 });
-                labeled(ui, "Template to extend (optional)", |ui| {
+                labeled(ui, "Template to copy (optional)", |ui| {
                     styled_input(
                         ui,
-                        &mut app.new_project_extends,
+                        &mut app.new_project_template,
                         half,
                         "../_templates/base",
                     );
@@ -3460,6 +3493,8 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     let mut cancel = false;
     let mut pick_req: Option<(FolderPickerTarget, String, String)> = None;
     let mut fetch_req: Vec<(Profile, bool)> = Vec::new();
+    let mut rescan = false;
+    let mut create_for: Option<&'static str> = None;
     let detected = app.harnesses.as_deref();
     let (models, models_loading) = (&app.models, &app.models_loading);
 
@@ -3479,6 +3514,19 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                         d.french = true;
                     }
                     ui.label(theme::muted("Language"));
+                    ui.add_space(16.0);
+                    let was_light = d.light;
+                    if chip(ui, None, "Light", d.light) {
+                        d.light = true;
+                    }
+                    if chip(ui, None, "Dark", !d.light) {
+                        d.light = false;
+                    }
+                    if d.light != was_light {
+                        theme::set_light(d.light);
+                        theme::apply_visuals(ui.ctx());
+                    }
+                    ui.label(theme::muted("Theme"));
                 });
             });
             ui.add_space(12.0);
@@ -3491,6 +3539,86 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(theme::card_title("Agent CLIs"));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add_enabled(detected.is_some(), theme::ghost_button("Rescan")).clicked() {
+                                rescan = true;
+                            }
+                        });
+                    });
+                    ui.label(theme::caption("Detected on this machine. Create a profile for an installed CLI in one click."));
+                    ui.add_space(8.0);
+                    theme::inset_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for (n, h) in harness::HARNESSES.iter().enumerate() {
+                            if n > 0 {
+                                ui.add_space(4.0);
+                                divider(ui);
+                                ui.add_space(4.0);
+                            }
+                            let found = detected.and_then(|list| list.iter().find(|d| d.id == h.id));
+                            ui.horizontal(|ui| {
+                                ui.set_min_height(CONTROL_H);
+                                logo(ui, h.logo, 18.0);
+                                ui.label(RichText::new(h.label).size(13.5));
+                                match (detected, found) {
+                                    (None, _) => {
+                                        ui.label(theme::caption("Scanning..."));
+                                    }
+                                    (Some(_), Some(f)) => {
+                                        theme::badge_pill(ui, tr("installed"), theme::emerald(), theme::alpha(theme::emerald(), 32));
+                                        let detail = match &f.version {
+                                            Some(v) => format!("{v}  ·  {}", crate::ui::app::collapse_home_path(&f.path.to_string_lossy())),
+                                            None => crate::ui::app::collapse_home_path(&f.path.to_string_lossy()),
+                                        };
+                                        ui.label(theme::caption(&detail));
+                                    }
+                                    (Some(_), None) => {
+                                        ui.label(theme::caption("not installed"));
+                                    }
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if !h.supported {
+                                        ui.label(theme::caption("coming soon"));
+                                    } else if found.is_some() {
+                                        let count = d.profiles.iter().filter(|p| harness::info(&p.harness).id == h.id).count();
+                                        if ui.add(theme::ghost_button("+  Create profile")).clicked() {
+                                            create_for = Some(h.id);
+                                        }
+                                        if count > 0 {
+                                            ui.label(theme::caption(&trf("{} profile(s)", &[&count])));
+                                        }
+                                    } else if !h.install.is_empty() {
+                                        if ui.add(theme::ghost_button("Copy")).on_hover_text(h.install).clicked() {
+                                            ui.ctx().copy_text(h.install.to_string());
+                                        }
+                                        ui.label(RichText::new(h.install).font(FontId::monospace(12.0)).color(theme::text_secondary()));
+                                    }
+                                });
+                            });
+                        }
+                    });
+                    if let Some(id) = create_for {
+                        let h = harness::info(id);
+                        let mut name = h.label.to_string();
+                        let mut n = 2;
+                        while d.profiles.iter().any(|p| p.name == name) {
+                            name = format!("{} {n}", h.label);
+                            n += 1;
+                        }
+                        ui.ctx().data_mut(|data| data.insert_temp(Id::new(("profile_open", d.profiles.len())), true));
+                        d.profiles.push(Profile {
+                            name,
+                            icon: h.logo.to_string(),
+                            harness: h.id.to_string(),
+                            ..Default::default()
+                        });
+                    }
+
+                    ui.add_space(18.0);
+                    divider(ui);
+                    ui.add_space(14.0);
                     ui.label(theme::card_title("Profiles"));
                     ui.label(theme::caption(
                         "Each run launches the profile's agent CLI and `gh` with its model and folders.",
@@ -3502,9 +3630,27 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                     for (i, p) in d.profiles.iter_mut().enumerate() {
                         theme::inset_frame().show(ui, |ui| {
                             ui.set_width(ui.available_width());
+                            let open_id = Id::new(("profile_open", i));
+                            let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
 
-                            // Profile header row: default radio + logo + harness + name + delete
                             ui.horizontal(|ui| {
+                                let toggle = ui
+                                    .add(
+                                        egui::Button::image(icon_image(
+                                            if open { "chevron-down" } else { "chevron-right" },
+                                            14.0,
+                                            theme::text_secondary(),
+                                        ))
+                                        .frame(false),
+                                    )
+                                    .on_hover_text(tr(if open { "Collapse" } else { "Expand" }));
+                                toggle.widget_info(|| {
+                                    WidgetInfo::labeled(WidgetType::Button, true, tr(if open { "Collapse" } else { "Expand" }))
+                                });
+                                if toggle.clicked() {
+                                    open = !open;
+                                    ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+                                }
                                 ui.radio_value(
                                     &mut d.default_profile,
                                     p.name.clone(),
@@ -3551,7 +3697,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                         egui::Button::new(
                                             RichText::new(tr("Remove"))
                                                 .size(12.0)
-                                                .color(theme::ROSE),
+                                                .color(theme::rose()),
                                         )
                                         .frame(false),
                                     );
@@ -3568,9 +3714,12 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                     ui.label(
                                         RichText::new(trf("`{}` was not found on this machine.", &[&current.program]))
                                             .size(12.0)
-                                            .color(theme::AMBER),
+                                            .color(theme::amber()),
                                     );
                                 }
+                            }
+                            if !open {
+                                return;
                             }
 
                             ui.add_space(10.0);
@@ -3700,9 +3849,9 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                             let refresh = ui
                                                 .add_enabled(
                                                     !loading,
-                                                    egui::Button::image(icon_image("refresh-cw", 14.0, theme::TEXT_SECONDARY))
-                                                        .fill(theme::BG_ELEVATED)
-                                                        .stroke(Stroke::new(1.0_f32, theme::BORDER_CONTROL))
+                                                    egui::Button::image(icon_image("refresh-cw", 14.0, theme::text_secondary()))
+                                                        .fill(theme::bg_elevated())
+                                                        .stroke(Stroke::new(1.0_f32, theme::border_control()))
                                                         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
                                                         .min_size(Vec2::splat(CONTROL_H)),
                                                 )
@@ -3725,7 +3874,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                                 ui.label(theme::caption("Loading models..."));
                                             }
                                             Some(Err(e)) => {
-                                                ui.label(RichText::new(truncate(e, 90)).size(12.0).color(theme::AMBER));
+                                                ui.label(RichText::new(truncate(e, 90)).size(12.0).color(theme::amber()));
                                             }
                                             _ => {
                                                 ui.label(theme::caption(
@@ -3756,7 +3905,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                                                         .desired_width(col_w)
                                                         .min_size(Vec2::new(col_w, CONTROL_H))
                                                         .margin(Margin::symmetric(10, 6))
-                                                        .hint_text(RichText::new("sk-...").color(theme::TEXT_MUTED)),
+                                                        .hint_text(RichText::new("sk-...").color(theme::text_muted())),
                                                 );
                                                 ui.add_space(2.0);
                                                 ui.label(theme::caption("Stored in the settings file, readable by your user only."));
@@ -3804,6 +3953,7 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                         d.profiles.remove(i);
                     }
                     if ui.add(theme::ghost_button("+  Add profile")).clicked() {
+                        ui.ctx().data_mut(|data| data.insert_temp(Id::new(("profile_open", d.profiles.len())), true));
                         d.profiles.push(Profile {
                             name: format!("profile-{}", d.profiles.len() + 1),
                             icon: "claude".to_string(),
@@ -3866,10 +4016,17 @@ fn render_settings_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     for (p, force) in fetch_req {
         app.fetch_models(&p, force);
     }
+    if rescan {
+        app.harnesses = None;
+        app.detect_harnesses();
+    }
     if save {
         app.save_settings();
+        theme::apply_visuals(ctx);
     } else if cancel || resp.should_close() {
         app.settings_open = false;
+        theme::set_light(app.settings.light);
+        theme::apply_visuals(ctx);
     }
 }
 
@@ -3968,8 +4125,8 @@ fn render_editor_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         ui.add_space(((h - 180.0) * 0.4).max(32.0));
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
                         let p = fx::pulse(ui.ctx(), 3.0);
-                        ui.painter().circle_filled(rect.center(), 20.0 + 2.0 * p, theme::BG_ELEVATED);
-                        ui.painter().circle_filled(rect.center(), 6.0, theme::ACCENT);
+                        ui.painter().circle_filled(rect.center(), 20.0 + 2.0 * p, theme::bg_elevated());
+                        ui.painter().circle_filled(rect.center(), 6.0, theme::accent());
                         ui.add_space(8.0);
                         ui.label(RichText::new(tr("No file open")).size(15.0));
                         ui.label(theme::caption("Pick a file on the left."));
@@ -3981,7 +4138,7 @@ fn render_editor_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 let rel = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
                 ui.label(theme::card_title(&rel));
                 if dirty {
-                    ui.label(RichText::new("•").color(theme::AMBER));
+                    ui.label(RichText::new("•").color(theme::amber()));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let save = ui.add_enabled(dirty, theme::primary_button("Save")).clicked()
@@ -4131,7 +4288,7 @@ fn code_editor(ui: &mut Ui, app: &mut LocalFactoryApp, root: &Path, path: &Path,
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let mut gutter = egui::text::LayoutJob::default();
                 for n in 1..=app.editor_text.split('\n').count() {
-                    let color = if error_lines.contains(&n) { theme::ROSE } else { theme::TEXT_MUTED };
+                    let color = if error_lines.contains(&n) { theme::rose() } else { theme::text_muted() };
                     gutter.append(
                         &format!("{n:>4}\n"),
                         0.0,
@@ -4206,7 +4363,7 @@ fn diagnostics_panel(ui: &mut Ui, app: &mut LocalFactoryApp, root: &Path, rel: &
     theme::inset_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         if app.editor_lint_generation > 0 && app.editor_diagnostics.is_empty() {
-            ui.label(RichText::new(tr("✓ Factory is valid")).color(theme::EMERALD));
+            ui.label(RichText::new(tr("✓ Factory is valid")).color(theme::emerald()));
             return;
         }
         ui.label(theme::muted(&trf("Problems ({})", &[&app.editor_diagnostics.len()])));
@@ -4221,7 +4378,7 @@ fn diagnostics_panel(ui: &mut Ui, app: &mut LocalFactoryApp, root: &Path, rel: &
                 };
                 let text = RichText::new(format!("•  {place}  {}", e.message))
                     .font(FontId::monospace(12.0))
-                    .color(if e.file == rel { theme::ROSE } else { theme::TEXT_SECONDARY });
+                    .color(if e.file == rel { theme::rose() } else { theme::text_secondary() });
                 if ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     jump = Some((e.file.clone(), e.line));
                 }
@@ -4286,7 +4443,7 @@ fn file_tree(ui: &mut Ui, app: &mut LocalFactoryApp, dir: &Path, depth: usize, a
                     actions.push(TreeAction::Start(TreeEdit::Rename(path.clone())));
                     ui.close_menu();
                 }
-                if ui.button(RichText::new(tr("Delete")).color(theme::ROSE)).clicked() {
+                if ui.button(RichText::new(tr("Delete")).color(theme::rose())).clicked() {
                     actions.push(TreeAction::Delete(path.clone()));
                     ui.close_menu();
                 }
@@ -4303,7 +4460,7 @@ fn tree_guides(ui: &Ui, rect: Rect, depth: usize) {
         let x = rect.left() + 10.0 + level as f32 * TREE_INDENT;
         ui.painter().line_segment(
             [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
-            Stroke::new(1.0_f32, theme::BORDER),
+            Stroke::new(1.0_f32, theme::border()),
         );
     }
 }
@@ -4332,9 +4489,9 @@ fn tree_row(ui: &mut Ui, depth: usize, is_dir: bool, expanded: bool, name: &str,
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TREE_ROW), Sense::click());
     let painter = ui.painter();
     if selected {
-        painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::ACCENT.gamma_multiply(0.16));
+        painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::accent().gamma_multiply(0.16));
     } else if resp.hovered() {
-        painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::BG_HOVER);
+        painter.rect_filled(rect, theme::RADIUS_CONTROL, theme::bg_hover());
     }
     tree_guides(ui, rect, depth);
     let mut x = rect.left() + 4.0 + depth as f32 * TREE_INDENT;
@@ -4346,18 +4503,18 @@ fn tree_row(ui: &mut Ui, depth: usize, is_dir: bool, expanded: bool, name: &str,
         } else {
             vec![c + Vec2::new(-2.0, -3.5), c + Vec2::new(2.5, 0.0), c + Vec2::new(-2.0, 3.5)]
         };
-        painter.add(egui::Shape::convex_polygon(pts, theme::TEXT_MUTED, Stroke::NONE));
+        painter.add(egui::Shape::convex_polygon(pts, theme::text_muted(), Stroke::NONE));
     }
     x += 14.0;
-    let color = if selected { theme::ACCENT } else { theme::TEXT_MUTED };
+    let color = if selected { theme::accent() } else { theme::text_muted() };
     tree_icon(painter, Pos2::new(x + 7.0, cy), is_dir, color);
     x += 20.0;
     let text_color = if selected {
-        theme::ACCENT
+        theme::accent()
     } else if resp.hovered() {
-        theme::TEXT_PRIMARY
+        theme::text_primary()
     } else {
-        theme::TEXT_SECONDARY
+        theme::text_secondary()
     };
     painter.text(Pos2::new(x, cy), Align2::LEFT_CENTER, name, FontId::proportional(13.0), text_color);
     resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, name));
@@ -4371,7 +4528,7 @@ fn tree_name_input(ui: &mut Ui, app: &mut LocalFactoryApp, depth: usize, is_dir:
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TREE_ROW + 2.0), Sense::hover());
     tree_guides(ui, rect, depth);
     let left = rect.left() + 18.0 + depth as f32 * TREE_INDENT;
-    tree_icon(ui.painter(), Pos2::new(left + 7.0, rect.center().y), is_dir, theme::ACCENT);
+    tree_icon(ui.painter(), Pos2::new(left + 7.0, rect.center().y), is_dir, theme::accent());
     let field = Rect::from_min_max(Pos2::new(left + 18.0, rect.top() + 1.0), Pos2::new(rect.right(), rect.bottom() - 1.0));
     let resp = ui.put(
         field,
@@ -4504,9 +4661,9 @@ fn branch_row(ui: &mut Ui, b: &github::BranchState) {
     let state = b.ci.as_ref().map(|r| r.state.as_str()).unwrap_or("");
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-        let color = if b.commit.is_none() { theme::STATUS_IDLE } else { ci_color(state) };
+        let color = if b.commit.is_none() { theme::status_idle() } else { ci_color(state) };
         fx::status_dot(ui.ctx(), ui.painter(), rect.center(), color, matches!(state, "in_progress" | "queued"));
-        ui.label(RichText::new(&b.name).font(FontId::monospace(13.5)).color(theme::TEXT_PRIMARY));
+        ui.label(RichText::new(&b.name).font(FontId::monospace(13.5)).color(theme::text_primary()));
         let Some(c) = &b.commit else {
             ui.label(theme::caption("Branch not found"));
             return;
@@ -4539,20 +4696,20 @@ fn pr_row(ui: &mut Ui, pr: &github::PullRequest) {
             open_url(&pr.url);
         }
         if pr.draft {
-            theme::badge_pill(ui, "draft", theme::TEXT_MUTED, theme::BG_ELEVATED);
+            theme::badge_pill(ui, "draft", theme::text_muted(), theme::bg_elevated());
         }
         if !pr.review.is_empty() {
             let color = match pr.review.as_str() {
-                "APPROVED" => theme::EMERALD,
-                "CHANGES_REQUESTED" => theme::ROSE,
-                _ => theme::AMBER,
+                "APPROVED" => theme::emerald(),
+                "CHANGES_REQUESTED" => theme::rose(),
+                _ => theme::amber(),
             };
             theme::badge_pill(ui, &pr.review, color, theme::alpha(color, 32));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(theme::muted(&trf("updated {}", &[&theme::time_ago(&pr.updated_at)])));
             ui.label(theme::muted(&pr.author));
-            ui.label(RichText::new(truncate(&pr.head, 28)).font(FontId::monospace(11.5)).color(theme::TEXT_SECONDARY));
+            ui.label(RichText::new(truncate(&pr.head, 28)).font(FontId::monospace(11.5)).color(theme::text_secondary()));
             if !pr.checks.is_empty() {
                 ui.label(RichText::new(tr(pr.checks)).size(12.0).color(ci_color(pr.checks)));
             }
@@ -4562,10 +4719,10 @@ fn pr_row(ui: &mut Ui, pr: &github::PullRequest) {
 
 fn ci_color(state: &str) -> Color32 {
     match state {
-        "success" | "passing" => theme::EMERALD,
-        "failure" | "failing" | "cancelled" | "timed_out" | "startup_failure" => theme::ROSE,
-        "in_progress" | "queued" | "pending" | "waiting" | "requested" => theme::AMBER,
-        _ => theme::STATUS_IDLE,
+        "success" | "passing" => theme::emerald(),
+        "failure" | "failing" | "cancelled" | "timed_out" | "startup_failure" => theme::rose(),
+        "in_progress" | "queued" | "pending" | "waiting" | "requested" => theme::amber(),
+        _ => theme::status_idle(),
     }
 }
 
@@ -4605,12 +4762,12 @@ fn icon_source(name: &str) -> egui::ImageSource<'static> {
 /// `theme::primary_button` or `theme::ghost_button` with a 14 px icon before the label.
 fn icon_button(name: &str, text: &str, primary: bool) -> egui::Button<'static> {
     let (fg, fill, stroke) = if primary {
-        (theme::TEXT_ON_ACCENT, theme::ACCENT_STRONG, Stroke::NONE)
+        (theme::text_on_accent(), theme::accent_strong(), Stroke::NONE)
     } else {
-        (theme::TEXT_PRIMARY, theme::BG_ELEVATED, Stroke::new(1.0_f32, theme::BORDER_CONTROL))
+        (theme::text_primary(), theme::bg_elevated(), Stroke::new(1.0_f32, theme::border_control()))
     };
     egui::Button::image_and_text(
-        icon_image(name, 14.0, theme::TEXT_SECONDARY),
+        icon_image(name, 14.0, theme::text_secondary()),
         RichText::new(tr(text).to_string()).color(fg).size(13.0),
     )
     .fill(fill)
@@ -4727,12 +4884,12 @@ fn ratio_of(score: f64, max: f64) -> f32 {
 
 pub fn delta_color(delta: f64, higher_is_better: bool) -> Color32 {
     if delta.abs() < 1e-9 {
-        return theme::TEXT_SECONDARY;
+        return theme::text_secondary();
     }
     if (delta > 0.0) == higher_is_better {
-        theme::STATUS_DONE
+        theme::status_done()
     } else {
-        theme::STATUS_FAILED
+        theme::status_failed()
     }
 }
 
@@ -4746,15 +4903,15 @@ pub fn format_signed_cost(delta: f64) -> String {
 
 pub fn diff_line_color(line: &str) -> Color32 {
     if line.starts_with('+') && !line.starts_with("+++") {
-        theme::STATUS_DONE
+        theme::status_done()
     } else if line.starts_with('-') && !line.starts_with("---") {
-        theme::STATUS_FAILED
+        theme::status_failed()
     } else if line.starts_with("@@") {
-        theme::TEAL
+        theme::teal()
     } else if line.starts_with("diff --git") || line.starts_with("+++") || line.starts_with("---") {
-        theme::ACCENT
+        theme::accent()
     } else {
-        theme::TEXT_SECONDARY
+        theme::text_secondary()
     }
 }
 
@@ -4774,19 +4931,19 @@ mod tests {
 
     #[test]
     fn delta_color_respects_direction() {
-        assert_eq!(delta_color(0.5, true), theme::STATUS_DONE);
-        assert_eq!(delta_color(-0.5, true), theme::STATUS_FAILED);
-        assert_eq!(delta_color(-0.02, false), theme::STATUS_DONE);
-        assert_eq!(delta_color(0.02, false), theme::STATUS_FAILED);
-        assert_eq!(delta_color(0.0, true), theme::TEXT_SECONDARY);
+        assert_eq!(delta_color(0.5, true), theme::status_done());
+        assert_eq!(delta_color(-0.5, true), theme::status_failed());
+        assert_eq!(delta_color(-0.02, false), theme::status_done());
+        assert_eq!(delta_color(0.02, false), theme::status_failed());
+        assert_eq!(delta_color(0.0, true), theme::text_secondary());
     }
 
     #[test]
     fn diff_line_colors_classify_unified_diff() {
-        assert_eq!(diff_line_color("+added line"), theme::STATUS_DONE);
-        assert_eq!(diff_line_color("-removed line"), theme::STATUS_FAILED);
-        assert_eq!(diff_line_color("diff --git a/x b/x"), theme::ACCENT);
-        assert_eq!(diff_line_color(" context"), theme::TEXT_SECONDARY);
+        assert_eq!(diff_line_color("+added line"), theme::status_done());
+        assert_eq!(diff_line_color("-removed line"), theme::status_failed());
+        assert_eq!(diff_line_color("diff --git a/x b/x"), theme::accent());
+        assert_eq!(diff_line_color(" context"), theme::text_secondary());
     }
 
     #[test]

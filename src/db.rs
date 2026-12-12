@@ -402,7 +402,7 @@ impl Database {
         if let Some(existing) = self.get_factory_by_name(name)? {
             let next_client = client.or(existing.client.as_deref());
             self.conn.execute(
-                "UPDATE factories SET path = ?1, git_ref = ?2, client = ?3, archived = 0 WHERE id = ?4",
+                "UPDATE factories SET path = ?1, git_ref = ?2, client = ?3 WHERE id = ?4",
                 params![path, git_ref, next_client, existing.id],
             )?;
             return Ok(self
@@ -1051,6 +1051,10 @@ mod tests {
         assert_eq!(run.profile.as_deref(), Some("acme-prod"));
 
         db.set_factory_archived("api", true).unwrap();
+        assert!(db.list_factories().unwrap().is_empty());
+
+        // Sync and run launches register factories again: an archived one must stay archived.
+        db.upsert_factory_with_client("api", "/tmp/acme/api", None, None).unwrap();
         assert!(db.list_factories().unwrap().is_empty());
     }
 }

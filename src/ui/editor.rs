@@ -35,7 +35,7 @@ pub fn highlight(text: &str, markdown: bool, error_lines: &HashSet<usize>) -> La
     let mut frontmatter = 0;
     for (i, line) in text.split_inclusive('\n').enumerate() {
         let bg = if error_lines.contains(&(i + 1)) {
-            theme::alpha(theme::ROSE, 46)
+            theme::alpha(theme::rose(), 46)
         } else {
             Color32::TRANSPARENT
         };
@@ -43,7 +43,7 @@ pub fn highlight(text: &str, markdown: bool, error_lines: &HashSet<usize>) -> La
             let fence = line.trim_end() == "---";
             if fence && ((i == 0 && frontmatter == 0) || frontmatter == 1) {
                 frontmatter += 1;
-                push(&mut job, line, theme::TEXT_MUTED, bg);
+                push(&mut job, line, theme::text_muted(), bg);
             } else if frontmatter == 1 {
                 yaml_line(&mut job, line, bg);
             } else {
@@ -58,21 +58,21 @@ pub fn highlight(text: &str, markdown: bool, error_lines: &HashSet<usize>) -> La
 
 fn yaml_line(job: &mut LayoutJob, line: &str, bg: Color32) {
     let indent = line.len() - line.trim_start().len();
-    push(job, &line[..indent], theme::TEXT_PRIMARY, bg);
+    push(job, &line[..indent], theme::text_primary(), bg);
     let mut rest = &line[indent..];
     if rest.starts_with('#') {
-        push(job, rest, theme::TEXT_MUTED, bg);
+        push(job, rest, theme::text_muted(), bg);
         return;
     }
     if let Some(after) = rest.strip_prefix("- ") {
-        push(job, "- ", theme::TEXT_MUTED, bg);
+        push(job, "- ", theme::text_muted(), bg);
         rest = after;
     }
     if let Some(colon) = key_end(rest) {
         let key = &rest[..colon];
-        let color = if key.starts_with("x-") { theme::TEAL } else { theme::SKY };
+        let color = if key.starts_with("x-") { theme::teal() } else { theme::sky() };
         push(job, key, color, bg);
-        push(job, ":", theme::TEXT_MUTED, bg);
+        push(job, ":", theme::text_muted(), bg);
         rest = &rest[colon + 1..];
     }
     let (value, comment) = match rest.find(" #") {
@@ -81,16 +81,16 @@ fn yaml_line(job: &mut LayoutJob, line: &str, bg: Color32) {
     };
     let v = value.trim();
     let color = if v.starts_with('"') || v.starts_with('\'') {
-        theme::EMERALD
+        theme::emerald()
     } else if v.parse::<f64>().is_ok() || matches!(v, "true" | "false" | "null" | "~" | "end") {
-        theme::AMBER
+        theme::amber()
     } else if matches!(v, "|" | ">" | "|-" | ">-") {
-        theme::TEXT_MUTED
+        theme::text_muted()
     } else {
-        theme::TEXT_PRIMARY
+        theme::text_primary()
     };
     push(job, value, color, bg);
-    push(job, comment, theme::TEXT_MUTED, bg);
+    push(job, comment, theme::text_muted(), bg);
 }
 
 fn key_end(s: &str) -> Option<usize> {
@@ -104,25 +104,25 @@ fn key_end(s: &str) -> Option<usize> {
 fn markdown_line(job: &mut LayoutJob, line: &str, bg: Color32) {
     let trimmed = line.trim_start();
     if trimmed.starts_with('#') {
-        push(job, line, theme::ACCENT, bg);
+        push(job, line, theme::accent(), bg);
         return;
     }
     let indent = line.len() - trimmed.len();
-    push(job, &line[..indent], theme::TEXT_PRIMARY, bg);
+    push(job, &line[..indent], theme::text_primary(), bg);
     let mut rest = trimmed;
     for marker in ["- ", "* "] {
         if let Some(after) = rest.strip_prefix(marker) {
-            push(job, marker, theme::TEXT_MUTED, bg);
+            push(job, marker, theme::text_muted(), bg);
             rest = after;
         }
     }
     let mut in_code = false;
     for (i, part) in rest.split('`').enumerate() {
         if i > 0 {
-            push(job, "`", theme::TEXT_MUTED, bg);
+            push(job, "`", theme::text_muted(), bg);
             in_code = !in_code;
         }
-        push(job, part, if in_code { theme::AMBER } else { theme::TEXT_PRIMARY }, bg);
+        push(job, part, if in_code { theme::amber() } else { theme::text_primary() }, bg);
     }
 }
 

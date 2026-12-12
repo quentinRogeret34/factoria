@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use egui::{
@@ -7,98 +8,134 @@ use egui::{
 
 use crate::ui::i18n::{tr, trf};
 
-pub const BG_BASE: Color32 = Color32::from_rgb(10, 10, 11);
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(14, 14, 16);
-pub const BG_CARD: Color32 = Color32::from_rgb(17, 17, 19);
-pub const BG_CARD_HOVER: Color32 = Color32::from_rgb(24, 24, 27);
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(24, 24, 27);
-pub const BG_TERMINAL: Color32 = Color32::from_rgb(9, 9, 11);
+static LIGHT: AtomicBool = AtomicBool::new(false);
 
-pub const BORDER: Color32 = Color32::from_rgb(39, 39, 42);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(31, 31, 35);
-pub const BORDER_CONTROL: Color32 = Color32::from_rgb(63, 63, 70);
-pub const BG_HOVER: Color32 = Color32::from_rgb(39, 39, 42);
+pub fn set_light(light: bool) {
+    LIGHT.store(light, Ordering::Relaxed);
+}
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(250, 250, 250);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(161, 161, 170);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(113, 113, 122);
-pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(9, 9, 11);
+pub fn is_light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
 
-pub const ACCENT: Color32 = Color32::from_rgb(228, 228, 231);
-pub const ACCENT_STRONG: Color32 = Color32::from_rgb(250, 250, 250);
-pub const ACCENT_SUBTLE: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 20);
-pub const ACCENT_BORDER: Color32 = Color32::from_rgba_premultiplied(51, 51, 51, 51);
-pub const SKY: Color32 = Color32::from_rgb(148, 163, 184);
-pub const AMBER: Color32 = Color32::from_rgb(212, 180, 131);
-pub const EMERALD: Color32 = Color32::from_rgb(134, 197, 155);
-pub const ROSE: Color32 = Color32::from_rgb(224, 152, 155);
-pub const TEAL: Color32 = Color32::from_rgb(143, 191, 184);
+macro_rules! palette {
+    ($($name:ident: $dark:expr, $light:expr;)*) => {
+        $(pub fn $name() -> Color32 {
+            if is_light() { $light } else { $dark }
+        })*
+    };
+}
 
-pub const STATUS_WORKING: Color32 = SKY;
-pub const STATUS_BLOCKED: Color32 = AMBER;
-pub const STATUS_DONE: Color32 = EMERALD;
-pub const STATUS_FAILED: Color32 = ROSE;
-pub const STATUS_IDLE: Color32 = TEXT_MUTED;
+palette! {
+    bg_base: Color32::from_rgb(10, 10, 11), Color32::from_rgb(255, 255, 255);
+    bg_sidebar: Color32::from_rgb(14, 14, 16), Color32::from_rgb(250, 250, 250);
+    bg_card: Color32::from_rgb(17, 17, 19), Color32::from_rgb(255, 255, 255);
+    bg_card_hover: Color32::from_rgb(24, 24, 27), Color32::from_rgb(250, 250, 250);
+    bg_elevated: Color32::from_rgb(24, 24, 27), Color32::from_rgb(244, 244, 245);
+    bg_terminal: Color32::from_rgb(9, 9, 11), Color32::from_rgb(250, 250, 250);
+    bg_hover: Color32::from_rgb(39, 39, 42), Color32::from_rgb(235, 235, 237);
+
+    border: Color32::from_rgb(39, 39, 42), Color32::from_rgb(228, 228, 231);
+    border_subtle: Color32::from_rgb(31, 31, 35), Color32::from_rgb(239, 239, 241);
+    border_control: Color32::from_rgb(63, 63, 70), Color32::from_rgb(212, 212, 216);
+
+    text_primary: Color32::from_rgb(250, 250, 250), Color32::from_rgb(9, 9, 11);
+    text_secondary: Color32::from_rgb(161, 161, 170), Color32::from_rgb(82, 82, 91);
+    text_muted: Color32::from_rgb(113, 113, 122), Color32::from_rgb(113, 113, 122);
+    text_on_accent: Color32::from_rgb(9, 9, 11), Color32::from_rgb(255, 255, 255);
+
+    accent: Color32::from_rgb(228, 228, 231), Color32::from_rgb(24, 24, 27);
+    accent_strong: Color32::from_rgb(250, 250, 250), Color32::from_rgb(24, 24, 27);
+    accent_subtle: Color32::from_rgba_premultiplied(20, 20, 20, 20), alpha(Color32::from_rgb(24, 24, 27), 13);
+    accent_border: Color32::from_rgba_premultiplied(51, 51, 51, 51), alpha(Color32::from_rgb(24, 24, 27), 51);
+    sky: Color32::from_rgb(148, 163, 184), Color32::from_rgb(71, 85, 105);
+    amber: Color32::from_rgb(212, 180, 131), Color32::from_rgb(161, 98, 7);
+    emerald: Color32::from_rgb(134, 197, 155), Color32::from_rgb(21, 128, 61);
+    rose: Color32::from_rgb(224, 152, 155), Color32::from_rgb(185, 28, 28);
+    teal: Color32::from_rgb(143, 191, 184), Color32::from_rgb(15, 118, 110);
+    status_idle: Color32::from_rgb(113, 113, 122), Color32::from_rgb(161, 161, 170);
+}
+
+pub fn status_working() -> Color32 {
+    sky()
+}
+
+pub fn status_blocked() -> Color32 {
+    amber()
+}
+
+pub fn status_done() -> Color32 {
+    emerald()
+}
+
+pub fn status_failed() -> Color32 {
+    rose()
+}
 
 pub const RADIUS_CARD: u8 = 4;
 pub const RADIUS_CONTROL: u8 = 2;
 
-const SERIES: [Color32; 6] = [ACCENT, SKY, AMBER, EMERALD, ROSE, TEAL];
-
 pub fn apply_theme(ctx: &egui::Context) {
     install_fonts(ctx);
-    // set_visuals and set_style only touch the active theme: pin Dark so a light system appearance keeps this palette.
-    ctx.set_theme(egui::Theme::Dark);
+    apply_visuals(ctx);
+}
 
-    let mut visuals = Visuals::dark();
-    visuals.panel_fill = BG_BASE;
-    visuals.window_fill = BG_CARD;
-    visuals.extreme_bg_color = BG_ELEVATED;
-    visuals.faint_bg_color = BG_CARD_HOVER;
-    visuals.code_bg_color = BG_ELEVATED;
-    visuals.override_text_color = Some(TEXT_PRIMARY);
-    visuals.hyperlink_color = ACCENT;
-    visuals.selection.bg_fill = alpha(ACCENT, 60);
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+/// Repaints egui's own widgets after `set_light`; the app's colors are read on every frame.
+pub fn apply_visuals(ctx: &egui::Context) {
+    let light = is_light();
+    let shadow = if light { 0.35 } else { 1.0 };
+    // set_visuals and set_style only touch the active theme: pin it so the system appearance does not override the choice.
+    ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
+
+    let mut visuals = if light { Visuals::light() } else { Visuals::dark() };
+    visuals.panel_fill = bg_base();
+    visuals.window_fill = bg_card();
+    visuals.extreme_bg_color = bg_elevated();
+    visuals.faint_bg_color = bg_card_hover();
+    visuals.code_bg_color = bg_elevated();
+    visuals.override_text_color = Some(text_primary());
+    visuals.hyperlink_color = accent();
+    visuals.selection.bg_fill = alpha(accent(), 60);
+    visuals.selection.stroke = Stroke::new(1.0_f32, accent());
+    visuals.window_stroke = Stroke::new(1.0_f32, border());
     visuals.window_corner_radius = CornerRadius::same(RADIUS_CARD);
     visuals.window_shadow = Shadow {
         offset: [0, 18],
         blur: 48,
         spread: 0,
-        color: Color32::from_black_alpha(160),
+        color: Color32::from_black_alpha((160.0 * shadow) as u8),
     };
     visuals.popup_shadow = Shadow {
         offset: [0, 8],
         blur: 24,
         spread: 0,
-        color: Color32::from_black_alpha(140),
+        color: Color32::from_black_alpha((140.0 * shadow) as u8),
     };
     visuals.menu_corner_radius = CornerRadius::same(RADIUS_CARD);
 
     let radius = CornerRadius::same(RADIUS_CONTROL);
-    visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.weak_bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_SECONDARY);
+    visuals.widgets.noninteractive.bg_fill = bg_card();
+    visuals.widgets.noninteractive.weak_bg_fill = bg_card();
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border_subtle());
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, text_secondary());
     visuals.widgets.noninteractive.corner_radius = radius;
 
-    visuals.widgets.inactive.bg_fill = BG_ELEVATED;
-    visuals.widgets.inactive.weak_bg_fill = BG_ELEVATED;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_CONTROL);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_fill = bg_elevated();
+    visuals.widgets.inactive.weak_bg_fill = bg_elevated();
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border_control());
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text_primary());
     visuals.widgets.inactive.corner_radius = radius;
 
-    visuals.widgets.hovered.bg_fill = BG_HOVER;
-    visuals.widgets.hovered.weak_bg_fill = BG_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_BORDER);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.hovered.bg_fill = bg_hover();
+    visuals.widgets.hovered.weak_bg_fill = bg_hover();
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, accent_border());
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, text_primary());
     visuals.widgets.hovered.corner_radius = radius;
 
-    visuals.widgets.active.bg_fill = BG_HOVER;
-    visuals.widgets.active.weak_bg_fill = BG_HOVER;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.active.bg_fill = bg_hover();
+    visuals.widgets.active.weak_bg_fill = bg_hover();
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, accent());
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, text_primary());
     visuals.widgets.active.corner_radius = radius;
 
     visuals.widgets.open = visuals.widgets.hovered;
@@ -220,16 +257,17 @@ pub fn series_color(name: &str) -> Color32 {
     let hash = name
         .bytes()
         .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
-    SERIES[(hash as usize) % SERIES.len()]
+    let series = [accent(), sky(), amber(), emerald(), rose(), teal()];
+    series[(hash as usize) % series.len()]
 }
 
 pub fn status_color(status: &str) -> Color32 {
     match status.to_ascii_lowercase().as_str() {
-        "working" | "running" | "active" => STATUS_WORKING,
-        "blocked" | "pending" | "revise" => STATUS_BLOCKED,
-        "done" | "approved" | "passed" | "ok" => STATUS_DONE,
-        "failed" | "error" | "killed" => STATUS_FAILED,
-        _ => STATUS_IDLE,
+        "working" | "running" | "active" => status_working(),
+        "blocked" | "pending" | "revise" => status_blocked(),
+        "done" | "approved" | "passed" | "ok" => status_done(),
+        "failed" | "error" | "killed" => status_failed(),
+        _ => status_idle(),
     }
 }
 
@@ -246,30 +284,30 @@ pub fn is_live_status(status: &str) -> bool {
 
 pub fn score_color(score: f64, max: f64) -> Color32 {
     if max <= 0.0 {
-        return STATUS_IDLE;
+        return status_idle();
     }
     let ratio = (score / max).clamp(0.0, 1.0);
     if ratio >= 0.8 {
-        STATUS_DONE
+        status_done()
     } else if ratio >= 0.5 {
-        STATUS_BLOCKED
+        status_blocked()
     } else {
-        STATUS_FAILED
+        status_failed()
     }
 }
 
 pub fn card_frame() -> Frame {
     Frame::new()
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .fill(bg_card())
+        .stroke(Stroke::new(1.0_f32, border_subtle()))
         .corner_radius(CornerRadius::same(RADIUS_CARD))
         .inner_margin(Margin::same(18))
 }
 
 pub fn inset_frame() -> Frame {
     Frame::new()
-        .fill(BG_ELEVATED)
-        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .fill(bg_elevated())
+        .stroke(Stroke::new(1.0_f32, border_subtle()))
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(12, 10))
 }
@@ -292,15 +330,15 @@ pub fn section_card<R>(
 }
 
 pub fn card_title(text: &str) -> RichText {
-    RichText::new(tr(text)).size(15.0).color(TEXT_PRIMARY)
+    RichText::new(tr(text)).size(15.0).color(text_primary())
 }
 
 pub fn caption(text: &str) -> RichText {
-    RichText::new(tr(text)).size(12.0).color(TEXT_SECONDARY)
+    RichText::new(tr(text)).size(12.0).color(text_secondary())
 }
 
 pub fn muted(text: &str) -> RichText {
-    RichText::new(tr(text)).size(11.5).color(TEXT_MUTED)
+    RichText::new(tr(text)).size(11.5).color(text_muted())
 }
 
 pub fn badge_pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
@@ -316,7 +354,7 @@ pub fn badge_pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
 pub fn status_pill(ui: &mut Ui, status: &str) {
     let color = status_color(status);
     Frame::new()
-        .fill(BG_ELEVATED)
+        .fill(bg_elevated())
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
@@ -332,35 +370,35 @@ pub fn status_pill(ui: &mut Ui, status: &str) {
 
 pub fn metric_badge(ui: &mut Ui, label: &str, value: &str, accent: Option<Color32>) {
     Frame::new()
-        .fill(BG_ELEVATED)
+        .fill(bg_elevated())
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(9, 4))
         .show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 16.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(RichText::new(tr(label)).size(11.5).color(TEXT_MUTED));
+                ui.label(RichText::new(tr(label)).size(11.5).color(text_muted()));
                 ui.label(
                     RichText::new(value)
                         .size(12.0)
-                        .color(accent.unwrap_or(TEXT_PRIMARY)),
+                        .color(accent.unwrap_or(text_primary())),
                 );
             });
         });
 }
 
 pub fn primary_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(tr(text).to_string()).color(TEXT_ON_ACCENT).size(13.0))
-        .fill(ACCENT_STRONG)
+    egui::Button::new(RichText::new(tr(text).to_string()).color(text_on_accent()).size(13.0))
+        .fill(accent_strong())
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .min_size(egui::vec2(0.0, 34.0))
 }
 
 pub fn ghost_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(tr(text).to_string()).color(TEXT_PRIMARY).size(13.0))
-        .fill(BG_ELEVATED)
-        .stroke(Stroke::new(1.0_f32, BORDER_CONTROL))
+    egui::Button::new(RichText::new(tr(text).to_string()).color(text_primary()).size(13.0))
+        .fill(bg_elevated())
+        .stroke(Stroke::new(1.0_f32, border_control()))
         .corner_radius(CornerRadius::same(RADIUS_CONTROL))
         .min_size(egui::vec2(0.0, 34.0))
 }
@@ -420,20 +458,20 @@ mod tests {
 
     #[test]
     fn maps_semantic_status_colors() {
-        assert_eq!(status_color("working"), STATUS_WORKING);
-        assert_eq!(status_color("blocked"), STATUS_BLOCKED);
-        assert_eq!(status_color("done"), STATUS_DONE);
-        assert_eq!(status_color("failed"), STATUS_FAILED);
-        assert_eq!(status_color("idle"), STATUS_IDLE);
-        assert_eq!(status_color("unknown"), STATUS_IDLE);
+        assert_eq!(status_color("working"), status_working());
+        assert_eq!(status_color("blocked"), status_blocked());
+        assert_eq!(status_color("done"), status_done());
+        assert_eq!(status_color("failed"), status_failed());
+        assert_eq!(status_color("idle"), status_idle());
+        assert_eq!(status_color("unknown"), status_idle());
     }
 
     #[test]
     fn maps_score_ratio_colors() {
-        assert_eq!(score_color(0.9, 1.0), STATUS_DONE);
-        assert_eq!(score_color(0.6, 1.0), STATUS_BLOCKED);
-        assert_eq!(score_color(0.2, 1.0), STATUS_FAILED);
-        assert_eq!(score_color(0.0, 0.0), STATUS_IDLE);
+        assert_eq!(score_color(0.9, 1.0), status_done());
+        assert_eq!(score_color(0.6, 1.0), status_blocked());
+        assert_eq!(score_color(0.2, 1.0), status_failed());
+        assert_eq!(score_color(0.0, 0.0), status_idle());
     }
 
     #[test]
@@ -453,7 +491,7 @@ mod tests {
 
     #[test]
     fn lerp_color_hits_endpoints() {
-        assert_eq!(lerp_color(ACCENT, SKY, 0.0), ACCENT);
-        assert_eq!(lerp_color(ACCENT, SKY, 1.0), SKY);
+        assert_eq!(lerp_color(accent(), sky(), 0.0), accent());
+        assert_eq!(lerp_color(accent(), sky(), 1.0), sky());
     }
 }

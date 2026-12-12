@@ -13,17 +13,19 @@ pub struct HarnessInfo {
     /// Name of the logo in `assets/icons`.
     pub logo: &'static str,
     pub supported: bool,
+    /// Shell command that installs the CLI; empty when there is no single official one.
+    pub install: &'static str,
 }
 
 pub const CLAUDE: &str = "claude";
 pub const ANTIGRAVITY: &str = "agy";
 
 pub const HARNESSES: [HarnessInfo; 5] = [
-    HarnessInfo { id: CLAUDE, label: "Claude Code", program: "claude", logo: "claude", supported: true },
-    HarnessInfo { id: ANTIGRAVITY, label: "Antigravity", program: "agy", logo: "antigravity", supported: true },
-    HarnessInfo { id: "codex", label: "Codex", program: "codex", logo: "openai", supported: false },
-    HarnessInfo { id: "gemini", label: "Gemini CLI", program: "gemini", logo: "gemini", supported: false },
-    HarnessInfo { id: "opencode", label: "OpenCode", program: "opencode", logo: "", supported: false },
+    HarnessInfo { id: CLAUDE, label: "Claude Code", program: "claude", logo: "claude", supported: true, install: "npm install -g @anthropic-ai/claude-code" },
+    HarnessInfo { id: ANTIGRAVITY, label: "Antigravity", program: "agy", logo: "antigravity", supported: true, install: "" },
+    HarnessInfo { id: "codex", label: "Codex", program: "codex", logo: "openai", supported: false, install: "" },
+    HarnessInfo { id: "gemini", label: "Gemini CLI", program: "gemini", logo: "gemini", supported: false, install: "" },
+    HarnessInfo { id: "opencode", label: "OpenCode", program: "opencode", logo: "", supported: false, install: "" },
 ];
 
 /// Empty and unknown ids fall back to Claude Code, the harness every factory was written for.

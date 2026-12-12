@@ -745,7 +745,7 @@ pub fn run_headless(
         let args = if harness == AgentHarness::Antigravity {
             agy_headless_args(factory, stage_worker, config, prompt, is_resume.then_some(active_session_id.as_str()))
         } else {
-            claude_headless_args(factory, stage_worker, config, prompt, &active_session_id, is_resume)
+            claude_headless_args(factory, stage_cfg, stage_worker, config, prompt, &active_session_id, is_resume)
         };
 
         let mut cmd = Command::new(harness.program());
@@ -901,6 +901,7 @@ pub fn run_headless(
 
 fn claude_headless_args(
     factory: &Factory,
+    stage: &StageConfig,
     stage_worker: &str,
     config: &GeneratedConfig,
     prompt: String,
@@ -925,6 +926,13 @@ fn claude_headless_args(
     args.push(if is_resume { "--resume" } else { "--session-id" }.to_string());
     args.push(session_id.to_string());
     append_worker_policy_args(&mut args, factory, Some(stage_worker));
+    if let Some(model) = stage.model() {
+        if let Some(i) = args.iter().position(|a| a == "--model") {
+            args.drain(i..(i + 2).min(args.len()));
+        }
+        args.push("--model".to_string());
+        args.push(model.to_string());
+    }
     apply_model_override(&mut args, config);
     args
 }
