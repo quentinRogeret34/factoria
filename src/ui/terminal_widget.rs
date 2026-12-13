@@ -152,8 +152,8 @@ pub fn render_terminal(ui: &mut Ui, session: &TerminalSession, auto_focus: bool)
                 let pos = ui.input(|i| i.pointer.hover_pos()).unwrap_or(rect.min)
                     - rect.min
                     - Vec2::splat(TERMINAL_PADDING);
-                let col = (pos.x / cell_w).max(0.0) as u16;
-                let row = (pos.y / cell_h).max(0.0) as u16;
+                let col = ((pos.x / cell_w).max(0.0) as u16).min(snapshot.cols.saturating_sub(1));
+                let row = ((pos.y / cell_h).max(0.0) as u16).min(snapshot.rows.saturating_sub(1));
                 session.wheel(lines, col, row);
                 snapshot = session.snapshot();
             }
@@ -171,14 +171,16 @@ pub fn render_terminal(ui: &mut Ui, session: &TerminalSession, auto_focus: bool)
             .filter(|p| !p.is_empty())
             .collect()
     });
-    if pointer_over && !dropped.is_empty() {
+    if snapshot.alive && pointer_over && !dropped.is_empty() {
         insert_paths(session, &dropped);
         response.request_focus();
     }
     let slot = attach_slot(ui, response.id);
-    if let Some(paths) = slot.lock().ok().and_then(|mut s| s.take()) {
-        insert_paths(session, &paths);
-        response.request_focus();
+    if snapshot.alive {
+        if let Some(paths) = slot.paths.lock().ok().and_then(|mut s| s.take()) {
+            insert_paths(session, &paths);
+            response.request_focus();
+        }
     }
 
     paint_snapshot(
@@ -194,7 +196,14 @@ pub fn render_terminal(ui: &mut Ui, session: &TerminalSession, auto_focus: bool)
     );
 }
 
-type AttachSlot = std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>;
+#[derive(Default)]
+struct AttachState {
+    paths: std::sync::Mutex<Option<Vec<String>>>,
+    #[cfg(target_os = "macos")]
+    open: std::sync::atomic::AtomicBool,
+}
+
+type AttachSlot = std::sync::Arc<AttachState>;
 
 /// Where the file picker thread leaves the chosen paths for the next frame.
 fn attach_slot(ui: &Ui, id: egui::Id) -> AttachSlot {
@@ -225,6 +234,14 @@ fn shell_escape(path: &str) -> String {
 
 #[cfg(target_os = "macos")]
 fn pick_files(slot: AttachSlot, ctx: egui::Context) {
+    use std::sync::atomic::Ordering;
+    if slot
+        .open
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
     std::thread::spawn(move || {
         let script = "set fs to choose file with multiple selections allowed\n\
             set out to \"\"\n\
@@ -232,10 +249,11 @@ fn pick_files(slot: AttachSlot, ctx: egui::Context) {
             set out to out & POSIX path of f & linefeed\n\
             end repeat\n\
             return out";
-        let Ok(out) = std::process::Command::new("osascript")
+        let out = std::process::Command::new("osascript")
             .args(["-e", script])
-            .output()
-        else {
+            .output();
+        slot.open.store(false, Ordering::Release);
+        let Ok(out) = out else {
             return;
         };
         let paths: Vec<String> = String::from_utf8_lossy(&out.stdout)
@@ -245,7 +263,7 @@ fn pick_files(slot: AttachSlot, ctx: egui::Context) {
             .map(str::to_string)
             .collect();
         if out.status.success() && !paths.is_empty() {
-            if let Ok(mut s) = slot.lock() {
+            if let Ok(mut s) = slot.paths.lock() {
                 *s = Some(paths);
             }
             ctx.request_repaint();

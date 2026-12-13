@@ -309,7 +309,7 @@ pub fn remove_worktree(repo_path: &Path, worktree_dir: &Path) -> Result<()> {
 }
 
 /// Removes a worktree without knowing its repository: git names the main repository through
-/// the worktree's common git dir.
+/// the worktree's common git dir (works for both normal and bare repositories).
 pub fn remove_worktree_dir(worktree_dir: &Path) -> Result<()> {
     if !worktree_dir.exists() {
         return Ok(());
@@ -328,10 +328,31 @@ pub fn remove_worktree_dir(worktree_dir: &Path) -> Result<()> {
         );
     }
     let common = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    let repo = common
-        .parent()
-        .ok_or_else(|| anyhow!("no repository above {}", common.display()))?;
-    remove_worktree(repo, worktree_dir)
+    let rm_out = Command::new("git")
+        .arg("--git-dir")
+        .arg(&common)
+        .args(["worktree", "remove", "--force"])
+        .arg(worktree_dir)
+        .output()
+        .with_context(|| {
+            format!(
+                "failed to run git worktree remove for {}",
+                worktree_dir.display()
+            )
+        })?;
+    if !rm_out.status.success() && worktree_dir.exists() {
+        bail!(
+            "git worktree remove failed for {}: {}",
+            worktree_dir.display(),
+            String::from_utf8_lossy(&rm_out.stderr).trim()
+        );
+    }
+    let _ = Command::new("git")
+        .arg("--git-dir")
+        .arg(&common)
+        .args(["worktree", "prune"])
+        .output();
+    Ok(())
 }
 
 /// Code host behind a repository's `origin`, which picks the CLI for pull/merge requests.
@@ -364,29 +385,23 @@ pub fn detect_forge(repo_dir: &Path, env: &[(String, String)]) -> Forge {
     forge_from_remote(&url, env)
 }
 
+fn host_of_url(raw: &str) -> String {
+    let trimmed = raw.trim().to_lowercase();
+    let after_scheme = trimmed.split("://").nth(1).unwrap_or(&trimmed);
+    let authority = after_scheme.split('/').next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    host_port.split(':').next().unwrap_or_default().to_string()
+}
+
 fn forge_from_remote(url: &str, env: &[(String, String)]) -> Forge {
     let gitlab_host = env
         .iter()
         .find(|(k, _)| k == "GITLAB_HOST")
         .map(|(_, v)| v.clone())
         .or_else(|| std::env::var("GITLAB_HOST").ok())
-        .map(|h| {
-            h.trim_start_matches("https://")
-                .trim_start_matches("http://")
-                .trim_end_matches('/')
-                .to_lowercase()
-        })
+        .map(|h| host_of_url(&h))
         .filter(|h| !h.is_empty());
-    let host = url
-        .split("://")
-        .nth(1)
-        .unwrap_or(url)
-        .split(['/', ':'])
-        .next()
-        .unwrap_or_default()
-        .rsplit('@')
-        .next()
-        .unwrap_or_default();
+    let host = host_of_url(url);
     if host.contains("gitlab") || gitlab_host.is_some_and(|h| h == host) {
         Forge::GitLab
     } else {
@@ -394,17 +409,26 @@ fn forge_from_remote(url: &str, env: &[(String, String)]) -> Forge {
     }
 }
 
-fn git_in(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
-    Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
+fn apply_env_pairs(cmd: &mut Command, env: &[(String, String)]) {
+    for (k, v) in env {
+        if v.is_empty() {
+            cmd.env_remove(k);
+        } else {
+            cmd.env(k, v);
+        }
+    }
+}
+
+fn git_in(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<std::process::Output> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dir).args(args);
+    apply_env_pairs(&mut cmd, env);
+    cmd.output()
         .with_context(|| format!("failed to run git {} in {}", args.join(" "), dir.display()))
 }
 
-fn git_ok(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = git_in(dir, args)?;
+fn git_ok(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String> {
+    let out = git_in(dir, args, env)?;
     if !out.status.success() {
         bail!(
             "git {} failed: {}",
@@ -430,8 +454,8 @@ pub fn finish_run(
         return Ok(done);
     }
     if policy.commit {
-        git_ok(worktree, &["add", "-A"])?;
-        let staged = git_in(worktree, &["diff", "--cached", "--quiet"])?;
+        git_ok(worktree, &["add", "-A"], env)?;
+        let staged = git_in(worktree, &["diff", "--cached", "--quiet"], env)?;
         if !staged.status.success() {
             let title: String = task
                 .lines()
@@ -440,12 +464,16 @@ pub fn finish_run(
                 .chars()
                 .take(72)
                 .collect();
-            git_ok(worktree, &["commit", "-m", &format!("factoria: {title}")])?;
+            git_ok(
+                worktree,
+                &["commit", "-m", &format!("factoria: {title}")],
+                env,
+            )?;
             done.push(format!("committed on {branch}"));
         }
     }
     if policy.push || policy.pr {
-        git_ok(worktree, &["push", "-u", "origin", branch])?;
+        git_ok(worktree, &["push", "-u", "origin", branch], env)?;
         done.push(format!("pushed {branch}"));
     }
     if policy.pr {
@@ -456,11 +484,7 @@ pub fn finish_run(
         };
         let mut cmd = Command::new(forge.cli());
         cmd.args(&args).current_dir(worktree);
-        for (k, v) in env {
-            if !v.is_empty() {
-                cmd.env(k, v);
-            }
-        }
+        apply_env_pairs(&mut cmd, env);
         let out = cmd
             .output()
             .with_context(|| format!("failed to run {} (is it installed?)", forge.cli()))?;
@@ -487,7 +511,9 @@ pub fn finish_run(
     let remove = match policy.cleanup {
         WorktreeCleanup::Keep => false,
         WorktreeCleanup::Remove => true,
-        WorktreeCleanup::RemoveIfClean => git_ok(worktree, &["status", "--porcelain"])?.is_empty(),
+        WorktreeCleanup::RemoveIfClean => {
+            git_ok(worktree, &["status", "--porcelain"], env)?.is_empty()
+        }
     };
     if remove {
         remove_worktree_dir(worktree)?;
@@ -2171,11 +2197,18 @@ fn model_price(model: &str) -> (f64, f64, f64) {
 /// several content blocks is written once per block with the same id and usage, so only the
 /// last line of each id counts.
 pub fn transcript_usage(path: &Path) -> Result<TranscriptUsage> {
-    let raw = fs::read_to_string(path)
+    use std::io::{BufRead, BufReader};
+    let file = fs::File::open(path)
         .with_context(|| format!("failed to read transcript {}", path.display()))?;
     let mut by_id: BTreeMap<String, (String, Value)> = BTreeMap::new();
-    for (idx, line) in raw.lines().enumerate() {
-        let Ok(val) = serde_json::from_str::<Value>(line) else {
+    for (idx, line) in BufReader::new(file).lines().enumerate() {
+        let Ok(line) = line else {
+            continue;
+        };
+        if !line.contains("\"assistant\"") || !line.contains("\"usage\"") {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         if val.get("type").and_then(Value::as_str) != Some("assistant") {
@@ -2431,6 +2464,7 @@ mod finish_run_tests {
         let log = git_ok(
             &tmp.path().join("repo"),
             &["log", "-1", "--format=%s", "feat/x"],
+            &[],
         )
         .unwrap();
         assert_eq!(log, "factoria: Add b");
@@ -2460,13 +2494,24 @@ mod finish_run_tests {
             forge_from_remote("https://gitlab.com/a/b.git", &[]),
             Forge::GitLab
         );
-        let env = [("GITLAB_HOST".to_string(), "https://git.acme.io".to_string())];
+        let env = [(
+            "GITLAB_HOST".to_string(),
+            "https://git.acme.io:8443/".to_string(),
+        )];
         assert_eq!(
-            forge_from_remote("ssh://git@git.acme.io/a/b.git", &env),
+            forge_from_remote("ssh://git@git.acme.io:2222/a/b.git", &env),
             Forge::GitLab
         );
         assert_eq!(
             forge_from_remote("git@git.acme.io:a/b.git", &env),
+            Forge::GitLab
+        );
+        assert_eq!(
+            forge_from_remote("https://oauth2:TOKEN@gitlab.com/a/b.git", &[]),
+            Forge::GitLab
+        );
+        assert_eq!(
+            forge_from_remote("https://user:pass@git.acme.io:8443/a/b.git", &env),
             Forge::GitLab
         );
     }

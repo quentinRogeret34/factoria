@@ -227,13 +227,14 @@ impl LocalScheduleRecord {
     }
 }
 
-/// When a schedule (from either source) last started a run.
+/// When a schedule (from either source) was last checked and when it last started a run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScheduleStateRecord {
     pub factory_name: String,
     pub name: String,
     pub last_run_at: Option<String>,
     pub last_run_id: Option<String>,
+    pub checked_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -276,6 +277,7 @@ pub struct RunPatch {
     pub transcript_path: Option<String>,
     pub last_activity: Option<String>,
     pub ended_at: Option<String>,
+    pub clear_ended_at: bool,
     pub cost_usd: Option<f64>,
     pub tokens_in: Option<i64>,
     pub tokens_out: Option<i64>,
@@ -411,6 +413,7 @@ impl Database {
                 name TEXT NOT NULL,
                 last_run_at TEXT,
                 last_run_id TEXT,
+                checked_at TEXT,
                 PRIMARY KEY (factory_name, name)
             );",
         )?;
@@ -420,6 +423,7 @@ impl Database {
         self.ensure_column("runs", "profile", "TEXT")?;
         self.ensure_column("factories", "client", "TEXT")?;
         self.ensure_column("factories", "archived", "INTEGER NOT NULL DEFAULT 0")?;
+        self.ensure_column("schedule_state", "checked_at", "TEXT")?;
         Ok(())
     }
 
@@ -668,22 +672,32 @@ impl Database {
         Ok(())
     }
 
+    pub fn delete_schedule_state(&self, factory_name: &str, name: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM schedule_state WHERE factory_name = ?1 AND name = ?2",
+            params![factory_name, name],
+        )?;
+        Ok(())
+    }
+
     pub fn list_schedule_state(&self) -> Result<Vec<ScheduleStateRecord>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT factory_name, name, last_run_at, last_run_id FROM schedule_state")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT factory_name, name, last_run_at, last_run_id, checked_at FROM schedule_state",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(ScheduleStateRecord {
                 factory_name: r.get(0)?,
                 name: r.get(1)?,
                 last_run_at: r.get(2)?,
                 last_run_id: r.get(3)?,
+                checked_at: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Records when a schedule last fired (or was first seen, with no run id).
+    /// Advances the schedule's watermark (`checked_at`) to `at`; also records `last_run_at` and
+    /// `last_run_id` when a run actually started (`run_id` is `Some`).
     pub fn set_schedule_state(
         &self,
         factory_name: &str,
@@ -691,13 +705,15 @@ impl Database {
         at: &str,
         run_id: Option<&str>,
     ) -> Result<()> {
+        let last_run_at = run_id.map(|_| at);
         self.conn.execute(
-            "INSERT INTO schedule_state (factory_name, name, last_run_at, last_run_id)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO schedule_state (factory_name, name, last_run_at, last_run_id, checked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(factory_name, name) DO UPDATE SET
-                last_run_at = excluded.last_run_at,
+                checked_at = excluded.checked_at,
+                last_run_at = COALESCE(excluded.last_run_at, schedule_state.last_run_at),
                 last_run_id = COALESCE(excluded.last_run_id, schedule_state.last_run_id)",
-            params![factory_name, name, at, run_id],
+            params![factory_name, name, last_run_at, run_id, at],
         )?;
         Ok(())
     }
@@ -740,7 +756,11 @@ impl Database {
                 patch.branch.or(existing.branch),
                 patch.transcript_path.or(existing.transcript_path),
                 patch.last_activity.or(existing.last_activity),
-                patch.ended_at.or(existing.ended_at),
+                if patch.clear_ended_at {
+                    None
+                } else {
+                    patch.ended_at.or(existing.ended_at)
+                },
                 patch.cost_usd.unwrap_or(existing.cost_usd),
                 patch.tokens_in.unwrap_or(existing.tokens_in),
                 patch.tokens_out.unwrap_or(existing.tokens_out),
@@ -1249,11 +1269,14 @@ mod tests {
             .unwrap();
         db.set_schedule_state("api", "deps", "t2", None).unwrap();
         let state = db.list_schedule_state().unwrap();
-        assert_eq!(state[0].last_run_at.as_deref(), Some("t2"));
+        assert_eq!(state[0].last_run_at.as_deref(), Some("t1"));
         assert_eq!(state[0].last_run_id.as_deref(), Some("run-1"));
+        assert_eq!(state[0].checked_at.as_deref(), Some("t2"));
 
         db.delete_local_schedule("api", "deps").unwrap();
+        db.delete_schedule_state("api", "deps").unwrap();
         assert!(db.list_local_schedules().unwrap().is_empty());
+        assert!(db.list_schedule_state().unwrap().is_empty());
     }
 
     #[test]

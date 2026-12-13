@@ -402,6 +402,7 @@ impl CronExpr {
             "@daily" | "@midnight" => "0 0 * * *",
             "@weekly" => "0 0 * * 0",
             "@monthly" => "0 0 1 * *",
+            "@yearly" | "@annually" => "0 0 1 1 *",
             other => other,
         };
         let fields: Vec<&str> = expanded.split_whitespace().collect();
@@ -416,7 +417,7 @@ impl CronExpr {
             weekdays[0] = true;
         }
         weekdays.truncate(7);
-        Ok(Self {
+        let expr = Self {
             minutes: parse_cron_field(fields[0], 0, 59)
                 .map_err(|e| format!("cron '{raw}': minute {e}"))?,
             hours: parse_cron_field(fields[1], 0, 23)
@@ -428,32 +429,83 @@ impl CronExpr {
             weekdays,
             any_day: fields[2] == "*",
             any_weekday: fields[4] == "*",
-        })
+        };
+        if !expr.any_day && expr.any_weekday {
+            let possible = (1..=12usize).any(|m| {
+                let max_day = match m {
+                    2 => 29,
+                    4 | 6 | 9 | 11 => 30,
+                    _ => 31,
+                };
+                expr.months[m] && (1..=max_day).any(|d| expr.days[d])
+            });
+            if !possible {
+                return Err(format!(
+                    "cron '{raw}': no calendar date matches that day and month"
+                ));
+            }
+        }
+        Ok(expr)
     }
 
-    pub fn matches(&self, t: &chrono::NaiveDateTime) -> bool {
-        use chrono::{Datelike, Timelike};
-        let day = self.days[t.day() as usize];
-        let weekday = self.weekdays[t.weekday().num_days_from_sunday() as usize];
-        let day_ok = match (self.any_day, self.any_weekday) {
+    fn day_matches(&self, date: chrono::NaiveDate) -> bool {
+        use chrono::Datelike;
+        let day = self.days[date.day() as usize];
+        let weekday = self.weekdays[date.weekday().num_days_from_sunday() as usize];
+        match (self.any_day, self.any_weekday) {
             (true, true) => true,
             (true, false) => weekday,
             (false, true) => day,
             (false, false) => day || weekday,
-        };
+        }
+    }
+
+    pub fn matches(&self, t: &chrono::NaiveDateTime) -> bool {
+        use chrono::{Datelike, Timelike};
         self.minutes[t.minute() as usize]
             && self.hours[t.hour() as usize]
             && self.months[t.month() as usize]
-            && day_ok
+            && self.day_matches(t.date())
     }
 
-    /// The first matching minute strictly after `after`, looking at most a year and a day ahead.
+    /// The first matching minute strictly after `after`, jumping by month/day/hour/minute.
     pub fn next_after(&self, after: &chrono::NaiveDateTime) -> Option<chrono::NaiveDateTime> {
-        use chrono::Timelike;
-        let start = after.with_second(0)?.with_nanosecond(0)? + chrono::Duration::minutes(1);
-        (0..(366 * 24 * 60 + 1440))
-            .map(|m| start + chrono::Duration::minutes(m))
-            .find(|t| self.matches(t))
+        use chrono::{Datelike, NaiveDate, Timelike};
+        let mut dt = after.with_second(0)?.with_nanosecond(0)? + chrono::Duration::minutes(1);
+        let limit_year = dt.year() + 8;
+        while dt.year() <= limit_year {
+            if !self.months[dt.month() as usize] {
+                let (year, month) = if dt.month() == 12 {
+                    (dt.year() + 1, 1)
+                } else {
+                    (dt.year(), dt.month() + 1)
+                };
+                dt = NaiveDate::from_ymd_opt(year, month, 1)?.and_hms_opt(0, 0, 0)?;
+                continue;
+            }
+            if !self.day_matches(dt.date()) {
+                dt = (dt.date() + chrono::Duration::days(1)).and_hms_opt(0, 0, 0)?;
+                continue;
+            }
+            if !self.hours[dt.hour() as usize] {
+                if let Some(h) = ((dt.hour() as usize + 1)..24).find(|&h| self.hours[h]) {
+                    dt = dt.date().and_hms_opt(h as u32, 0, 0)?;
+                } else {
+                    dt = (dt.date() + chrono::Duration::days(1)).and_hms_opt(0, 0, 0)?;
+                }
+                continue;
+            }
+            if !self.minutes[dt.minute() as usize] {
+                if let Some(m) = ((dt.minute() as usize + 1)..60).find(|&m| self.minutes[m]) {
+                    dt = dt.date().and_hms_opt(dt.hour(), m as u32, 0)?;
+                } else {
+                    dt = dt.with_minute(0)? + chrono::Duration::hours(1);
+                }
+                continue;
+            }
+            return Some(dt);
+        }
+        None
     }
 }
 
@@ -1049,6 +1101,20 @@ mod tests {
                 .next_after(&at("2026-12-13 00:00")),
             Some(at("2027-01-01 00:00"))
         );
+        assert_eq!(
+            CronExpr::parse("@yearly")
+                .unwrap()
+                .next_after(&at("2026-01-01 00:00")),
+            Some(at("2027-01-01 00:00"))
+        );
+        assert_eq!(
+            CronExpr::parse("0 0 29 2 *")
+                .unwrap()
+                .next_after(&at("2026-12-13 00:00")),
+            Some(at("2028-02-29 00:00"))
+        );
+        assert!(CronExpr::parse("0 0 31 2 *").is_err());
+        assert!(CronExpr::parse("0 0 31 4 *").is_err());
         assert!(CronExpr::parse("61 * * * *").is_err());
         assert!(CronExpr::parse("* * *").is_err());
     }

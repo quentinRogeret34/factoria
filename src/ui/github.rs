@@ -254,6 +254,19 @@ fn fetch_gitlab(
 
 fn gitlab_merge_request(mr: &Value) -> PullRequest {
     let status = mr["detailed_merge_status"].as_str().unwrap_or_default();
+    let pipeline = mr["head_pipeline"]["status"].as_str().unwrap_or_default();
+    let checks = match pipeline {
+        "success" => "passing",
+        "failed" => "failing",
+        "running" | "pending" | "created" | "preparing" | "waiting_for_resource" | "scheduled" => {
+            "pending"
+        }
+        _ => match status {
+            "ci_still_running" => "pending",
+            "ci_must_pass" => "failing",
+            _ => "",
+        },
+    };
     PullRequest {
         number: mr["iid"].as_i64().unwrap_or_default(),
         title: str_of(&mr["title"]),
@@ -266,11 +279,7 @@ fn gitlab_merge_request(mr: &Value) -> PullRequest {
             _ => "",
         }
         .to_string(),
-        checks: match status {
-            "ci_still_running" => "pending",
-            "ci_must_pass" => "failing",
-            _ => "",
-        },
+        checks,
         url: str_of(&mr["web_url"]),
         updated_at: str_of(&mr["updated_at"]),
     }

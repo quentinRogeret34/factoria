@@ -3868,7 +3868,7 @@ fn render_scheduler_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 .iter()
                 .find(|l| l.factory_name == factory && l.name == name)
                 .cloned()
-                .map(|rec| (rec, Some(name)));
+                .map(|rec| (rec, Some((factory, name))));
         }
         Some(Action::Delete(factory, name)) => app.delete_local_schedule(&factory, &name),
         Some(Action::Promote(factory, name)) => app.promote_schedule(&factory, &name),
@@ -3890,7 +3890,7 @@ fn schedule_form(ui: &mut Ui, app: &mut LocalFactoryApp) {
         .map(|(d, _)| d.factory_name.clone())
         .unwrap_or_default();
     let plans: Vec<String> = app
-        .load_factory_on_demand(&factory_name)
+        .get_loaded_factory(&factory_name)
         .map(|f| f.blueprint_names())
         .unwrap_or_default();
     let taken: Vec<String> = app
@@ -3899,14 +3899,14 @@ fn schedule_form(ui: &mut Ui, app: &mut LocalFactoryApp) {
         .filter(|r| r.factory == factory_name)
         .filter_map(|r| r.spec.map(|s| s.name))
         .collect();
-    let Some((draft, old_name)) = app.schedule_draft.as_mut() else {
+    let Some((draft, old_key)) = app.schedule_draft.as_mut() else {
         return;
     };
     let mut save = false;
     let mut cancel = false;
     theme::section_card(
         ui,
-        Some(if old_name.is_some() {
+        Some(if old_key.is_some() {
             "Edit schedule"
         } else {
             "New schedule"
@@ -3991,7 +3991,10 @@ fn schedule_form(ui: &mut Ui, app: &mut LocalFactoryApp) {
             ui.add_space(8.0);
             let cron = CronExpr::parse(&draft.cron);
             let name = draft.name.trim().to_string();
-            let clash = old_name.as_deref() != Some(name.as_str()) && taken.contains(&name);
+            let clash = old_key
+                .as_ref()
+                .is_none_or(|(of, on)| of != &draft.factory_name || on != &name)
+                && taken.contains(&name);
             let problem = if name.is_empty() {
                 Some(tr("Give the schedule a name").to_string())
             } else if clash {

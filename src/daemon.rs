@@ -280,6 +280,10 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
                     transcript_path: opt_str(params, "transcript_path"),
                     last_activity: Some(now_iso()),
                     ended_at: opt_str(params, "ended_at"),
+                    clear_ended_at: params
+                        .get("clear_ended_at")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                     cost_usd: params.get("cost_usd").and_then(Value::as_f64),
                     tokens_in: params.get("tokens_in").and_then(Value::as_i64),
                     tokens_out: params.get("tokens_out").and_then(Value::as_i64),
@@ -669,22 +673,42 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
                 .and_then(Value::as_str)
                 .or_else(|| params.get("session_id").and_then(Value::as_str));
             let explicit_run_id = params.get("run_id").and_then(Value::as_str);
-            // Interactive runs report no usage: read it from the transcript once Claude stops.
-            let usage = (event == "Stop")
-                .then(|| payload.get("transcript_path").and_then(Value::as_str))
-                .flatten()
-                .and_then(|p| crate::runner::transcript_usage(Path::new(p)).ok());
 
-            let db = state.db.lock().unwrap();
-            let run = if let Some(rid) = explicit_run_id {
-                db.get_run(rid)?
-            } else if let Some(sid) = session_id {
-                db.get_run_by_session(sid)?
-            } else {
-                None
+            let run = {
+                let db = state.db.lock().unwrap();
+                if let Some(rid) = explicit_run_id {
+                    db.get_run(rid)?
+                } else if let Some(sid) = session_id {
+                    db.get_run_by_session(sid)?
+                } else {
+                    None
+                }
             };
 
             if let Some(run) = run {
+                // Interactive runs report no usage: read it from the transcript off the async
+                // runtime once Claude stops, without clobbering headless costs or zeroing out
+                // usage on an empty transcript.
+                let usage = if event == "Stop" && run.mode == "interactive" {
+                    if let Some(p) = payload
+                        .get("transcript_path")
+                        .and_then(Value::as_str)
+                        .map(std::path::PathBuf::from)
+                    {
+                        tokio::task::spawn_blocking(move || {
+                            crate::runner::transcript_usage(&p).ok()
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                        .filter(|u| u.tokens_in > 0 || u.tokens_out > 0)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
                 let transcript_path = payload
                     .get("transcript_path")
                     .and_then(Value::as_str)
@@ -698,6 +722,7 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
                     .current_stage
                     .clone()
                     .unwrap_or_else(|| "hook".to_string());
+                let db = state.db.lock().unwrap();
                 db.update_run(
                     &run.id,
                     RunPatch {
