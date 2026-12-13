@@ -237,3 +237,30 @@ fn egui_key_to_bytes_mappings() {
         Some(b"\x1b[3~".to_vec())
     );
 }
+
+#[test]
+fn wheel_is_reported_to_an_app_that_asked_for_mouse_events() {
+    let args = vec![
+        "-c".to_string(),
+        r#"printf '\033[?1000h\033[?1006hREADY\n'; read -r line; printf 'GOT:%s\n' "$line" | cat -v"#
+            .to_string(),
+    ];
+    let session = TerminalSession::spawn("/bin/sh", &args, Path::new("/tmp"), &[], 80, 24)
+        .expect("spawn /bin/sh");
+    assert!(wait_until(Duration::from_secs(5), || snapshot_text(
+        &session.snapshot()
+    )
+    .contains("READY")));
+
+    session.wheel(1, 2, 1);
+    session.write_bytes(b"\n").unwrap();
+
+    assert!(
+        wait_until(Duration::from_secs(5), || snapshot_text(
+            &session.snapshot()
+        )
+        .contains("GOT:^[[<64;3;2M")),
+        "expected an SGR wheel-up report, got:\n{}",
+        snapshot_text(&session.snapshot())
+    );
+}

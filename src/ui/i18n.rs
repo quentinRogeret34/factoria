@@ -571,6 +571,9 @@ fn translate(s: &str, french: bool) -> &str {
         "Only Claude Code sessions can be resumed" => "Seules les sessions Claude Code peuvent être reprises",
         "interactive" => "interactif",
         "headless" => "headless",
+        "Drop to attach" => "Déposer pour joindre",
+        "Attach…" => "Joindre…",
+        "Insert file paths, or drop files on the terminal" => "Insère des chemins de fichiers, ou déposez des fichiers sur le terminal",
         _ => s,
     }
 }

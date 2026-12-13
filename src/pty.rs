@@ -8,7 +8,7 @@ use std::thread;
 use anyhow::{Context, Result};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 
-const DEFAULT_SCROLLBACK_LEN: usize = 2000;
+const DEFAULT_SCROLLBACK_LEN: usize = 10_000;
 
 /// A single rendered cell in the terminal grid.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +237,55 @@ impl TerminalSession {
             let next = current.saturating_add_signed(delta);
             parser.screen_mut().set_scrollback(next);
         }
+    }
+
+    /// A mouse wheel of `lines` (positive = up) over cell (`col`, `row`). An app that asked for
+    /// mouse reports gets wheel events; a full-screen app without them gets arrow keys, as
+    /// xterm's alternate scroll mode does; otherwise it moves the local scrollback.
+    pub fn wheel(&self, lines: isize, col: u16, row: u16) {
+        if lines == 0 {
+            return;
+        }
+        let (mode, encoding, alternate, app_cursor) = match self.parser.lock() {
+            Ok(parser) => {
+                let screen = parser.screen();
+                (
+                    screen.mouse_protocol_mode(),
+                    screen.mouse_protocol_encoding(),
+                    screen.alternate_screen(),
+                    screen.application_cursor(),
+                )
+            }
+            Err(_) => return,
+        };
+        let count = lines.unsigned_abs().min(10);
+        let seq: Vec<u8> = if mode != vt100::MouseProtocolMode::None {
+            let button: u16 = if lines > 0 { 64 } else { 65 };
+            match encoding {
+                vt100::MouseProtocolEncoding::Sgr => {
+                    format!("\x1b[<{button};{};{}M", col + 1, row + 1).into_bytes()
+                }
+                _ => vec![
+                    0x1b,
+                    b'[',
+                    b'M',
+                    (32 + button) as u8,
+                    (33 + col.min(222)) as u8,
+                    (33 + row.min(222)) as u8,
+                ],
+            }
+        } else if alternate {
+            match (lines > 0, app_cursor) {
+                (true, true) => b"\x1bOA".to_vec(),
+                (true, false) => b"\x1b[A".to_vec(),
+                (false, true) => b"\x1bOB".to_vec(),
+                (false, false) => b"\x1b[B".to_vec(),
+            }
+        } else {
+            self.scroll_by(lines);
+            return;
+        };
+        let _ = self.write_bytes(&seq.repeat(count));
     }
 
     /// Returns `true` while the child process is still running.

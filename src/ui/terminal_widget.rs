@@ -144,27 +144,124 @@ pub fn render_terminal(ui: &mut Ui, session: &TerminalSession, auto_focus: bool)
         handle_keyboard_input(ui, session);
     }
 
-    // Mouse wheel scrollback
     if response.hovered() {
         let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll_y.abs() >= 1.0 {
             let lines = (scroll_y / cell_h).round() as isize;
             if lines != 0 {
-                session.scroll_by(lines);
+                let pos = ui.input(|i| i.pointer.hover_pos()).unwrap_or(rect.min)
+                    - rect.min
+                    - Vec2::splat(TERMINAL_PADDING);
+                let col = (pos.x / cell_w).max(0.0) as u16;
+                let row = (pos.y / cell_h).max(0.0) as u16;
+                session.wheel(lines, col, row);
                 snapshot = session.snapshot();
             }
         }
     }
 
+    let pointer_over = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| rect.contains(p));
+    let dropped: Vec<String> = ui.input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .map(|f| f.path().to_string_lossy().to_string())
+            .filter(|p| !p.is_empty())
+            .collect()
+    });
+    if pointer_over && !dropped.is_empty() {
+        insert_paths(session, &dropped);
+        response.request_focus();
+    }
+    let slot = attach_slot(ui, response.id);
+    if let Some(paths) = slot.lock().ok().and_then(|mut s| s.take()) {
+        insert_paths(session, &paths);
+        response.request_focus();
+    }
+
     paint_snapshot(
-        ui, rect, &snapshot, &font_id, cell_w, cell_h, focused, session,
+        ui,
+        rect,
+        &snapshot,
+        &font_id,
+        cell_w,
+        cell_h,
+        focused,
+        session,
+        response.id,
     );
+}
+
+type AttachSlot = std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>;
+
+/// Where the file picker thread leaves the chosen paths for the next frame.
+fn attach_slot(ui: &Ui, id: egui::Id) -> AttachSlot {
+    ui.data_mut(|d| {
+        d.get_temp_mut_or_default::<AttachSlot>(id.with("attach"))
+            .clone()
+    })
+}
+
+/// Types file paths at the prompt, escaped like a terminal does for a dropped file, so the CLI
+/// attaches them (Claude Code reads an image from its path).
+fn insert_paths(session: &TerminalSession, paths: &[String]) {
+    let escaped: Vec<String> = paths.iter().map(|p| shell_escape(p)).collect();
+    let _ = session.write_bytes(format!("{} ", escaped.join(" ")).as_bytes());
+    session.set_scrollback(0);
+}
+
+fn shell_escape(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for ch in path.chars() {
+        if !(ch.is_alphanumeric() || "/._-+,@%:=~".contains(ch)) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn pick_files(slot: AttachSlot, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let script = "set fs to choose file with multiple selections allowed\n\
+            set out to \"\"\n\
+            repeat with f in fs\n\
+            set out to out & POSIX path of f & linefeed\n\
+            end repeat\n\
+            return out";
+        let Ok(out) = std::process::Command::new("osascript")
+            .args(["-e", script])
+            .output()
+        else {
+            return;
+        };
+        let paths: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect();
+        if out.status.success() && !paths.is_empty() {
+            if let Ok(mut s) = slot.lock() {
+                *s = Some(paths);
+            }
+            ctx.request_repaint();
+        }
+    });
 }
 
 fn handle_keyboard_input(ui: &mut Ui, session: &TerminalSession) {
     let events = ui.input(|i| i.events.clone());
     for event in events {
         match event {
+            // Only an image on the clipboard: Ctrl+V lets Claude Code read it from the clipboard itself.
+            Event::PasteImage(_) => {
+                let _ = session.write_bytes(&[0x16]);
+                session.set_scrollback(0);
+            }
             Event::Paste(text) => {
                 if !text.is_empty() {
                     let _ = session.write_bytes(text.as_bytes());
@@ -204,6 +301,7 @@ fn paint_snapshot(
     cell_h: f32,
     focused: bool,
     session: &TerminalSession,
+    focus_id: egui::Id,
 ) {
     let painter = ui.painter_at(rect);
 
@@ -340,6 +438,46 @@ fn paint_snapshot(
         }
     }
 
+    if snapshot.alive {
+        let hovering_files = ui.input(|i| !i.raw.hovered_files.is_empty());
+        if hovering_files {
+            painter.rect_filled(
+                rect.shrink(2.0),
+                CornerRadius::same(theme::RADIUS_CARD),
+                Color32::from_black_alpha(140),
+            );
+            painter.rect_stroke(
+                rect.shrink(2.0),
+                CornerRadius::same(theme::RADIUS_CARD),
+                Stroke::new(1.5_f32, theme::accent()),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                tr("Drop to attach"),
+                FontId::proportional(15.0),
+                Color32::WHITE,
+            );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let attach_rect = Rect::from_min_size(
+                Pos2::new(rect.max.x - 92.0, rect.max.y - 32.0),
+                Vec2::new(84.0, 24.0),
+            );
+            let attach = ui
+                .put(
+                    attach_rect,
+                    egui::Button::new(RichText::new(tr("Attach…")).size(11.5)),
+                )
+                .on_hover_text(tr("Insert file paths, or drop files on the terminal"));
+            if attach.clicked() {
+                pick_files(attach_slot(ui, focus_id), ui.ctx().clone());
+            }
+        }
+    }
+
     // Exit banner overlay
     if !snapshot.alive {
         let exit_text = match snapshot.exit_code {
@@ -430,5 +568,14 @@ mod tests {
         let (min_cols, min_rows) = compute_grid_size(Vec2::new(20.0, 20.0), 8.0, 16.0);
         assert_eq!(min_cols, 20);
         assert_eq!(min_rows, 5);
+    }
+
+    #[test]
+    fn dropped_paths_are_escaped_like_a_terminal_does() {
+        assert_eq!(shell_escape("/tmp/a.png"), "/tmp/a.png");
+        assert_eq!(
+            shell_escape("/Users/q/Capture d'écran (1).png"),
+            "/Users/q/Capture\\ d\\'écran\\ \\(1\\).png"
+        );
     }
 }
