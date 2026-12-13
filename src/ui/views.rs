@@ -5168,71 +5168,92 @@ fn plans_canvas(
     };
     let bar = Rect::from_min_size(
         canvas.left_bottom() + Vec2::new(14.0, -44.0),
-        Vec2::new(200.0, 30.0),
+        Vec2::new(209.0, 30.0),
     );
     // An area above the scene's layer, which would otherwise take the clicks meant for the bar.
     egui::Area::new(ui.scope_id().with(("plan_zoom_bar", &key)))
         .order(egui::Order::Middle)
         .fixed_pos(bar.min)
-        .show(ui.ctx(), |ui| {
-            Frame::new()
-                .fill(theme::bg_card())
-                .stroke(Stroke::new(1.0_f32, theme::border()))
-                .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
-                .inner_margin(Margin::symmetric(4, 2))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    let flat = |t: &str| {
-                        egui::Button::new(
-                            RichText::new(t).size(12.0).color(theme::text_secondary()),
-                        )
-                        .frame(false)
-                        .min_size(Vec2::new(22.0, 22.0))
-                    };
-                    for (label, factor) in [("−", 1.25), ("", 0.0), ("+", 0.8)] {
-                        if label.is_empty() {
-                            ui.label(
-                                RichText::new(format!("{:.0}%", zoom * 100.0))
-                                    .font(FontId::monospace(11.0))
-                                    .color(theme::text_secondary()),
-                            );
-                            continue;
-                        }
-                        let enabled = label != "+" || zoom < 0.999;
-                        if ui.add_enabled(enabled, flat(label)).clicked()
-                            && scene_rect != Rect::ZERO
-                        {
-                            scene_rect = Rect::from_center_size(
-                                scene_rect.center(),
-                                scene_rect.size() * factor,
-                            );
-                        }
-                    }
-                    ui.add_space(4.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-                    if ui.add(flat(tr("Fit"))).clicked() {
-                        scene_rect = Rect::ZERO;
-                    }
-                    ui.add_space(8.0);
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(tr("Reset"))
-                                    .size(12.0)
-                                    .color(theme::text_muted()),
-                            )
-                            .frame(false)
-                            .min_size(Vec2::new(22.0, 22.0)),
-                        )
-                        .clicked()
-                    {
-                        app.bp_node_offsets.remove(&key);
-                        scene_rect = Rect::ZERO;
-                    }
-                });
+        .show(ui.ctx(), |ui| match plan_zoom_bar(ui, zoom) {
+            Some(PlanZoomAction::Scale(factor)) if scene_rect != Rect::ZERO => {
+                scene_rect =
+                    Rect::from_center_size(scene_rect.center(), scene_rect.size() * factor);
+            }
+            Some(PlanZoomAction::Fit) => {
+                scene_rect = Rect::ZERO;
+            }
+            Some(PlanZoomAction::Reset) => {
+                app.bp_node_offsets.remove(&key);
+                scene_rect = Rect::ZERO;
+            }
+            _ => {}
         });
     app.bp_scene.insert(key, scene_rect);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PlanZoomAction {
+    Scale(f32),
+    Fit,
+    Reset,
+}
+
+fn plan_zoom_bar(ui: &mut Ui, zoom: f32) -> Option<PlanZoomAction> {
+    let mut action = None;
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+        .inner_margin(Margin::symmetric(4, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().interact_size.y = 22.0;
+                ui.spacing_mut().button_padding = Vec2::new(6.0, 0.0);
+                ui.set_height(22.0);
+                let flat = |t: &str| {
+                    egui::Button::new(RichText::new(t).size(12.0).color(theme::text_secondary()))
+                        .frame(false)
+                        .min_size(Vec2::new(22.0, 22.0))
+                };
+                for (label, factor) in [("−", 1.25), ("", 0.0), ("+", 0.8)] {
+                    if label.is_empty() {
+                        ui.label(
+                            RichText::new(format!("{:.0}%", zoom * 100.0))
+                                .font(FontId::monospace(11.0))
+                                .color(theme::text_muted()),
+                        );
+                        continue;
+                    }
+                    let enabled = label != "+" || zoom < 0.999;
+                    if ui.add_enabled(enabled, flat(label)).clicked() {
+                        action = Some(PlanZoomAction::Scale(factor));
+                    }
+                }
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+                if ui.add(flat(tr("Fit"))).clicked() {
+                    action = Some(PlanZoomAction::Fit);
+                }
+                ui.add_space(6.0);
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(tr("Reset"))
+                                .size(12.0)
+                                .color(theme::text_muted()),
+                        )
+                        .frame(false)
+                        .min_size(Vec2::new(22.0, 22.0)),
+                    )
+                    .clicked()
+                {
+                    action = Some(PlanZoomAction::Reset);
+                }
+            });
+        });
+    action
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9632,6 +9653,35 @@ mod tests {
         assert!(
             (rtl_rect.right() - panel_right).abs() <= 2.0,
             "RTL parent segment must stay right-aligned near {panel_right}, got {rtl_rect:?}"
+        );
+    }
+
+    #[test]
+    fn plan_zoom_bar_lays_out_as_single_horizontal_row_inside_area() {
+        let ctx = egui::Context::default();
+        let mut bar_rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let area = egui::Area::new(Id::unique("test_plan_zoom_bar"))
+                    .fixed_pos(Pos2::new(16.0, 340.0))
+                    .show(ui.ctx(), |ui| {
+                        plan_zoom_bar(ui, 1.0);
+                    });
+                bar_rect = area.response.rect;
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            (bar_rect.height() - 30.0).abs() <= 2.0,
+            "plan zoom bar inside Area must be a single ~30px horizontal row, got {bar_rect:?}"
+        );
+        assert!(
+            bar_rect.width() > 150.0 && bar_rect.width() < 280.0,
+            "plan zoom bar must lay controls out side-by-side, got {bar_rect:?}"
         );
     }
 }
