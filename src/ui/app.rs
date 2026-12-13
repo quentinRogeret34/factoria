@@ -2390,8 +2390,9 @@ impl eframe::App for LocalFactoryApp {
         theme::bg_base().to_normalized_gamma_f32()
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = &ui.ctx().clone();
+    // eframe skips `ui` while the window is minimized or hidden but still calls `logic`, so
+    // everything the menu bar icon depends on must happen here.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         self.drain_bg_events();
         #[cfg(target_os = "macos")]
@@ -2409,7 +2410,10 @@ impl eframe::App for LocalFactoryApp {
         } else {
             ctx.request_repaint_after(REFRESH_INTERVAL);
         }
+    }
 
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         views::render_sidebar(ui, self);
         views::render_top_bar(ui, self);
         views::render_central_panel(ui, self);
