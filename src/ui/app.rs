@@ -344,6 +344,10 @@ pub struct LocalFactoryApp {
     /// Plans view mode: false shows the structure, true follows a run.
     pub plans_follow: bool,
     pub run_hub_tab: RunHubTab,
+    pub sessions_history: bool,
+    pub history_selected: HashSet<String>,
+    pub history_confirm_delete: Option<Vec<String>>,
+    pub history_delete_worktrees: bool,
     /// Blueprint canvas view rect and dragged node offsets, keyed by `factory/blueprint`.
     /// Kept in memory only.
     pub bp_scene: HashMap<String, egui::Rect>,
@@ -446,6 +450,10 @@ impl LocalFactoryApp {
             plan_by_factory: HashMap::new(),
             plans_follow: false,
             run_hub_tab: RunHubTab::Terminal,
+            sessions_history: false,
+            history_selected: HashSet::new(),
+            history_confirm_delete: None,
+            history_delete_worktrees: false,
             bp_scene: HashMap::new(),
             bp_node_offsets: HashMap::new(),
             poll_selected_run: Arc::new(Mutex::new(None)),
@@ -1749,6 +1757,151 @@ impl LocalFactoryApp {
         self.refresh_from_db();
     }
 
+    /// Removes ended runs from history, and their worktrees when asked. Live runs are skipped.
+    pub fn delete_runs(&mut self, run_ids: &[String], remove_worktrees: bool) {
+        let mut deleted = 0usize;
+        let mut errors = Vec::new();
+        for id in run_ids {
+            let Some(run) = self.run_by_id(id).cloned() else {
+                continue;
+            };
+            if theme::is_live_status(&run.status) {
+                continue;
+            }
+            if remove_worktrees {
+                if let Some(wt) = run.worktree.as_deref() {
+                    if let Err(e) = runner::remove_worktree_dir(Path::new(wt)) {
+                        errors.push(e.to_string());
+                    }
+                }
+            }
+            let rpc_ok = protocol::call_daemon_blocking(
+                &self.cfg.socket_path,
+                "run.delete",
+                json!({ "run_id": id }),
+                Some(Duration::from_secs(3)),
+            )
+            .map(|r| r.ok)
+            .unwrap_or(false);
+            let ok = rpc_ok
+                || Database::open(&self.db_path())
+                    .and_then(|db| db.delete_run(id))
+                    .is_ok();
+            if ok {
+                deleted += 1;
+                if self.selected_run_id.as_deref() == Some(id.as_str()) {
+                    self.selected_run_id = None;
+                }
+            }
+        }
+        self.refresh_from_db();
+        match errors.first() {
+            Some(e) => {
+                self.set_status(trf("Deleted {} run(s); worktree: {}", &[&deleted, e]), true)
+            }
+            None => self.set_status(trf("Deleted {} run(s)", &[&deleted]), false),
+        }
+    }
+
+    /// Opens an ended interactive Claude Code run again in a terminal, in the same session and worktree.
+    pub fn resume_interactive_run(&mut self, run_id: &str) {
+        let Some(run) = self.run_by_id(run_id).cloned() else {
+            return;
+        };
+        let Some(wt) = run.worktree.clone().filter(|w| Path::new(w).is_dir()) else {
+            self.set_status(tr("The run's worktree no longer exists"), true);
+            return;
+        };
+        let Some(frec) = self
+            .factories
+            .iter()
+            .find(|f| f.name == run.factory_name)
+            .cloned()
+        else {
+            return;
+        };
+        let Ok(factory) = ofs::load_factory(Path::new(&frec.path)) else {
+            self.set_status(trf("Unknown factory '{}'", &[&run.factory_name]), true);
+            return;
+        };
+        let profile = run
+            .profile
+            .as_deref()
+            .and_then(|p| self.settings.profile(p))
+            .cloned()
+            .unwrap_or_default();
+        let lfactory_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lfactory"));
+        let mut gen_cfg = match runner::generate_run_config(
+            &factory,
+            &run.id,
+            &run.session_id,
+            &lfactory_bin,
+            &default_cache_dir(),
+        ) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                self.set_status(trf("Failed to generate run config: {}", &[&e]), true);
+                return;
+            }
+        };
+        gen_cfg.env = profile.env();
+        gen_cfg.model = profile.model();
+        let Some(cmd) =
+            runner::prepare_resume_command(&factory, &run.session_id, Path::new(&wt), &gen_cfg)
+        else {
+            self.set_status(tr("Only Claude Code sessions can be resumed"), true);
+            return;
+        };
+        let env = self.pty_env(&gen_cfg, &cmd);
+        if let Err(e) = self.terminal_manager.spawn_session(
+            run.id.clone(),
+            &cmd.program,
+            &cmd.args,
+            &cmd.cwd,
+            &env,
+            120,
+            36,
+        ) {
+            self.set_status(trf("Failed to spawn PTY terminal: {}", &[&e]), true);
+            return;
+        }
+        let _ = protocol::call_daemon_blocking(
+            &self.cfg.socket_path,
+            "run.update",
+            json!({ "run_id": run.id, "status": "working" }),
+            Some(Duration::from_secs(3)),
+        );
+        self.active_terminal_run_id = Some(run.id.clone());
+        self.selected_run_id = Some(run.id.clone());
+        self.selected_tab = NavTab::Run;
+        self.run_hub_tab = RunHubTab::Terminal;
+        self.refresh_from_db();
+    }
+
+    fn pty_env(
+        &self,
+        gen_cfg: &runner::GeneratedConfig,
+        cmd: &runner::InteractiveCommand,
+    ) -> Vec<(String, String)> {
+        let mut env = vec![
+            (
+                "LFACTORY_SOCKET".to_string(),
+                self.cfg.socket_path.to_string_lossy().to_string(),
+            ),
+            (
+                "LFACTORY_DATA_DIR".to_string(),
+                self.cfg.data_dir.to_string_lossy().to_string(),
+            ),
+            (
+                "LFACTORY_RUNTIME_DIR".to_string(),
+                self.cfg.runtime_dir.to_string_lossy().to_string(),
+            ),
+        ];
+        env.extend(gen_cfg.env.iter().cloned());
+        env.extend(cmd.env.iter().cloned());
+        env
+    }
+
     pub fn launch_new_run(&mut self, factory_name: &str, task: &str, mode: RunMode) {
         let task = task.trim().to_string();
         if task.is_empty() {
@@ -1913,22 +2066,7 @@ impl LocalFactoryApp {
                     &wt_info.path,
                     &gen_cfg,
                 );
-                let mut env = vec![
-                    (
-                        "LFACTORY_SOCKET".to_string(),
-                        self.cfg.socket_path.to_string_lossy().to_string(),
-                    ),
-                    (
-                        "LFACTORY_DATA_DIR".to_string(),
-                        self.cfg.data_dir.to_string_lossy().to_string(),
-                    ),
-                    (
-                        "LFACTORY_RUNTIME_DIR".to_string(),
-                        self.cfg.runtime_dir.to_string_lossy().to_string(),
-                    ),
-                ];
-                env.extend(gen_cfg.env.iter().cloned());
-                env.extend(cmd.env.iter().cloned());
+                let env = self.pty_env(&gen_cfg, &cmd);
                 match self.terminal_manager.spawn_session(
                     run_id.clone(),
                     &cmd.program,

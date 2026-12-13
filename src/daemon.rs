@@ -289,6 +289,14 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
             Ok(serde_json::to_value(updated)?)
         }
 
+        "run.delete" => {
+            let run_id = req_str(params, "run_id")?;
+            let db = state.db.lock().unwrap();
+            db.delete_run(run_id)?;
+            state.refresh_snapshots(&db)?;
+            Ok(json!({ "deleted": run_id }))
+        }
+
         "mcp.get_blueprint" => {
             let run_id = req_str(params, "run_id")?;
             let db = state.db.lock().unwrap();

@@ -306,6 +306,32 @@ pub fn remove_worktree(repo_path: &Path, worktree_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Removes a worktree without knowing its repository: git names the main repository through
+/// the worktree's common git dir.
+pub fn remove_worktree_dir(worktree_dir: &Path) -> Result<()> {
+    if !worktree_dir.exists() {
+        return Ok(());
+    }
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(worktree_dir)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .with_context(|| format!("failed to run git rev-parse in {}", worktree_dir.display()))?;
+    if !out.status.success() {
+        bail!(
+            "{} is not a git worktree: {}",
+            worktree_dir.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let common = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let repo = common
+        .parent()
+        .ok_or_else(|| anyhow!("no repository above {}", common.display()))?;
+    remove_worktree(repo, worktree_dir)
+}
+
 // ---------------------------------------------------------------------------
 // 2. Claude Code config / plugin generation
 // ---------------------------------------------------------------------------
@@ -702,6 +728,30 @@ pub fn prepare_interactive_command(
         display_command,
         env: harness_env(&harness, config),
     }
+}
+
+/// Reopens an ended interactive Claude Code session in its worktree. Other CLIs have no
+/// resumable session id here, so they get `None`.
+pub fn prepare_resume_command(
+    factory: &Factory,
+    session_id: &str,
+    worktree: &Path,
+    config: &GeneratedConfig,
+) -> Option<InteractiveCommand> {
+    let harness = AgentHarness::resolve(factory, None, profile_harness(config));
+    if harness != AgentHarness::ClaudeCode {
+        return None;
+    }
+    let mut args = build_claude_args(factory, session_id, config, None);
+    args[0] = "--resume".to_string();
+    let program = harness.program();
+    Some(InteractiveCommand {
+        display_command: build_display_command(worktree, &program, &args),
+        program,
+        args,
+        cwd: worktree.to_path_buf(),
+        env: harness_env(&harness, config),
+    })
 }
 
 /// Harnesses without a system-prompt flag get the factory system prompt at the top of the first message.

@@ -554,6 +554,20 @@ impl Database {
             .map_err(Into::into)
     }
 
+    /// Removes a run with its stage events, gates and scores.
+    pub fn delete_run(&self, run_id: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for table in ["scores", "gates", "stage_events"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE run_id = ?1"),
+                params![run_id],
+            )?;
+        }
+        tx.execute("DELETE FROM runs WHERE id = ?1", params![run_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn update_run(&self, run_id: &str, patch: RunPatch) -> Result<RunRecord> {
         let existing = self
             .get_run(run_id)?
@@ -1057,5 +1071,36 @@ mod tests {
         db.upsert_factory_with_client("api", "/tmp/acme/api", None, None)
             .unwrap();
         assert!(db.list_factories().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_run_removes_its_events_gates_and_scores() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("state.db")).unwrap();
+        let f = db.upsert_factory("api", "/tmp/api", None).unwrap();
+        let new_run = |task: &str| NewRun {
+            factory_id: f.id.clone(),
+            task: task.into(),
+            mode: "interactive".into(),
+            ..Default::default()
+        };
+        let gone = db.create_run(new_run("gone")).unwrap();
+        let kept = db.create_run(new_run("kept")).unwrap();
+        for run in [&gone, &kept] {
+            db.add_stage_event(&run.id, "plan", "enter", &serde_json::json!({}))
+                .unwrap();
+            db.create_gate(&run.id, "plan", "review", "ok").unwrap();
+            db.add_score(&run.id, "lint", 1.0, 1.0, "ok", &serde_json::json!([]))
+                .unwrap();
+        }
+
+        db.delete_run(&gone.id).unwrap();
+
+        assert!(db.get_run(&gone.id).unwrap().is_none());
+        assert!(db.list_stage_events(&gone.id).unwrap().is_empty());
+        assert!(db.list_gates(Some(&gone.id), false).unwrap().is_empty());
+        assert!(db.get_run(&kept.id).unwrap().is_some());
+        assert_eq!(db.list_stage_events(&kept.id).unwrap().len(), 1);
+        assert_eq!(db.list_gates(Some(&kept.id), false).unwrap().len(), 1);
     }
 }

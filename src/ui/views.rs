@@ -3266,6 +3266,23 @@ fn top_factories_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
 fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     page_title(ui, "Sessions", "Interactive Claude Code terminals");
     let pty_ids = app.terminal_manager.ids();
+    let past = history_runs(app).len();
+    let labels = [
+        trf("Active ({})", &[&pty_ids.len()]),
+        trf("History ({})", &[&past]),
+    ];
+    if let Some(i) = segment(
+        ui,
+        [labels[0].as_str(), labels[1].as_str()],
+        app.sessions_history as usize,
+    ) {
+        app.sessions_history = i == 1;
+    }
+    ui.add_space(12.0);
+    if app.sessions_history {
+        render_session_history(ui, app);
+        return;
+    }
     if pty_ids.is_empty() {
         empty_state(
             ui,
@@ -3428,6 +3445,183 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     ui.label(theme::muted(terminal_widget::RELEASE_FOCUS_HINT));
     if let Some(session) = app.terminal_manager.get(&active_id) {
         terminal_widget::render_terminal(ui, session, true);
+    }
+}
+
+/// Ended runs of the selected project (or all projects), newest first.
+fn history_runs(app: &LocalFactoryApp) -> Vec<RunRecord> {
+    let factory = app.selected_factory_name.as_deref();
+    let mut runs: Vec<RunRecord> = app
+        .runs
+        .iter()
+        .filter(|r| !theme::is_live_status(&r.status))
+        .filter(|r| factory.is_none_or(|f| r.factory_name == f))
+        .cloned()
+        .collect();
+    runs.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    runs
+}
+
+fn run_duration(run: &RunRecord) -> Option<i64> {
+    let parse = |ts: &str| chrono::DateTime::parse_from_rfc3339(ts).ok();
+    let start = parse(&run.started_at)?;
+    let end = parse(run.ended_at.as_deref()?)?;
+    Some((end - start).num_seconds().max(0))
+}
+
+fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
+    let runs = history_runs(app);
+    if runs.is_empty() {
+        empty_state(
+            ui,
+            "No past run",
+            "Finished runs of this project show up here.",
+        );
+        return;
+    }
+    app.history_selected
+        .retain(|id| runs.iter().any(|r| &r.id == id));
+
+    ui.horizontal(|ui| {
+        let mut all = app.history_selected.len() == runs.len();
+        if ui.checkbox(&mut all, tr("Select all")).changed() {
+            app.history_selected = if all {
+                runs.iter().map(|r| r.id.clone()).collect()
+            } else {
+                HashSet::new()
+            };
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let n = app.history_selected.len();
+            if ui
+                .add_enabled(
+                    n > 0,
+                    theme::tinted_button(&trf("Delete selected ({})", &[&n]), theme::rose()),
+                )
+                .clicked()
+            {
+                app.history_confirm_delete = Some(app.history_selected.iter().cloned().collect());
+            }
+        });
+    });
+    ui.add_space(8.0);
+
+    let mut open = None;
+    let mut resume = None;
+    ScrollArea::vertical()
+        .id_salt("session_history")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for run in &runs {
+                theme::card_frame()
+                    .inner_margin(Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let mut checked = app.history_selected.contains(&run.id);
+                            if ui.checkbox(&mut checked, "").changed() {
+                                if checked {
+                                    app.history_selected.insert(run.id.clone());
+                                } else {
+                                    app.history_selected.remove(&run.id);
+                                }
+                            }
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                            fx::status_dot(
+                                ui.ctx(),
+                                ui.painter(),
+                                rect.center(),
+                                theme::status_color(&run.status),
+                                false,
+                            );
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · {}",
+                                        run.factory_name,
+                                        truncate(&run.task, 70)
+                                    ))
+                                    .size(13.0),
+                                );
+                                let mut meta = vec![
+                                    tr(&run.status).to_string(),
+                                    tr(&run.mode).to_string(),
+                                    theme::time_ago(&run.started_at),
+                                ];
+                                if let Some(d) = run_duration(run) {
+                                    meta.push(format_duration(d));
+                                }
+                                meta.push(theme::format_run_cost(run));
+                                if let Some(p) = &run.profile {
+                                    meta.push(p.clone());
+                                }
+                                ui.label(theme::caption(&meta.join(" · ")));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.add(theme::ghost_button("Delete")).clicked() {
+                                    app.history_confirm_delete = Some(vec![run.id.clone()]);
+                                }
+                                let resumable = run.mode == "interactive"
+                                    && run
+                                        .worktree
+                                        .as_deref()
+                                        .is_some_and(|w| Path::new(w).is_dir());
+                                if resumable && ui.add(theme::ghost_button("Resume")).clicked() {
+                                    resume = Some(run.id.clone());
+                                }
+                                if ui.add(theme::ghost_button("Open")).clicked() {
+                                    open = Some(run.id.clone());
+                                }
+                            });
+                        });
+                    });
+            }
+        });
+
+    if let Some(id) = open {
+        open_run_hub(app, &id);
+    }
+    if let Some(id) = resume {
+        app.resume_interactive_run(&id);
+    }
+
+    let Some(ids) = app.history_confirm_delete.clone() else {
+        return;
+    };
+    let mut confirmed = false;
+    let resp = egui::Modal::new(Id::unique("history_delete_modal"))
+        .backdrop_color(Color32::from_black_alpha(170))
+        .frame(modal_frame())
+        .show(ui.ctx(), |ui| {
+            ui.set_width(440.0);
+            ui.label(RichText::new(trf("Delete {} run(s)?", &[&ids.len()])).size(16.0));
+            ui.label(theme::caption(
+                "Their stages, gates and scores are removed from history. Branches are kept.",
+            ));
+            ui.add_space(8.0);
+            ui.checkbox(
+                &mut app.history_delete_worktrees,
+                tr("Also remove their worktrees"),
+            );
+            ui.add_space(14.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(theme::primary_button("Delete")).clicked() {
+                    confirmed = true;
+                }
+                if ui.add(theme::ghost_button("Cancel")).clicked() {
+                    app.history_confirm_delete = None;
+                }
+            });
+        });
+    if confirmed {
+        app.history_confirm_delete = None;
+        app.history_selected.clear();
+        let remove = app.history_delete_worktrees;
+        app.delete_runs(&ids, remove);
+    } else if resp.should_close() {
+        app.history_confirm_delete = None;
     }
 }
 
