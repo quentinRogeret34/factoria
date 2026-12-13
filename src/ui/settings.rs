@@ -117,7 +117,10 @@ impl Profile {
             vars.push(("GH_HOST".to_string(), self.gh_host.trim().to_string()));
         }
         for (k, v) in &self.extra_env {
-            if k.starts_with("GH_") || k.starts_with("GITHUB_") {
+            if ["GH_", "GITHUB_", "GITLAB_", "GLAB_"]
+                .iter()
+                .any(|p| k.starts_with(p))
+            {
                 vars.push((k.clone(), expand_tilde(v)));
             }
         }

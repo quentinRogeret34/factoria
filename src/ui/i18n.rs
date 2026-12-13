@@ -586,6 +586,10 @@ fn translate(s: &str, french: bool) -> &str {
         "Push the branch" => "Pousser la branche",
         "Open a pull request" => "Ouvrir une pull request",
         "Worktree" => "Worktree",
+        "Merge requests and pipelines" => "Merge requests et pipelines",
+        "Repository host unavailable" => "Hébergeur du dépôt indisponible",
+        "Open merge requests" => "Merge requests ouvertes",
+        "No open merge request." => "Aucune merge request ouverte.",
         _ => s,
     }
 }

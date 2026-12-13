@@ -8664,9 +8664,18 @@ fn render_github_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     let loading = cache_key
         .as_ref()
         .is_some_and(|k| app.github_loading.contains(k));
+    let forge = cache_key
+        .as_ref()
+        .and_then(|k| app.github.get(k))
+        .and_then(|r| r.as_ref().ok())
+        .map(|snap| snap.forge)
+        .unwrap_or(github::Forge::GitHub);
     let mut refresh = false;
     ui.horizontal(|ui| {
-        page_title(ui, "GitHub", "Pull requests and branch health");
+        match forge {
+            github::Forge::GitHub => page_title(ui, "GitHub", "Pull requests and branch health"),
+            github::Forge::GitLab => page_title(ui, "GitLab", "Merge requests and pipelines"),
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let label = if loading {
                 trf(
@@ -8732,44 +8741,63 @@ fn render_github_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             return;
         }
         Some(Err(e)) => {
-            empty_state(ui, "GitHub unavailable", e);
+            empty_state(ui, "Repository host unavailable", e);
             return;
         }
         Some(Ok(snap)) => snap.clone(),
     };
+    let gitlab = snap.forge == github::Forge::GitLab;
 
-    ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            logo(ui, "github", 20.0);
-            if ui.link(RichText::new(&snap.repo).size(15.0)).clicked() {
-                open_url(&format!("https://github.com/{}", snap.repo));
-            }
-        });
-        ui.add_space(GAP);
+    ScrollArea::vertical()
+        .auto_shrink([false; 2])
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if gitlab {
+                    ui.add(icon_image("git-compare", 20.0, theme::text_primary()));
+                } else {
+                    logo(ui, "github", 20.0);
+                }
+                if ui.link(RichText::new(&snap.repo).size(15.0)).clicked() {
+                    let url = if snap.web_url.is_empty() {
+                        format!("https://github.com/{}", snap.repo)
+                    } else {
+                        snap.web_url.clone()
+                    };
+                    open_url(&url);
+                }
+            });
+            ui.add_space(GAP);
 
-        theme::section_card(ui, Some("Branches"), |ui| {
-            for b in &snap.branches {
-                branch_row(ui, b);
-                ui.add_space(4.0);
-                divider(ui);
-                ui.add_space(4.0);
-            }
-            ui.label(theme::muted("Track more branches (main, staging...) with x-github.branches in factory.yaml."));
-        });
-        ui.add_space(GAP);
+            theme::section_card(ui, Some("Branches"), |ui| {
+                for b in &snap.branches {
+                    branch_row(ui, b);
+                    ui.add_space(4.0);
+                    divider(ui);
+                    ui.add_space(4.0);
+                }
+                ui.label(theme::muted(
+                "Track more branches (main, staging...) with x-github.branches in factory.yaml.",
+            ));
+            });
+            ui.add_space(GAP);
 
-        theme::section_card(ui, Some("Open pull requests"), |ui| {
-            if snap.prs.is_empty() {
-                ui.label(theme::caption("No open pull request."));
-            }
-            for pr in &snap.prs {
-                pr_row(ui, pr);
-                ui.add_space(4.0);
-                divider(ui);
-                ui.add_space(4.0);
-            }
+            let (title, none) = if gitlab {
+                ("Open merge requests", "No open merge request.")
+            } else {
+                ("Open pull requests", "No open pull request.")
+            };
+            theme::section_card(ui, Some(title), |ui| {
+                if snap.prs.is_empty() {
+                    ui.label(theme::caption(none));
+                }
+                for pr in &snap.prs {
+                    pr_row(ui, pr, if gitlab { "!" } else { "#" });
+                    ui.add_space(4.0);
+                    divider(ui);
+                    ui.add_space(4.0);
+                }
+            });
         });
-    });
 }
 
 fn branch_row(ui: &mut Ui, b: &github::BranchState) {
@@ -8830,7 +8858,7 @@ fn branch_row(ui: &mut Ui, b: &github::BranchState) {
     });
 }
 
-fn pr_row(ui: &mut Ui, pr: &github::PullRequest) {
+fn pr_row(ui: &mut Ui, pr: &github::PullRequest, prefix: &str) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
         fx::status_dot(
@@ -8840,7 +8868,7 @@ fn pr_row(ui: &mut Ui, pr: &github::PullRequest) {
             ci_color(pr.checks),
             pr.checks == "pending",
         );
-        ui.label(theme::muted(&format!("#{}", pr.number)));
+        ui.label(theme::muted(&format!("{prefix}{}", pr.number)));
         if ui
             .link(RichText::new(truncate(&pr.title, 70)).size(13.0))
             .clicked()

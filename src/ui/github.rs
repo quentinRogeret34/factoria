@@ -5,6 +5,8 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 use crate::ofs::Factory;
+use crate::runner::detect_forge;
+pub use crate::runner::Forge;
 
 #[derive(Debug, Clone)]
 pub struct PullRequest {
@@ -46,7 +48,9 @@ pub struct WorkflowRun {
 
 #[derive(Debug, Clone)]
 pub struct Snapshot {
+    pub forge: Forge,
     pub repo: String,
+    pub web_url: String,
     pub prs: Vec<PullRequest>,
     pub branches: Vec<BranchState>,
 }
@@ -72,15 +76,32 @@ pub fn fetch(repo_dir: &Path, branches: &[String]) -> Result<Snapshot> {
     fetch_with_env(repo_dir, branches, &[])
 }
 
-/// Same as [`fetch`], applying client/profile environment variables (e.g. `GH_CONFIG_DIR`, `GH_HOST`).
+/// Same as [`fetch`], applying client/profile environment variables (e.g. `GH_CONFIG_DIR`,
+/// `GH_HOST`, `GITLAB_HOST`). GitLab repositories are read through `glab`.
 pub fn fetch_with_env(
+    repo_dir: &Path,
+    branches: &[String],
+    env: &[(String, String)],
+) -> Result<Snapshot> {
+    match detect_forge(repo_dir, env) {
+        Forge::GitHub => fetch_github(repo_dir, branches, env),
+        Forge::GitLab => fetch_gitlab(repo_dir, branches, env),
+    }
+}
+
+fn fetch_github(
     repo_dir: &Path,
     branches: &[String],
     env: &[(String, String)],
 ) -> Result<Snapshot> {
     let info = gh(
         repo_dir,
-        &["repo", "view", "--json", "nameWithOwner,defaultBranchRef"],
+        &[
+            "repo",
+            "view",
+            "--json",
+            "nameWithOwner,defaultBranchRef,url",
+        ],
         env,
     )?;
     let repo = str_of(&info["nameWithOwner"]);
@@ -168,14 +189,132 @@ pub fn fetch_with_env(
         .collect();
 
     Ok(Snapshot {
+        forge: Forge::GitHub,
+        web_url: str_of(&info["url"]),
         repo,
         prs,
         branches,
     })
 }
 
+/// Merge requests and branch pipelines through `glab api`, which fills `:id` from the repo's remote.
+fn fetch_gitlab(
+    repo_dir: &Path,
+    branches: &[String],
+    env: &[(String, String)],
+) -> Result<Snapshot> {
+    let glab = |path: &str| cli("glab", repo_dir, &["api", path], env);
+    let info = glab("projects/:id")?;
+    let repo = str_of(&info["path_with_namespace"]);
+    let default_branch = [str_of(&info["default_branch"])];
+    let branches = if branches.is_empty() {
+        &default_branch[..]
+    } else {
+        branches
+    };
+
+    let prs = glab("projects/:id/merge_requests?state=opened&per_page=30")?
+        .as_array()
+        .map(|mrs| mrs.iter().map(gitlab_merge_request).collect())
+        .unwrap_or_default();
+
+    let branches = branches
+        .iter()
+        .map(|name| {
+            let encoded = url_encode(name);
+            let commit = glab(&format!("projects/:id/repository/branches/{encoded}"))
+                .ok()
+                .map(|b| Commit {
+                    sha: str_of(&b["commit"]["short_id"]),
+                    message: str_of(&b["commit"]["title"]),
+                    author: str_of(&b["commit"]["author_name"]),
+                    date: str_of(&b["commit"]["committed_date"]),
+                    url: str_of(&b["commit"]["web_url"]),
+                });
+            let ci = glab(&format!("projects/:id/pipelines?ref={encoded}&per_page=1"))
+                .ok()
+                .and_then(|p| p.as_array().and_then(|a| a.first().cloned()))
+                .map(|p| gitlab_pipeline(&p));
+            BranchState {
+                name: name.clone(),
+                commit,
+                ci,
+            }
+        })
+        .collect();
+
+    Ok(Snapshot {
+        forge: Forge::GitLab,
+        web_url: str_of(&info["web_url"]),
+        repo,
+        prs,
+        branches,
+    })
+}
+
+fn gitlab_merge_request(mr: &Value) -> PullRequest {
+    let status = mr["detailed_merge_status"].as_str().unwrap_or_default();
+    PullRequest {
+        number: mr["iid"].as_i64().unwrap_or_default(),
+        title: str_of(&mr["title"]),
+        head: str_of(&mr["source_branch"]),
+        author: str_of(&mr["author"]["username"]),
+        draft: mr["draft"].as_bool().unwrap_or(false),
+        review: match status {
+            "not_approved" => "REVIEW_REQUIRED",
+            "requested_changes" => "CHANGES_REQUESTED",
+            _ => "",
+        }
+        .to_string(),
+        checks: match status {
+            "ci_still_running" => "pending",
+            "ci_must_pass" => "failing",
+            _ => "",
+        },
+        url: str_of(&mr["web_url"]),
+        updated_at: str_of(&mr["updated_at"]),
+    }
+}
+
+/// GitLab pipeline statuses in the GitHub Actions vocabulary the view colours.
+fn gitlab_pipeline(p: &Value) -> WorkflowRun {
+    let state = match p["status"].as_str().unwrap_or_default() {
+        "success" => "success",
+        "failed" => "failure",
+        "canceled" => "cancelled",
+        "running" => "in_progress",
+        "created" | "pending" | "waiting_for_resource" | "preparing" | "scheduled" => "queued",
+        "manual" => "waiting",
+        other => other,
+    };
+    WorkflowRun {
+        workflow: p["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("pipeline #{}", p["id"].as_i64().unwrap_or_default())),
+        state: state.to_string(),
+        url: str_of(&p["web_url"]),
+    }
+}
+
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 fn gh(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<Value> {
-    let mut cmd = Command::new("gh");
+    cli("gh", dir, args, env)
+}
+
+fn cli(program: &str, dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<Value> {
+    let mut cmd = Command::new(program);
     cmd.args(args).current_dir(dir);
     for (k, v) in env {
         if v.is_empty() {
@@ -184,9 +323,10 @@ fn gh(dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<Value> {
             cmd.env(k, v);
         }
     }
-    let out = cmd
-        .output()
-        .context("failed to run gh (is the GitHub CLI installed?)")?;
+    let out = cmd.output().with_context(|| match program {
+        "glab" => "failed to run glab (is the GitLab CLI installed?)".to_string(),
+        _ => format!("failed to run {program} (is the GitHub CLI installed?)"),
+    })?;
     if !out.status.success() {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -232,6 +372,28 @@ pub fn rollup(checks: &[Value]) -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn gitlab_merge_requests_and_pipelines_map_to_the_github_shapes() {
+        let pr = gitlab_merge_request(&json!({
+            "iid": 7, "title": "Bump deps", "source_branch": "chore/deps",
+            "author": {"username": "q"}, "draft": true,
+            "detailed_merge_status": "not_approved",
+            "web_url": "https://gitlab.com/a/b/-/merge_requests/7",
+            "updated_at": "2026-12-13T10:00:00Z"
+        }));
+        assert_eq!(pr.number, 7);
+        assert_eq!(pr.head, "chore/deps");
+        assert_eq!(pr.author, "q");
+        assert!(pr.draft);
+        assert_eq!(pr.review, "REVIEW_REQUIRED");
+        assert_eq!(pr.checks, "");
+
+        let run = gitlab_pipeline(&json!({"id": 42, "status": "failed", "web_url": "u"}));
+        assert_eq!(run.state, "failure");
+        assert_eq!(run.workflow, "pipeline #42");
+        assert_eq!(url_encode("feat/a b"), "feat%2Fa%20b");
+    }
 
     #[test]
     fn rollup_prioritizes_failures_then_pending() {
