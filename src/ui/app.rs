@@ -1957,7 +1957,7 @@ impl LocalFactoryApp {
                 let base_sha = wt_info.base_sha.clone();
                 let wt_path = wt_info.path.clone();
                 std::thread::spawn(move || {
-                    let res = runner::run_headless(
+                    let res = runner::run_headless_with_progress(
                         &factory,
                         &rid,
                         &session_id,
@@ -1965,6 +1965,19 @@ impl LocalFactoryApp {
                         &wt_path,
                         &gen_cfg,
                         GatePolicy::Approve,
+                        &mut |cost, tokens_in, tokens_out| {
+                            let _ = protocol::call_daemon_blocking(
+                                &socket_path,
+                                "run.update",
+                                json!({
+                                    "run_id": rid,
+                                    "cost_usd": cost,
+                                    "tokens_in": tokens_in as i64,
+                                    "tokens_out": tokens_out as i64,
+                                }),
+                                Some(Duration::from_secs(3)),
+                            );
+                        },
                     );
                     match res {
                         Ok(hr) => {

@@ -437,6 +437,16 @@ pub fn tinted_button(text: &str, color: Color32) -> egui::Button<'static> {
         .min_size(egui::vec2(0.0, 34.0))
 }
 
+/// A run's cost; interactive runs show an estimate read from the transcript, marked with ≈.
+pub fn format_run_cost(run: &crate::db::RunRecord) -> String {
+    let cost = format_cost(run.cost_usd);
+    if run.mode == "interactive" && run.cost_usd > 0.0 {
+        format!("≈{cost}")
+    } else {
+        cost
+    }
+}
+
 pub fn format_cost(cost_usd: f64) -> String {
     if cost_usd.abs() < 0.0001 {
         "$0.00".to_string()

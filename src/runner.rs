@@ -782,6 +782,31 @@ pub fn run_headless(
     config: &GeneratedConfig,
     gate_policy: GatePolicy,
 ) -> Result<HeadlessRunResult> {
+    run_headless_with_progress(
+        factory,
+        run_id,
+        session_id,
+        task,
+        worktree,
+        config,
+        gate_policy,
+        &mut |_, _, _| {},
+    )
+}
+
+/// [`run_headless`], calling `on_progress(cost_usd, tokens_in, tokens_out)` with the running
+/// totals after each stage, so callers can show spend while the run is still going.
+#[allow(clippy::too_many_arguments)]
+pub fn run_headless_with_progress(
+    factory: &Factory,
+    run_id: &str,
+    session_id: &str,
+    task: &str,
+    worktree: &Path,
+    config: &GeneratedConfig,
+    gate_policy: GatePolicy,
+    on_progress: &mut dyn FnMut(f64, u64, u64),
+) -> Result<HeadlessRunResult> {
     let blueprint = factory
         .blueprint
         .as_ref()
@@ -937,6 +962,7 @@ pub fn run_headless(
         total_cost_usd += parsed_stream.cost_usd;
         total_tokens_in += parsed_stream.tokens_in;
         total_tokens_out += parsed_stream.tokens_out;
+        on_progress(total_cost_usd, total_tokens_in, total_tokens_out);
 
         stage_events.push(HeadlessStageEvent {
             stage: current_stage.clone(),
@@ -1889,6 +1915,90 @@ fn parse_opencode_json(stdout: &str) -> Result<ParsedStreamJson> {
     Ok(parsed)
 }
 
+/// Token totals and estimated cost read from a Claude Code transcript (JSONL).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct TranscriptUsage {
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+    pub cost_usd: f64,
+}
+
+/// USD per million tokens: input, output, cache read. Cache writes cost 1.25x input.
+/// First-party API list prices; an interactive run on a subscription is not billed this way,
+/// so the result is only an estimate.
+fn model_price(model: &str) -> (f64, f64, f64) {
+    const PRICES: &[(&str, (f64, f64, f64))] = &[
+        ("fable-5-2", (8.0, 40.0, 0.20)),
+        ("mythos-5-2", (8.0, 40.0, 0.20)),
+        ("fable-5", (10.0, 50.0, 1.0)),
+        ("mythos-5", (10.0, 50.0, 1.0)),
+        ("opus-5-5", (4.0, 20.0, 0.20)),
+        ("opus-5", (5.0, 25.0, 0.50)),
+        ("opus-4-8", (5.0, 25.0, 0.50)),
+        ("opus-4-7", (5.0, 25.0, 0.50)),
+        ("opus-4-6", (5.0, 25.0, 0.50)),
+        ("opus-4-5", (5.0, 25.0, 0.50)),
+        ("opus", (15.0, 75.0, 1.50)),
+        ("sonnet-5-5", (2.0, 10.0, 0.10)),
+        ("sonnet-5", (2.0, 10.0, 0.20)),
+        ("sonnet", (3.0, 15.0, 0.30)),
+        ("haiku-5-5", (0.10, 0.50, 0.01)),
+        ("haiku-4-5", (1.0, 5.0, 0.10)),
+        ("haiku", (0.80, 4.0, 0.08)),
+    ];
+    PRICES
+        .iter()
+        .find(|(key, _)| model.contains(key))
+        .map(|(_, p)| *p)
+        .unwrap_or((3.0, 15.0, 0.30))
+}
+
+/// Sums the usage of every assistant message in a Claude Code transcript. A message split into
+/// several content blocks is written once per block with the same id and usage, so only the
+/// last line of each id counts.
+pub fn transcript_usage(path: &Path) -> Result<TranscriptUsage> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("failed to read transcript {}", path.display()))?;
+    let mut by_id: BTreeMap<String, (String, Value)> = BTreeMap::new();
+    for (idx, line) in raw.lines().enumerate() {
+        let Ok(val) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if val.get("type").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let msg = &val["message"];
+        let Some(usage) = msg.get("usage") else {
+            continue;
+        };
+        let id = msg["id"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("line-{idx}"));
+        let model = msg["model"].as_str().unwrap_or_default().to_string();
+        by_id.insert(id, (model, usage.clone()));
+    }
+    let mut total = TranscriptUsage::default();
+    for (model, usage) in by_id.values() {
+        let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let (input, cache_read, cache_write, output) = (
+            n("input_tokens"),
+            n("cache_read_input_tokens"),
+            n("cache_creation_input_tokens"),
+            n("output_tokens"),
+        );
+        let (p_in, p_out, p_read) = model_price(model);
+        total.tokens_in += input + cache_read + cache_write;
+        total.tokens_out += output;
+        total.cost_usd += (input as f64 * p_in
+            + cache_write as f64 * p_in * 1.25
+            + cache_read as f64 * p_read
+            + output as f64 * p_out)
+            / 1_000_000.0;
+    }
+    Ok(total)
+}
+
 fn extract_usage_tokens(usage: &Value) -> (u64, u64) {
     let base_in = usage
         .get("input_tokens")
@@ -2055,6 +2165,32 @@ fn truncate_for_error(s: &str, max_len: usize) -> String {
         s.to_string()
     } else {
         format!("{}...", &s[..max_len])
+    }
+}
+
+#[cfg(test)]
+mod transcript_usage_tests {
+    use super::*;
+
+    #[test]
+    fn sums_each_message_once_and_prices_by_model() {
+        let dir = std::env::temp_dir().join(format!("lf-transcript-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        let lines = [
+            r#"{"type":"user","message":{"content":"hi"}}"#,
+            r#"{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":1000000,"output_tokens":100000}}}"#,
+            r#"{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":1000000,"output_tokens":100000}}}"#,
+            r#"{"type":"assistant","message":{"id":"m2","model":"claude-haiku-5-5","usage":{"input_tokens":0,"cache_read_input_tokens":1000000,"cache_creation_input_tokens":1000000,"output_tokens":0}}}"#,
+            "not json",
+        ];
+        fs::write(&path, lines.join("\n")).unwrap();
+        let u = transcript_usage(&path).unwrap();
+        assert_eq!(u.tokens_in, 3_000_000);
+        assert_eq!(u.tokens_out, 100_000);
+        // opus 5.5: 4.0 + 0.1 * 20 = 6.0 ; haiku 5.5: 0.01 + 0.125 = 0.135
+        assert!((u.cost_usd - 6.135).abs() < 1e-9, "{}", u.cost_usd);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

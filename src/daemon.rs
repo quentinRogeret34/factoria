@@ -661,6 +661,11 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
                 .and_then(Value::as_str)
                 .or_else(|| params.get("session_id").and_then(Value::as_str));
             let explicit_run_id = params.get("run_id").and_then(Value::as_str);
+            // Interactive runs report no usage: read it from the transcript once Claude stops.
+            let usage = (event == "Stop")
+                .then(|| payload.get("transcript_path").and_then(Value::as_str))
+                .flatten()
+                .and_then(|p| crate::runner::transcript_usage(Path::new(p)).ok());
 
             let db = state.db.lock().unwrap();
             let run = if let Some(rid) = explicit_run_id {
@@ -691,6 +696,9 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
                         status: next_status,
                         transcript_path,
                         last_activity: Some(now_iso()),
+                        cost_usd: usage.map(|u| u.cost_usd),
+                        tokens_in: usage.map(|u| u.tokens_in as i64),
+                        tokens_out: usage.map(|u| u.tokens_out as i64),
                         ..Default::default()
                     },
                 )?;

@@ -2532,6 +2532,9 @@ fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
             .filter(|r| theme::is_live_status(&r.status))
             .count();
         let spend: f64 = scoped.iter().map(|r| r.cost_usd).sum();
+        let estimated = scoped
+            .iter()
+            .any(|r| r.mode == "interactive" && r.cost_usd > 0.0);
         let tokens: i64 = scoped.iter().map(|r| r.tokens_in + r.tokens_out).sum();
         let gates = app.pending_gate_count();
         let w = (ui.available_width() - 3.0 * GAP) / 4.0;
@@ -2558,7 +2561,13 @@ fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 w,
                 "Spend",
                 fx::tween(&ctx, Id::unique("kpi_spend"), spend as f32, 1.0),
-                |v| format!("${v:.2}"),
+                |v| {
+                    if estimated {
+                        format!("≈${v:.2}")
+                    } else {
+                        format!("${v:.2}")
+                    }
+                },
                 theme::text_muted(),
             );
             kpi(
@@ -2752,7 +2761,7 @@ fn run_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord, width: f32) -> 
             format!("{:.0} / 100", r * 100.0),
             theme::score_color(r as f64, 1.0),
         ),
-        None => (theme::format_cost(run.cost_usd), theme::text_secondary()),
+        None => (theme::format_run_cost(run), theme::text_secondary()),
     };
     painter.text(
         Pos2::new(inner.right(), inner.top() + 70.0),
@@ -2986,7 +2995,7 @@ fn recent_runs_table(ui: &mut Ui, app: &mut LocalFactoryApp, runs: &[RunRecord])
             painter.text(
                 Pos2::new(x + 6.0, y),
                 Align2::LEFT_CENTER,
-                theme::format_cost(run.cost_usd),
+                theme::format_run_cost(run),
                 FontId::proportional(12.5),
                 theme::text_secondary(),
             );
@@ -3333,7 +3342,7 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         r.current_stage.as_deref().unwrap_or("-"),
                         Some(theme::accent()),
                     );
-                    theme::metric_badge(ui, "Cost", &theme::format_cost(r.cost_usd), None);
+                    theme::metric_badge(ui, "Cost", &theme::format_run_cost(r), None);
                     theme::metric_badge(
                         ui,
                         "Tokens",
@@ -5301,7 +5310,7 @@ fn run_stage_section(
             &format!(
                 "{} · {}",
                 theme::format_compact_int(run.tokens_in + run.tokens_out),
-                theme::format_cost(run.cost_usd)
+                theme::format_run_cost(run)
             ),
         );
         kv_row(
@@ -5530,7 +5539,7 @@ fn render_run_hub(ui: &mut Ui, app: &mut LocalFactoryApp) {
                             RichText::new(format!(
                                 "{model} · {} tok · {} · {worktree}",
                                 theme::format_compact_int(run.tokens_in + run.tokens_out),
-                                theme::format_cost(run.cost_usd),
+                                theme::format_run_cost(&run),
                             ))
                             .font(FontId::monospace(11.0))
                             .color(theme::text_muted()),

@@ -693,7 +693,7 @@ fn cmd_run(
             }
         }
         RunMode::Headless => {
-            let res = runner::run_headless(
+            let res = runner::run_headless_with_progress(
                 &factory,
                 &run_id,
                 &session_id,
@@ -701,6 +701,17 @@ fn cmd_run(
                 &wt.path,
                 &gen_cfg,
                 runner::GatePolicy::Approve,
+                &mut |cost, tokens_in, tokens_out| {
+                    let _ = database.update_run(
+                        &run_id,
+                        db::RunPatch {
+                            cost_usd: Some(cost),
+                            tokens_in: Some(tokens_in as i64),
+                            tokens_out: Some(tokens_out as i64),
+                            ..Default::default()
+                        },
+                    );
+                },
             )?;
 
             let mut last_stage = None;
