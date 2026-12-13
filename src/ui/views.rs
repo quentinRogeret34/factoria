@@ -6,9 +6,11 @@ use egui::{
     RichText, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2, WidgetInfo,
 };
 
+use crate::db::LocalScheduleRecord;
 use crate::db::{BenchResultRecord, GateRecord, ImproveProposalRecord, RunRecord, ScoreRecord};
 use crate::harness;
 use crate::improve::{ChangedFileStat, TaskDelta};
+use crate::ofs::CronExpr;
 use crate::ofs::{BlueprintConfig, Factory, StageConfig, WorktreeCleanup, DEFAULT_BLUEPRINT};
 use crate::runner;
 use crate::scorers::Violation;
@@ -70,6 +72,7 @@ pub fn render_sidebar(root: &mut Ui, app: &mut LocalFactoryApp) {
                     "Gates",
                     (pending_gates > 0).then_some((pending_gates, theme::amber())),
                 ),
+                (NavTab::Scheduler, "calendar-clock", "Scheduler", None),
             ],
         ),
         (
@@ -1793,6 +1796,7 @@ pub fn render_central_panel(root: &mut Ui, app: &mut LocalFactoryApp) {
                 NavTab::GitHub => render_github_view(ui, app),
                 NavTab::Editor => render_editor_view(ui, app),
                 NavTab::Run => render_run_hub(ui, app),
+                NavTab::Scheduler => render_scheduler_view(ui, app),
             }
         });
 }
@@ -3677,6 +3681,359 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
         app.delete_runs(&ids, remove);
     } else if resp.should_close() {
         app.history_confirm_delete = None;
+    }
+}
+
+// Scheduler
+
+fn render_scheduler_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
+    ui.horizontal(|ui| {
+        page_title(
+            ui,
+            "Scheduler",
+            "Recurring headless runs, from x-schedules in factory.yaml or made here",
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let can = !app.factories.is_empty() && app.schedule_draft.is_none();
+            if ui
+                .add_enabled(can, icon_button("plus", "New schedule", true))
+                .clicked()
+            {
+                let factory_name = app
+                    .active_factory_record()
+                    .map(|f| f.name.clone())
+                    .or_else(|| app.factories.first().map(|f| f.name.clone()))
+                    .unwrap_or_default();
+                app.schedule_draft = Some((
+                    LocalScheduleRecord {
+                        factory_name,
+                        name: String::new(),
+                        cron: "0 9 * * 1".to_string(),
+                        task: String::new(),
+                        blueprint: None,
+                        profile: None,
+                        repository: None,
+                        enabled: true,
+                        created_at: crate::db::now_iso(),
+                    },
+                    None,
+                ));
+            }
+        });
+    });
+    ui.label(theme::caption(
+        "They run while Factoria is open, even minimized to the menu bar. A run missed while it was closed starts once on the next launch.",
+    ));
+    ui.add_space(GAP);
+
+    if app.schedule_draft.is_some() {
+        schedule_form(ui, app);
+        ui.add_space(GAP);
+    }
+
+    let scope = app.selected_factory_name.clone();
+    let rows: Vec<_> = app
+        .all_schedules()
+        .into_iter()
+        .filter(|r| scope.as_deref().is_none_or(|f| r.factory == f))
+        .collect();
+    if rows.is_empty() {
+        empty_state(
+            ui,
+            "No schedule",
+            "Add one here, or under x-schedules in factory.yaml.",
+        );
+        return;
+    }
+
+    enum Action {
+        RunNow(String, crate::ofs::ScheduleSpec),
+        Toggle(String, String, bool),
+        Edit(String, String),
+        Delete(String, String),
+        Promote(String, String),
+    }
+    let mut action = None;
+    let now = chrono::Local::now().naive_local();
+    ScrollArea::vertical()
+        .id_salt("schedules")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for row in &rows {
+                theme::card_frame()
+                    .inner_margin(Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let Some(spec) = &row.spec else {
+                            ui.label(RichText::new(&row.factory).size(13.0));
+                            ui.label(
+                                RichText::new(row.error.as_deref().unwrap_or_default())
+                                    .size(12.0)
+                                    .color(theme::status_failed()),
+                            );
+                            return;
+                        };
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("{} · {}", row.factory, spec.name))
+                                            .size(13.5),
+                                    );
+                                    let (label, color) = if row.local {
+                                        ("local", theme::text_muted())
+                                    } else {
+                                        ("factory.yaml", theme::accent())
+                                    };
+                                    theme::badge_pill(ui, label, color, theme::bg_elevated());
+                                    if !spec.enabled {
+                                        theme::badge_pill(
+                                            ui,
+                                            "paused",
+                                            theme::amber(),
+                                            theme::bg_elevated(),
+                                        );
+                                    }
+                                });
+                                ui.label(theme::caption(&truncate(&spec.task, 110)));
+                                let mut meta = vec![spec.cron.clone()];
+                                if let Some(next) = CronExpr::parse(&spec.cron)
+                                    .ok()
+                                    .and_then(|c| c.next_after(&now))
+                                    .filter(|_| spec.enabled)
+                                {
+                                    meta.push(trf("next {}", &[&next.format("%a %d %b %H:%M")]));
+                                }
+                                let state = app.schedule_state_of(&row.factory, &spec.name);
+                                match state.and_then(|s| s.last_run_id.clone()) {
+                                    Some(id) => {
+                                        let status = app
+                                            .run_by_id(&id)
+                                            .map(|r| tr(&r.status).to_string())
+                                            .unwrap_or_else(|| tr("deleted").to_string());
+                                        let when = state
+                                            .and_then(|s| s.last_run_at.as_deref())
+                                            .map(theme::time_ago)
+                                            .unwrap_or_default();
+                                        meta.push(trf("last run {} ({})", &[&when, &status]));
+                                    }
+                                    None => meta.push(tr("never run").to_string()),
+                                }
+                                ui.label(theme::caption(&meta.join(" · ")));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let key = (row.factory.clone(), spec.name.clone());
+                                if row.local {
+                                    if ui.add(theme::ghost_button("Delete")).clicked() {
+                                        action = Some(Action::Delete(key.0.clone(), key.1.clone()));
+                                    }
+                                    if ui.add(theme::ghost_button("Edit")).clicked() {
+                                        action = Some(Action::Edit(key.0.clone(), key.1.clone()));
+                                    }
+                                    if ui
+                                        .add(theme::ghost_button("Save to factory.yaml"))
+                                        .clicked()
+                                    {
+                                        action =
+                                            Some(Action::Promote(key.0.clone(), key.1.clone()));
+                                    }
+                                    let label = if spec.enabled { "Pause" } else { "Resume" };
+                                    if ui.add(theme::ghost_button(label)).clicked() {
+                                        action = Some(Action::Toggle(
+                                            key.0.clone(),
+                                            key.1,
+                                            !spec.enabled,
+                                        ));
+                                    }
+                                }
+                                if ui.add(icon_button("play", "Run now", false)).clicked() {
+                                    action =
+                                        Some(Action::RunNow(row.factory.clone(), spec.clone()));
+                                }
+                            });
+                        });
+                    });
+            }
+        });
+
+    match action {
+        Some(Action::RunNow(factory, spec)) => app.launch_schedule(&factory, &spec),
+        Some(Action::Toggle(factory, name, enabled)) => {
+            app.set_local_schedule_enabled(&factory, &name, enabled)
+        }
+        Some(Action::Edit(factory, name)) => {
+            app.schedule_draft = app
+                .local_schedules
+                .iter()
+                .find(|l| l.factory_name == factory && l.name == name)
+                .cloned()
+                .map(|rec| (rec, Some(name)));
+        }
+        Some(Action::Delete(factory, name)) => app.delete_local_schedule(&factory, &name),
+        Some(Action::Promote(factory, name)) => app.promote_schedule(&factory, &name),
+        None => {}
+    }
+}
+
+fn schedule_form(ui: &mut Ui, app: &mut LocalFactoryApp) {
+    let factories: Vec<String> = app.factories.iter().map(|f| f.name.clone()).collect();
+    let profiles: Vec<String> = app
+        .settings
+        .profiles
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
+    let factory_name = app
+        .schedule_draft
+        .as_ref()
+        .map(|(d, _)| d.factory_name.clone())
+        .unwrap_or_default();
+    let plans: Vec<String> = app
+        .load_factory_on_demand(&factory_name)
+        .map(|f| f.blueprint_names())
+        .unwrap_or_default();
+    let taken: Vec<String> = app
+        .all_schedules()
+        .into_iter()
+        .filter(|r| r.factory == factory_name)
+        .filter_map(|r| r.spec.map(|s| s.name))
+        .collect();
+    let Some((draft, old_name)) = app.schedule_draft.as_mut() else {
+        return;
+    };
+    let mut save = false;
+    let mut cancel = false;
+    theme::section_card(
+        ui,
+        Some(if old_name.is_some() {
+            "Edit schedule"
+        } else {
+            "New schedule"
+        }),
+        |ui| {
+            ui.horizontal(|ui| {
+                labeled(ui, "Project", |ui| {
+                    ComboBox::from_id_salt("schedule_factory")
+                        .icon(combo_chevron)
+                        .selected_text(&draft.factory_name)
+                        .width(180.0)
+                        .show_ui(ui, |ui| {
+                            for f in &factories {
+                                ui.selectable_value(&mut draft.factory_name, f.clone(), f);
+                            }
+                        });
+                });
+                labeled(ui, "Name", |ui| {
+                    styled_input(ui, &mut draft.name, 160.0, "deps-weekly");
+                });
+                labeled(ui, "Cron", |ui| {
+                    styled_input(ui, &mut draft.cron, 140.0, "0 9 * * 1");
+                });
+            });
+            ui.add_space(8.0);
+            ui.label(theme::muted("Task"));
+            ui.add(
+                TextEdit::multiline(&mut draft.task)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(tr("Update the dependencies and open a pull request")),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                labeled(ui, "Plan", |ui| {
+                    let mut plan = draft.blueprint.clone().unwrap_or_default();
+                    ComboBox::from_id_salt("schedule_plan")
+                        .icon(combo_chevron)
+                        .selected_text(if plan.is_empty() {
+                            tr(DEFAULT_BLUEPRINT)
+                        } else {
+                            plan.as_str()
+                        })
+                        .width(160.0)
+                        .show_ui(ui, |ui| {
+                            for p in &plans {
+                                let value = if p == DEFAULT_BLUEPRINT {
+                                    String::new()
+                                } else {
+                                    p.clone()
+                                };
+                                ui.selectable_value(&mut plan, value, p);
+                            }
+                        });
+                    draft.blueprint = Some(plan).filter(|p| !p.is_empty());
+                });
+                labeled(ui, "Agent profile", |ui| {
+                    let mut profile = draft.profile.clone().unwrap_or_default();
+                    ComboBox::from_id_salt("schedule_profile")
+                        .icon(combo_chevron)
+                        .selected_text(if profile.is_empty() {
+                            tr("default")
+                        } else {
+                            profile.as_str()
+                        })
+                        .width(160.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut profile, String::new(), tr("default"));
+                            for p in &profiles {
+                                ui.selectable_value(&mut profile, p.clone(), p);
+                            }
+                        });
+                    draft.profile = Some(profile).filter(|p| !p.is_empty());
+                });
+                labeled(ui, "Repository", |ui| {
+                    let mut repo = draft.repository.clone().unwrap_or_default();
+                    styled_input(ui, &mut repo, 140.0, tr("main one"));
+                    draft.repository = Some(repo.trim().to_string()).filter(|r| !r.is_empty());
+                });
+                ui.checkbox(&mut draft.enabled, tr("Enabled"));
+            });
+            ui.add_space(8.0);
+            let cron = CronExpr::parse(&draft.cron);
+            let name = draft.name.trim().to_string();
+            let clash = old_name.as_deref() != Some(name.as_str()) && taken.contains(&name);
+            let problem = if name.is_empty() {
+                Some(tr("Give the schedule a name").to_string())
+            } else if clash {
+                Some(tr("This project already has a schedule with that name").to_string())
+            } else if draft.task.trim().is_empty() {
+                Some(tr("Describe the task to run").to_string())
+            } else {
+                cron.as_ref().err().cloned()
+            };
+            match (&problem, &cron) {
+                (Some(p), _) => {
+                    ui.label(RichText::new(p).size(12.0).color(theme::status_failed()));
+                }
+                (None, Ok(c)) => {
+                    if let Some(next) = c.next_after(&chrono::Local::now().naive_local()) {
+                        ui.label(theme::caption(&trf(
+                            "First run {}",
+                            &[&next.format("%a %d %b %Y %H:%M")],
+                        )));
+                    }
+                }
+                _ => {}
+            }
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(problem.is_none(), theme::primary_button("Save"))
+                    .clicked()
+                {
+                    draft.name = name.clone();
+                    save = true;
+                }
+                if ui.add(theme::ghost_button("Cancel")).clicked() {
+                    cancel = true;
+                }
+            });
+        },
+    );
+    if save {
+        app.save_schedule_draft();
+    } else if cancel {
+        app.schedule_draft = None;
     }
 }
 
@@ -8955,6 +9312,7 @@ fn icon_source(name: &str) -> egui::ImageSource<'static> {
         "rotate-ccw" => egui::include_image!("../../assets/icons/lucide/rotate-ccw.svg"),
         "arrow-up-right" => egui::include_image!("../../assets/icons/lucide/arrow-up-right.svg"),
         "git-compare" => egui::include_image!("../../assets/icons/lucide/git-compare.svg"),
+        "calendar-clock" => egui::include_image!("../../assets/icons/lucide/calendar-clock.svg"),
         "chevron-left" => egui::include_image!("../../assets/icons/lucide/chevron-left.svg"),
         "panel-left-close" => {
             egui::include_image!("../../assets/icons/lucide/panel-left-close.svg")

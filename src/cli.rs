@@ -189,6 +189,12 @@ pub enum Commands {
         /// Workspace folder to scan (defaults to configured workspaces or ~/Developer/factories).
         dir: Option<PathBuf>,
     },
+    /// List the schedules of the registered factories (x-schedules and the app's own) with their next run.
+    Schedules {
+        /// Restrict the list to a single factory name.
+        #[arg(long)]
+        factory: Option<String>,
+    },
     /// Aggregate runs, costs, tokens, and scores per client and factory.
     Report {
         /// Filter by client label (`x-client`).
@@ -237,6 +243,9 @@ pub fn execute(cli: Cli) -> ExitCode {
             runtime_dir,
         }) => cmd_app(factory, socket, data_dir, runtime_dir),
         Some(Commands::Validate { factory, json }) => cmd_validate(&factory, json),
+        Some(Commands::Schedules { factory }) => {
+            wrap_result("schedules", cmd_schedules(factory.as_deref()))
+        }
         Some(Commands::Server {
             socket,
             data_dir,
@@ -1061,6 +1070,51 @@ fn cmd_improve(
     snapshots::refresh_all(&database, &ui_dir)?;
 
     println!("{}", serde_json::to_string_pretty(&proposal)?);
+    Ok(())
+}
+
+fn cmd_schedules(factory_filter: Option<&str>) -> Result<()> {
+    let (database, _data_dir, _cache_dir, _ui_dir) = open_db_and_ui()?;
+    let local = database.list_local_schedules()?;
+    let state = database.list_schedule_state()?;
+    let now = chrono::Local::now().naive_local();
+    let mut rows = Vec::new();
+    for f in database.list_factories()? {
+        if factory_filter.is_some_and(|n| n != f.name) {
+            continue;
+        }
+        let yaml = ofs::load_factory(Path::new(&f.path))
+            .ok()
+            .and_then(|fac| fac.schedules().ok())
+            .unwrap_or_default();
+        let locals = local
+            .iter()
+            .filter(|l| l.factory_name == f.name && !yaml.iter().any(|y| y.name == l.name))
+            .map(|l| ("local", l.spec()))
+            .collect::<Vec<_>>();
+        for (source, spec) in yaml.into_iter().map(|s| ("factory.yaml", s)).chain(locals) {
+            let next = ofs::CronExpr::parse(&spec.cron)
+                .ok()
+                .filter(|_| spec.enabled)
+                .and_then(|c| c.next_after(&now))
+                .map(|t| t.format("%Y-%m-%d %H:%M").to_string());
+            let last = state
+                .iter()
+                .find(|s| s.factory_name == f.name && s.name == spec.name)
+                .and_then(|s| s.last_run_at.clone());
+            rows.push(json!({
+                "factory": f.name,
+                "name": spec.name,
+                "source": source,
+                "cron": spec.cron,
+                "enabled": spec.enabled,
+                "next_run": next,
+                "last_run_at": last,
+                "task": spec.task,
+            }));
+        }
+    }
+    println!("{}", serde_json::to_string_pretty(&rows)?);
     Ok(())
 }
 

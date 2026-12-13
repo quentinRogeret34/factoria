@@ -199,6 +199,43 @@ pub struct BenchResultRecord {
     pub at: String,
 }
 
+/// A schedule made in the app rather than in factory.yaml.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalScheduleRecord {
+    pub factory_name: String,
+    pub name: String,
+    pub cron: String,
+    pub task: String,
+    pub blueprint: Option<String>,
+    pub profile: Option<String>,
+    pub repository: Option<String>,
+    pub enabled: bool,
+    pub created_at: String,
+}
+
+impl LocalScheduleRecord {
+    pub fn spec(&self) -> crate::ofs::ScheduleSpec {
+        crate::ofs::ScheduleSpec {
+            name: self.name.clone(),
+            cron: self.cron.clone(),
+            task: self.task.clone(),
+            blueprint: self.blueprint.clone(),
+            profile: self.profile.clone(),
+            repository: self.repository.clone(),
+            enabled: self.enabled,
+        }
+    }
+}
+
+/// When a schedule (from either source) last started a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduleStateRecord {
+    pub factory_name: String,
+    pub name: String,
+    pub last_run_at: Option<String>,
+    pub last_run_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImproveProposalRecord {
     pub id: String,
@@ -354,6 +391,27 @@ impl Database {
                 cost_delta_usd REAL NOT NULL DEFAULT 0.0,
                 task_deltas_json TEXT NOT NULL DEFAULT '[]',
                 diff TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS local_schedules (
+                factory_name TEXT NOT NULL,
+                name TEXT NOT NULL,
+                cron TEXT NOT NULL,
+                task TEXT NOT NULL,
+                blueprint TEXT,
+                profile TEXT,
+                repository TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (factory_name, name)
+            );
+
+            CREATE TABLE IF NOT EXISTS schedule_state (
+                factory_name TEXT NOT NULL,
+                name TEXT NOT NULL,
+                last_run_at TEXT,
+                last_run_id TEXT,
+                PRIMARY KEY (factory_name, name)
             );",
         )?;
         self.ensure_column("runs", "blueprint", "TEXT")?;
@@ -552,6 +610,96 @@ impl Database {
         let rows = stmt.query_map([], row_to_run)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
+    }
+
+    // ---- Schedules ----
+
+    pub fn list_local_schedules(&self) -> Result<Vec<LocalScheduleRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT factory_name, name, cron, task, blueprint, profile, repository, enabled, created_at
+             FROM local_schedules ORDER BY factory_name, name",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(LocalScheduleRecord {
+                factory_name: r.get(0)?,
+                name: r.get(1)?,
+                cron: r.get(2)?,
+                task: r.get(3)?,
+                blueprint: r.get(4)?,
+                profile: r.get(5)?,
+                repository: r.get(6)?,
+                enabled: r.get::<_, i64>(7)? != 0,
+                created_at: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Creates or replaces the local schedule `(factory_name, name)`; `created_at` is kept on replace.
+    pub fn save_local_schedule(&self, rec: &LocalScheduleRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO local_schedules
+                (factory_name, name, cron, task, blueprint, profile, repository, enabled, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(factory_name, name) DO UPDATE SET
+                cron = excluded.cron, task = excluded.task, blueprint = excluded.blueprint,
+                profile = excluded.profile, repository = excluded.repository,
+                enabled = excluded.enabled",
+            params![
+                rec.factory_name,
+                rec.name,
+                rec.cron,
+                rec.task,
+                rec.blueprint,
+                rec.profile,
+                rec.repository,
+                rec.enabled as i64,
+                rec.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_local_schedule(&self, factory_name: &str, name: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM local_schedules WHERE factory_name = ?1 AND name = ?2",
+            params![factory_name, name],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_schedule_state(&self) -> Result<Vec<ScheduleStateRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT factory_name, name, last_run_at, last_run_id FROM schedule_state")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ScheduleStateRecord {
+                factory_name: r.get(0)?,
+                name: r.get(1)?,
+                last_run_at: r.get(2)?,
+                last_run_id: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Records when a schedule last fired (or was first seen, with no run id).
+    pub fn set_schedule_state(
+        &self,
+        factory_name: &str,
+        name: &str,
+        at: &str,
+        run_id: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO schedule_state (factory_name, name, last_run_at, last_run_id)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(factory_name, name) DO UPDATE SET
+                last_run_at = excluded.last_run_at,
+                last_run_id = COALESCE(excluded.last_run_id, schedule_state.last_run_id)",
+            params![factory_name, name, at, run_id],
+        )?;
+        Ok(())
     }
 
     /// Removes a run with its stage events, gates and scores.
@@ -1071,6 +1219,41 @@ mod tests {
         db.upsert_factory_with_client("api", "/tmp/acme/api", None, None)
             .unwrap();
         assert!(db.list_factories().unwrap().is_empty());
+    }
+
+    #[test]
+    fn local_schedules_and_their_state_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("state.db")).unwrap();
+        let mut rec = LocalScheduleRecord {
+            factory_name: "api".into(),
+            name: "deps".into(),
+            cron: "0 9 * * 1".into(),
+            task: "Update deps".into(),
+            blueprint: None,
+            profile: Some("claude".into()),
+            repository: None,
+            enabled: true,
+            created_at: "2026-12-13T09:00:00Z".into(),
+        };
+        db.save_local_schedule(&rec).unwrap();
+        rec.enabled = false;
+        rec.created_at = "later".into();
+        db.save_local_schedule(&rec).unwrap();
+        let listed = db.list_local_schedules().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(!listed[0].enabled);
+        assert_eq!(listed[0].created_at, "2026-12-13T09:00:00Z");
+
+        db.set_schedule_state("api", "deps", "t1", Some("run-1"))
+            .unwrap();
+        db.set_schedule_state("api", "deps", "t2", None).unwrap();
+        let state = db.list_schedule_state().unwrap();
+        assert_eq!(state[0].last_run_at.as_deref(), Some("t2"));
+        assert_eq!(state[0].last_run_id.as_deref(), Some("run-1"));
+
+        db.delete_local_schedule("api", "deps").unwrap();
+        assert!(db.list_local_schedules().unwrap().is_empty());
     }
 
     #[test]

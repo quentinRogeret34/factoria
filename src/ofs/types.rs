@@ -381,6 +381,215 @@ pub struct Factory {
 
 pub const DEFAULT_BLUEPRINT: &str = "default";
 
+/// A five-field cron expression (minute hour day-of-month month day-of-week) in local time,
+/// with `*`, lists, ranges and steps, plus `@hourly`, `@daily`, `@weekly` and `@monthly`.
+/// When both day fields are restricted a day matches either, as in Vixie cron.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CronExpr {
+    minutes: Vec<bool>,
+    hours: Vec<bool>,
+    days: Vec<bool>,
+    months: Vec<bool>,
+    weekdays: Vec<bool>,
+    any_day: bool,
+    any_weekday: bool,
+}
+
+impl CronExpr {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let expanded = match raw.trim() {
+            "@hourly" => "0 * * * *",
+            "@daily" | "@midnight" => "0 0 * * *",
+            "@weekly" => "0 0 * * 0",
+            "@monthly" => "0 0 1 * *",
+            other => other,
+        };
+        let fields: Vec<&str> = expanded.split_whitespace().collect();
+        if fields.len() != 5 {
+            return Err(format!(
+                "cron '{raw}' needs 5 fields: minute hour day-of-month month day-of-week"
+            ));
+        }
+        let mut weekdays = parse_cron_field(fields[4], 0, 7)
+            .map_err(|e| format!("cron '{raw}': day-of-week {e}"))?;
+        if weekdays[7] {
+            weekdays[0] = true;
+        }
+        weekdays.truncate(7);
+        Ok(Self {
+            minutes: parse_cron_field(fields[0], 0, 59)
+                .map_err(|e| format!("cron '{raw}': minute {e}"))?,
+            hours: parse_cron_field(fields[1], 0, 23)
+                .map_err(|e| format!("cron '{raw}': hour {e}"))?,
+            days: parse_cron_field(fields[2], 1, 31)
+                .map_err(|e| format!("cron '{raw}': day-of-month {e}"))?,
+            months: parse_cron_field(fields[3], 1, 12)
+                .map_err(|e| format!("cron '{raw}': month {e}"))?,
+            weekdays,
+            any_day: fields[2] == "*",
+            any_weekday: fields[4] == "*",
+        })
+    }
+
+    pub fn matches(&self, t: &chrono::NaiveDateTime) -> bool {
+        use chrono::{Datelike, Timelike};
+        let day = self.days[t.day() as usize];
+        let weekday = self.weekdays[t.weekday().num_days_from_sunday() as usize];
+        let day_ok = match (self.any_day, self.any_weekday) {
+            (true, true) => true,
+            (true, false) => weekday,
+            (false, true) => day,
+            (false, false) => day || weekday,
+        };
+        self.minutes[t.minute() as usize]
+            && self.hours[t.hour() as usize]
+            && self.months[t.month() as usize]
+            && day_ok
+    }
+
+    /// The first matching minute strictly after `after`, looking at most a year and a day ahead.
+    pub fn next_after(&self, after: &chrono::NaiveDateTime) -> Option<chrono::NaiveDateTime> {
+        use chrono::Timelike;
+        let start = after.with_second(0)?.with_nanosecond(0)? + chrono::Duration::minutes(1);
+        (0..(366 * 24 * 60 + 1440))
+            .map(|m| start + chrono::Duration::minutes(m))
+            .find(|t| self.matches(t))
+    }
+}
+
+/// One cron field as a table indexed by value (`max + 1` entries, the ones below `min` unused).
+fn parse_cron_field(field: &str, min: u32, max: u32) -> Result<Vec<bool>, String> {
+    let mut set = vec![false; max as usize + 1];
+    for part in field.split(',') {
+        let (range, step) = match part.split_once('/') {
+            Some((r, s)) => (
+                r,
+                s.parse::<u32>()
+                    .ok()
+                    .filter(|s| *s > 0)
+                    .ok_or_else(|| format!("has a bad step in '{part}'"))?,
+            ),
+            None => (part, 1),
+        };
+        let num = |v: &str| {
+            v.parse::<u32>()
+                .ok()
+                .filter(|n| (min..=max).contains(n))
+                .ok_or_else(|| format!("'{v}' is not between {min} and {max}"))
+        };
+        let (lo, hi) = match range {
+            "*" => (min, max),
+            r => match r.split_once('-') {
+                Some((a, b)) => (num(a)?, num(b)?),
+                None if part.contains('/') => (num(r)?, max),
+                None => (num(r)?, num(r)?),
+            },
+        };
+        if lo > hi {
+            return Err(format!("range '{range}' is reversed"));
+        }
+        for v in (lo..=hi).step_by(step as usize) {
+            set[v as usize] = true;
+        }
+    }
+    Ok(set)
+}
+
+/// A recurring headless run from `x-schedules.<name>` in factory.yaml, or made in the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleSpec {
+    pub name: String,
+    pub cron: String,
+    pub task: String,
+    pub blueprint: Option<String>,
+    pub profile: Option<String>,
+    pub repository: Option<String>,
+    pub enabled: bool,
+}
+
+impl ScheduleSpec {
+    /// Every schedule of an `x-schedules` mapping, sorted by name.
+    pub fn list_from_yaml(value: &serde_yaml::Value) -> Result<Vec<Self>, String> {
+        let map = value
+            .as_mapping()
+            .ok_or_else(|| "x-schedules must be a mapping of schedule names".to_string())?;
+        let mut out = Vec::new();
+        for (key, val) in map {
+            let name = key.as_str().unwrap_or_default().to_string();
+            out.push(Self::from_yaml(&name, val)?);
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    pub fn from_yaml(name: &str, value: &serde_yaml::Value) -> Result<Self, String> {
+        let map = value
+            .as_mapping()
+            .ok_or_else(|| format!("x-schedules.{name} must be a mapping"))?;
+        let text = |key: &str| -> Result<Option<String>, String> {
+            match map.get(key) {
+                None => Ok(None),
+                Some(v) => v
+                    .as_str()
+                    .map(|s| Some(s.trim().to_string()).filter(|s| !s.is_empty()))
+                    .ok_or_else(|| format!("x-schedules.{name}.{key} must be text")),
+            }
+        };
+        for key in map.keys().filter_map(|k| k.as_str()) {
+            if !matches!(
+                key,
+                "cron" | "task" | "blueprint" | "profile" | "repository" | "enabled" | "mode"
+            ) {
+                return Err(format!("unknown key x-schedules.{name}.{key}"));
+            }
+        }
+        if text("mode")?.is_some_and(|m| m != "headless") {
+            return Err(format!(
+                "x-schedules.{name}.mode can only be headless: nobody is there to drive a terminal"
+            ));
+        }
+        let cron = text("cron")?.ok_or_else(|| format!("x-schedules.{name} needs a cron"))?;
+        CronExpr::parse(&cron).map_err(|e| format!("x-schedules.{name}: {e}"))?;
+        Ok(Self {
+            name: name.to_string(),
+            cron,
+            task: text("task")?.ok_or_else(|| format!("x-schedules.{name} needs a task"))?,
+            blueprint: text("blueprint")?,
+            profile: text("profile")?,
+            repository: text("repository")?,
+            enabled: match map.get("enabled") {
+                None => true,
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| format!("x-schedules.{name}.enabled must be true or false"))?,
+            },
+        })
+    }
+
+    /// The YAML block written under `x-schedules.<name>` when a schedule is saved to factory.yaml.
+    pub fn to_yaml(&self) -> serde_yaml::Value {
+        let mut map = serde_yaml::Mapping::new();
+        let mut put = |k: &str, v: serde_yaml::Value| {
+            map.insert(serde_yaml::Value::String(k.to_string()), v);
+        };
+        put("cron", self.cron.clone().into());
+        put("task", self.task.clone().into());
+        for (k, v) in [
+            ("blueprint", &self.blueprint),
+            ("profile", &self.profile),
+            ("repository", &self.repository),
+        ] {
+            if let Some(v) = v {
+                put(k, v.clone().into());
+            }
+        }
+        if !self.enabled {
+            put("enabled", false.into());
+        }
+        serde_yaml::Value::Mapping(map)
+    }
+}
+
 /// What happens to the worktree once a run ends.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WorktreeCleanup {
@@ -510,6 +719,14 @@ impl Factory {
             .get("x-run")
             .map(RunEndPolicy::from_yaml)
             .transpose()
+    }
+
+    /// Recurring headless runs declared under `x-schedules`, sorted by name.
+    pub fn schedules(&self) -> Result<Vec<ScheduleSpec>, String> {
+        self.extensions
+            .get("x-schedules")
+            .map(ScheduleSpec::list_from_yaml)
+            .unwrap_or_else(|| Ok(Vec::new()))
     }
 
     /// Optional per-run USD budget cap from `workerDefaults.x-budget-usd` or top-level `x-budget-usd`.
@@ -793,5 +1010,69 @@ mod tests {
             .contains("x-run.cleanup"));
         let unknown: serde_yaml::Value = serde_yaml::from_str("merge: true").unwrap();
         assert!(RunEndPolicy::from_yaml(&unknown).is_err());
+    }
+
+    fn at(s: &str) -> chrono::NaiveDateTime {
+        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()
+    }
+
+    #[test]
+    fn cron_finds_the_next_matching_minute() {
+        let weekly = CronExpr::parse("0 9 * * 1").unwrap();
+        // 2026-12-13 is a Sunday.
+        assert_eq!(
+            weekly.next_after(&at("2026-12-13 10:00")),
+            Some(at("2026-12-14 09:00"))
+        );
+        assert_eq!(
+            weekly.next_after(&at("2026-12-14 09:00")),
+            Some(at("2026-12-21 09:00"))
+        );
+        let every = CronExpr::parse("*/15 8-9 * * *").unwrap();
+        assert_eq!(
+            every.next_after(&at("2026-12-13 08:50")),
+            Some(at("2026-12-13 09:00"))
+        );
+        assert_eq!(
+            every.next_after(&at("2026-12-13 09:45")),
+            Some(at("2026-12-14 08:00"))
+        );
+        // Both day fields restricted: the 1st of the month or any Sunday.
+        let either = CronExpr::parse("0 0 1 * 7").unwrap();
+        assert_eq!(
+            either.next_after(&at("2026-12-01 00:00")),
+            Some(at("2026-12-06 00:00"))
+        );
+        assert_eq!(
+            CronExpr::parse("@monthly")
+                .unwrap()
+                .next_after(&at("2026-12-13 00:00")),
+            Some(at("2027-01-01 00:00"))
+        );
+        assert!(CronExpr::parse("61 * * * *").is_err());
+        assert!(CronExpr::parse("* * *").is_err());
+    }
+
+    #[test]
+    fn schedules_read_x_schedules_and_round_trip() {
+        let yaml: serde_yaml::Value = serde_yaml::from_str(
+            "cron: '0 9 * * 1'\ntask: Update deps\nprofile: claude\nenabled: false",
+        )
+        .unwrap();
+        let spec = ScheduleSpec::from_yaml("deps", &yaml).unwrap();
+        assert_eq!(spec.cron, "0 9 * * 1");
+        assert_eq!(spec.profile.as_deref(), Some("claude"));
+        assert!(!spec.enabled);
+        assert_eq!(
+            ScheduleSpec::from_yaml("deps", &spec.to_yaml()).unwrap(),
+            spec
+        );
+
+        let interactive: serde_yaml::Value =
+            serde_yaml::from_str("cron: '@daily'\ntask: x\nmode: interactive").unwrap();
+        assert!(ScheduleSpec::from_yaml("d", &interactive).is_err());
+        let bad_cron: serde_yaml::Value =
+            serde_yaml::from_str("cron: 'every monday'\ntask: x").unwrap();
+        assert!(ScheduleSpec::from_yaml("d", &bad_cron).is_err());
     }
 }

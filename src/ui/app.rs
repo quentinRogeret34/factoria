@@ -11,11 +11,14 @@ use uuid::Uuid;
 use crate::bench;
 use crate::db::{
     default_cache_dir, now_iso, BenchResultRecord, Database, FactoryRecord, GateRecord,
-    ImproveProposalRecord, NewRun, RunPatch, RunRecord, ScoreRecord, StageEventRecord,
+    ImproveProposalRecord, LocalScheduleRecord, NewRun, RunPatch, RunRecord, ScheduleStateRecord,
+    ScoreRecord, StageEventRecord,
 };
 use crate::harness;
 use crate::improve::{self, LowScoreRunInput};
-use crate::ofs::{self, BlueprintConfig, Factory, RunEndPolicy, StageConfig};
+use crate::ofs::{
+    self, BlueprintConfig, CronExpr, Factory, RunEndPolicy, ScheduleSpec, StageConfig,
+};
 use crate::protocol;
 use crate::pty::TerminalManager;
 use crate::runner::{self, GatePolicy};
@@ -27,6 +30,7 @@ use crate::ui::{desktop, github, i18n, theme, views, AppLaunchConfig};
 const REFRESH_INTERVAL: Duration = Duration::from_millis(300);
 const HEALTH_CHECK_INTERVAL: Duration = Duration::from_millis(1500);
 const PTY_REPAINT_INTERVAL: Duration = Duration::from_millis(50);
+const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
@@ -41,6 +45,7 @@ pub enum NavTab {
     GitHub,
     Editor,
     Run,
+    Scheduler,
 }
 
 /// In-app update: found, being installed, or installed and waiting for a restart.
@@ -350,6 +355,11 @@ pub struct LocalFactoryApp {
     pub plans_follow: bool,
     pub run_hub_tab: RunHubTab,
     pub sessions_history: bool,
+    pub local_schedules: Vec<LocalScheduleRecord>,
+    pub schedule_state: Vec<ScheduleStateRecord>,
+    /// The local schedule being created or edited, and its name before the edit.
+    pub schedule_draft: Option<(LocalScheduleRecord, Option<String>)>,
+    schedule_checked: Option<Instant>,
     pub history_selected: HashSet<String>,
     pub history_confirm_delete: Option<Vec<String>>,
     pub history_delete_worktrees: bool,
@@ -458,6 +468,10 @@ impl LocalFactoryApp {
             plans_follow: false,
             run_hub_tab: RunHubTab::Terminal,
             sessions_history: false,
+            local_schedules: Vec::new(),
+            schedule_state: Vec::new(),
+            schedule_draft: None,
+            schedule_checked: None,
             history_selected: HashSet::new(),
             history_confirm_delete: None,
             history_delete_worktrees: false,
@@ -1783,6 +1797,243 @@ impl LocalFactoryApp {
         self.refresh_from_db();
     }
 
+    pub fn reload_schedules(&mut self) {
+        if let Ok(db) = Database::open(&self.db_path()) {
+            self.local_schedules = db.list_local_schedules().unwrap_or_default();
+            self.schedule_state = db.list_schedule_state().unwrap_or_default();
+        }
+    }
+
+    /// Every schedule of the registered projects: factory.yaml first, then the local ones
+    /// whose name factory.yaml does not already use.
+    pub fn all_schedules(&mut self) -> Vec<ScheduleRow> {
+        let names: Vec<String> = self.factories.iter().map(|f| f.name.clone()).collect();
+        let mut rows = Vec::new();
+        for name in names {
+            let (yaml, error) = match self.load_factory_on_demand(&name).map(Factory::schedules) {
+                Some(Ok(specs)) => (specs, None),
+                Some(Err(e)) => (Vec::new(), Some(e)),
+                None => (Vec::new(), None),
+            };
+            if let Some(e) = error {
+                rows.push(ScheduleRow {
+                    factory: name.clone(),
+                    spec: None,
+                    local: false,
+                    error: Some(e),
+                });
+            }
+            let local: Vec<ScheduleSpec> = self
+                .local_schedules
+                .iter()
+                .filter(|l| l.factory_name == name && !yaml.iter().any(|y| y.name == l.name))
+                .map(LocalScheduleRecord::spec)
+                .collect();
+            rows.extend(yaml.into_iter().map(|spec| ScheduleRow {
+                factory: name.clone(),
+                spec: Some(spec),
+                local: false,
+                error: None,
+            }));
+            rows.extend(local.into_iter().map(|spec| ScheduleRow {
+                factory: name.clone(),
+                spec: Some(spec),
+                local: true,
+                error: None,
+            }));
+        }
+        rows
+    }
+
+    pub fn schedule_state_of(&self, factory: &str, name: &str) -> Option<&ScheduleStateRecord> {
+        self.schedule_state
+            .iter()
+            .find(|s| s.factory_name == factory && s.name == name)
+    }
+
+    /// Starts every enabled schedule whose next time since its last run has passed. A schedule
+    /// missed while the app was closed runs once, and one seen for the first time starts counting.
+    pub fn run_due_schedules(&mut self) {
+        self.reload_schedules();
+        let now = chrono::Local::now().naive_local();
+        for row in self.all_schedules() {
+            let Some(spec) = row.spec.filter(|s| s.enabled) else {
+                continue;
+            };
+            let Ok(cron) = CronExpr::parse(&spec.cron) else {
+                continue;
+            };
+            let state = self.schedule_state_of(&row.factory, &spec.name).cloned();
+            let last = state
+                .as_ref()
+                .and_then(|s| s.last_run_at.as_deref())
+                .and_then(local_time);
+            let Some(last) = last else {
+                self.record_schedule(&row.factory, &spec.name, None);
+                continue;
+            };
+            let still_running = state
+                .and_then(|s| s.last_run_id)
+                .and_then(|id| {
+                    self.run_by_id(&id)
+                        .map(|r| theme::is_live_status(&r.status))
+                })
+                .unwrap_or(false);
+            if !still_running && cron.next_after(&last).is_some_and(|next| next <= now) {
+                self.launch_schedule(&row.factory, &spec);
+            }
+        }
+    }
+
+    /// Launches a schedule's headless run now, with the factory's own end-of-run steps only.
+    pub fn launch_schedule(&mut self, factory: &str, spec: &ScheduleSpec) {
+        let saved = (
+            self.new_run_blueprint.clone(),
+            self.new_run_repo.clone(),
+            self.new_run_profile.clone(),
+            self.new_run_base.clone(),
+            self.new_run_kind.clone(),
+            self.new_run_branch.clone(),
+            self.new_run_branch_edited,
+            self.new_run_end,
+            self.new_run_task.clone(),
+            self.new_run_open,
+            self.selected_run_id.take(),
+        );
+        self.new_run_blueprint = spec.blueprint.clone().unwrap_or_default();
+        self.new_run_repo = spec.repository.clone().unwrap_or_default();
+        self.new_run_profile = spec
+            .profile
+            .clone()
+            .unwrap_or_else(|| self.settings.default_profile.clone());
+        self.new_run_base.clear();
+        self.new_run_kind = "chore".to_string();
+        self.new_run_branch.clear();
+        self.new_run_branch_edited = false;
+        self.new_run_end = RunEndPolicy::default();
+        self.launch_new_run(factory, &spec.task, RunMode::Headless);
+        let run_id = self.selected_run_id.take();
+        (
+            self.new_run_blueprint,
+            self.new_run_repo,
+            self.new_run_profile,
+            self.new_run_base,
+            self.new_run_kind,
+            self.new_run_branch,
+            self.new_run_branch_edited,
+            self.new_run_end,
+            self.new_run_task,
+            self.new_run_open,
+            self.selected_run_id,
+        ) = saved;
+        self.record_schedule(factory, &spec.name, run_id.as_deref());
+        if run_id.is_some() {
+            desktop::notify(
+                tr("Scheduled run started").to_string(),
+                format!("{} · {}", factory, spec.name),
+            );
+        }
+    }
+
+    fn record_schedule(&mut self, factory: &str, name: &str, run_id: Option<&str>) {
+        if let Ok(db) = Database::open(&self.db_path()) {
+            let _ = db.set_schedule_state(factory, name, &now_iso(), run_id);
+            self.schedule_state = db.list_schedule_state().unwrap_or_default();
+        }
+    }
+
+    /// Saves the schedule draft; a renamed one replaces its old name.
+    pub fn save_schedule_draft(&mut self) {
+        let Some((rec, old_name)) = self.schedule_draft.clone() else {
+            return;
+        };
+        let spec = rec.spec();
+        if let Err(e) = CronExpr::parse(&spec.cron) {
+            self.set_status(e, true);
+            return;
+        }
+        let Ok(db) = Database::open(&self.db_path()) else {
+            return;
+        };
+        if let Some(old) = old_name.filter(|o| *o != rec.name) {
+            let _ = db.delete_local_schedule(&rec.factory_name, &old);
+        }
+        match db.save_local_schedule(&rec) {
+            Ok(()) => {
+                self.schedule_draft = None;
+                self.set_status(trf("Schedule '{}' saved", &[&rec.name]), false);
+            }
+            Err(e) => self.set_status(trf("Failed to save schedule: {}", &[&e]), true),
+        }
+        self.reload_schedules();
+    }
+
+    pub fn delete_local_schedule(&mut self, factory: &str, name: &str) {
+        if let Ok(db) = Database::open(&self.db_path()) {
+            let _ = db.delete_local_schedule(factory, name);
+        }
+        self.reload_schedules();
+    }
+
+    pub fn set_local_schedule_enabled(&mut self, factory: &str, name: &str, enabled: bool) {
+        let Some(mut rec) = self
+            .local_schedules
+            .iter()
+            .find(|l| l.factory_name == factory && l.name == name)
+            .cloned()
+        else {
+            return;
+        };
+        rec.enabled = enabled;
+        if let Ok(db) = Database::open(&self.db_path()) {
+            let _ = db.save_local_schedule(&rec);
+        }
+        self.reload_schedules();
+    }
+
+    /// Moves a local schedule into `x-schedules` of factory.yaml, as text so comments stay.
+    pub fn promote_schedule(&mut self, factory: &str, name: &str) {
+        let Some(rec) = self
+            .local_schedules
+            .iter()
+            .find(|l| l.factory_name == factory && l.name == name)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(path) = self
+            .factories
+            .iter()
+            .find(|f| f.name == factory)
+            .map(|f| Path::new(&f.path).join("factory.yaml"))
+        else {
+            return;
+        };
+        let result = (|| -> Result<()> {
+            let original = std::fs::read_to_string(&path)?;
+            let updated = insert_schedule_yaml(&original, &rec.spec())?;
+            std::fs::write(&path, &updated)?;
+            if let Err(errs) = ofs::load_factory(path.parent().unwrap_or(Path::new("."))) {
+                std::fs::write(&path, &original)?;
+                let joined = errs
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                anyhow::bail!("factory.yaml would not validate: {joined}");
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.delete_local_schedule(factory, name);
+                self.loaded_factories.remove(factory);
+                self.set_status(trf("Schedule '{}' moved to factory.yaml", &[&name]), false);
+            }
+            Err(e) => self.set_status(trf("Failed to update factory.yaml: {}", &[&e]), true),
+        }
+    }
+
     /// Removes ended runs from history, and their worktrees when asked. Live runs are skipped.
     pub fn delete_runs(&mut self, run_ids: &[String], remove_worktrees: bool) {
         let mut deleted = 0usize;
@@ -2601,6 +2852,13 @@ impl eframe::App for LocalFactoryApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.window_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         self.drain_bg_events();
+        if self
+            .schedule_checked
+            .is_none_or(|t| t.elapsed() >= SCHEDULE_CHECK_INTERVAL)
+        {
+            self.schedule_checked = Some(Instant::now());
+            self.run_due_schedules();
+        }
         #[cfg(target_os = "macos")]
         self.sync_menu_bar(ctx);
         if let Ok(mut rid) = self.poll_selected_run.lock() {
@@ -2627,6 +2885,56 @@ impl eframe::App for LocalFactoryApp {
         views::render_toast(ctx, self);
         views::window_resize_edges(ctx);
     }
+}
+
+/// A schedule as listed in the Scheduler, or a factory whose `x-schedules` does not parse.
+#[derive(Debug, Clone)]
+pub struct ScheduleRow {
+    pub factory: String,
+    pub spec: Option<ScheduleSpec>,
+    pub local: bool,
+    pub error: Option<String>,
+}
+
+/// An RFC 3339 time as local wall-clock time, the zone cron expressions are read in.
+pub fn local_time(iso: &str) -> Option<chrono::NaiveDateTime> {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .ok()
+        .map(|t| t.with_timezone(&chrono::Local).naive_local())
+}
+
+/// Adds `x-schedules.<name>` to factory.yaml text: under an existing top-level `x-schedules:`
+/// key, or as a new block at the end.
+fn insert_schedule_yaml(original: &str, spec: &ScheduleSpec) -> Result<String> {
+    let mut entry = serde_yaml::Mapping::new();
+    entry.insert(spec.name.clone().into(), spec.to_yaml());
+    let body = serde_yaml::to_string(&serde_yaml::Value::Mapping(entry))?;
+    let indented: String = body.lines().map(|l| format!("  {l}\n")).collect();
+    let lines: Vec<&str> = original.lines().collect();
+    let key = lines
+        .iter()
+        .position(|l| l.trim_end() == "x-schedules:" && !l.starts_with(' '));
+    Ok(match key {
+        Some(i) => {
+            let end = lines[i + 1..]
+                .iter()
+                .position(|l| !l.trim().is_empty() && !l.starts_with(' ') && !l.starts_with('#'))
+                .map_or(lines.len(), |p| i + 1 + p);
+            let mut out: String = lines[..end].iter().map(|l| format!("{l}\n")).collect();
+            out.push_str(&indented);
+            for l in &lines[end..] {
+                out.push_str(l);
+                out.push('\n');
+            }
+            out
+        }
+        None => {
+            let mut out = original.trim_end().to_string();
+            out.push_str("\n\nx-schedules:\n");
+            out.push_str(&indented);
+            out
+        }
+    })
 }
 
 /// Runs the end-of-run steps and records what they did as a `finish` event on the run.
@@ -2917,6 +3225,32 @@ pub fn ordered_blueprint_stages(bp: &BlueprintConfig) -> Vec<&StageConfig> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn schedule_yaml_goes_under_x_schedules_and_keeps_comments() {
+        let spec = ScheduleSpec {
+            name: "deps".into(),
+            cron: "0 9 * * 1".into(),
+            task: "Update deps".into(),
+            blueprint: None,
+            profile: None,
+            repository: None,
+            enabled: true,
+        };
+        let fresh = insert_schedule_yaml("name: api # main\n", &spec).unwrap();
+        assert_eq!(
+            fresh,
+            "name: api # main\n\nx-schedules:\n  deps:\n    cron: 0 9 * * 1\n    task: Update deps\n"
+        );
+        let existing =
+            "x-schedules:\n  other:\n    cron: '@daily'\n    task: x\n# tail\nname: api\n";
+        let merged = insert_schedule_yaml(existing, &spec).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
+        let specs = ScheduleSpec::list_from_yaml(&parsed["x-schedules"]).unwrap();
+        assert_eq!(specs.len(), 2);
+        assert!(merged.contains("# tail"));
+        assert_eq!(parsed["name"].as_str(), Some("api"));
+    }
+
     use super::*;
     use crate::ofs::{Extensions, Transition};
 

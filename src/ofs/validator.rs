@@ -476,6 +476,26 @@ fn load_and_validate_inner(
         });
     }
 
+    if let Some(raw) = extensions.get("x-schedules") {
+        let known = |b: &str| b == DEFAULT_BLUEPRINT || blueprints.contains_key(b);
+        let problem = match ScheduleSpec::list_from_yaml(raw) {
+            Err(message) => Some(message),
+            Ok(specs) => specs.iter().find_map(|s| {
+                s.blueprint
+                    .as_deref()
+                    .filter(|b| !known(b))
+                    .map(|b| format!("x-schedules.{}: unknown blueprint '{b}'", s.name))
+            }),
+        };
+        if let Some(message) = problem {
+            errors.push(ValidationError {
+                file: factory_rel.clone(),
+                line: factory_idx.key_line_of("x-schedules"),
+                message,
+            });
+        }
+    }
+
     let factory = Factory {
         root: root.to_path_buf(),
         name: factory_name.clone(),
