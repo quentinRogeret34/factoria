@@ -1,6 +1,6 @@
 [package]
 name = "lfactory"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 rust-version = "1.95"
 license = "Apache-2.0"
@@ -49,7 +49,7 @@ eframe = { version = "0.38", default-features = false, features = ["x11", "wayla
 [package.metadata.packager]
 product-name = "Factoria"
 identifier = "ooo.kura.factoria"
-icons = ["assets/logo/factoria.icns"]
+icons = ["assets/logo/factoria.icns", "assets/logo/factoria-icon.png"]
 category = "DeveloperTool"
 before-packaging-command = "cargo build --release"
 out-dir = "./target/release"
