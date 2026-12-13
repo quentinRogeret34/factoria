@@ -57,7 +57,7 @@ palette! {
 }
 
 pub fn status_working() -> Color32 {
-    sky()
+    emerald()
 }
 
 pub fn status_blocked() -> Color32 {
@@ -281,7 +281,7 @@ pub fn series_color(name: &str) -> Color32 {
 
 pub fn status_color(status: &str) -> Color32 {
     match status.to_ascii_lowercase().as_str() {
-        "working" | "running" | "active" => status_working(),
+        "working" | "running" | "active" | "idle" => status_working(),
         "blocked" | "pending" | "revise" => status_blocked(),
         "done" | "approved" | "passed" | "ok" => status_done(),
         "failed" | "error" | "killed" => status_failed(),
@@ -296,7 +296,7 @@ pub fn status_bg_color(status: &str) -> Color32 {
 pub fn is_live_status(status: &str) -> bool {
     matches!(
         status.to_ascii_lowercase().as_str(),
-        "working" | "running" | "active" | "blocked" | "pending"
+        "working" | "running" | "active" | "idle" | "blocked" | "pending"
     )
 }
 
@@ -491,7 +491,7 @@ mod tests {
         assert_eq!(status_color("blocked"), status_blocked());
         assert_eq!(status_color("done"), status_done());
         assert_eq!(status_color("failed"), status_failed());
-        assert_eq!(status_color("idle"), status_idle());
+        assert_eq!(status_color("idle"), status_working());
         assert_eq!(status_color("unknown"), status_idle());
     }
 

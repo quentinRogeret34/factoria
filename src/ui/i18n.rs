@@ -287,7 +287,7 @@ fn translate(s: &str, french: bool) -> &str {
         "blocked" => "bloqué",
         "done" => "terminé",
         "failed" => "échoué",
-        "idle" => "inactif",
+        "idle" => "à votre tour",
         "approved" => "approuvé",
         "revise" => "à reprendre",
         "pending" => "en attente",
