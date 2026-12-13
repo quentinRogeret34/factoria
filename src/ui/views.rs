@@ -80,7 +80,7 @@ pub fn render_sidebar(root: &mut Ui, app: &mut LocalFactoryApp) {
             vec![
                 (NavTab::Blueprint, "workflow", "Plans", None),
                 (NavTab::Editor, "file", "Files", None),
-                (NavTab::GitHub, "github", "GitHub", None),
+                (NavTab::GitHub, "git-branch", "Versioning", None),
             ],
         ),
         (
@@ -6131,7 +6131,7 @@ fn render_run_hub(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         let gates = format!("{} ({})", tr("Gates"), pending.len());
                         let pr_label = pr
                             .map(|n| format!("PR #{n}"))
-                            .unwrap_or_else(|| "GitHub".to_string());
+                            .unwrap_or_else(|| tr("Versioning").to_string());
                         let tabs = [
                             (RunHubTab::Terminal, tr("Terminal").to_string(), None),
                             (RunHubTab::Graph, graph, None),
@@ -9042,8 +9042,16 @@ fn render_github_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     let mut refresh = false;
     ui.horizontal(|ui| {
         match forge {
-            github::Forge::GitHub => page_title(ui, "GitHub", "Pull requests and branch health"),
-            github::Forge::GitLab => page_title(ui, "GitLab", "Merge requests and pipelines"),
+            github::Forge::GitHub => page_title(
+                ui,
+                "Versioning",
+                &format!("{} · GitHub", tr("Pull requests and branch health")),
+            ),
+            github::Forge::GitLab => page_title(
+                ui,
+                "Versioning",
+                &format!("{} · GitLab", tr("Merge requests and pipelines")),
+            ),
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let label = if loading {
@@ -9324,6 +9332,7 @@ fn icon_source(name: &str) -> egui::ImageSource<'static> {
         "rotate-ccw" => egui::include_image!("../../assets/icons/lucide/rotate-ccw.svg"),
         "arrow-up-right" => egui::include_image!("../../assets/icons/lucide/arrow-up-right.svg"),
         "git-compare" => egui::include_image!("../../assets/icons/lucide/git-compare.svg"),
+        "git-branch" => egui::include_image!("../../assets/icons/lucide/git-branch.svg"),
         "calendar-clock" => egui::include_image!("../../assets/icons/lucide/calendar-clock.svg"),
         "chevron-left" => egui::include_image!("../../assets/icons/lucide/chevron-left.svg"),
         "panel-left-close" => {

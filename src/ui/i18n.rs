@@ -620,6 +620,7 @@ fn translate(s: &str, french: bool) -> &str {
         "Failed to update factory.yaml: {}" => "Échec de la mise à jour de factory.yaml : {}",
         "No run yet" => "Aucun run pour l'instant",
         "The runs of this project show up here." => "Les runs de ce projet apparaissent ici.",
+        "Versioning" => "Versionning",
         _ => s,
     }
 }
