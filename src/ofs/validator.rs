@@ -468,6 +468,14 @@ fn load_and_validate_inner(
 
     visited.remove(&canonical_root);
 
+    if let Some(Err(message)) = extensions.get("x-run").map(RunEndPolicy::from_yaml) {
+        errors.push(ValidationError {
+            file: factory_rel.clone(),
+            line: factory_idx.key_line_of("x-run"),
+            message,
+        });
+    }
+
     let factory = Factory {
         root: root.to_path_buf(),
         name: factory_name.clone(),

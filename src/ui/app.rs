@@ -15,7 +15,7 @@ use crate::db::{
 };
 use crate::harness;
 use crate::improve::{self, LowScoreRunInput};
-use crate::ofs::{self, BlueprintConfig, Factory, StageConfig};
+use crate::ofs::{self, BlueprintConfig, Factory, RunEndPolicy, StageConfig};
 use crate::protocol;
 use crate::pty::TerminalManager;
 use crate::runner::{self, GatePolicy};
@@ -282,6 +282,11 @@ pub struct LocalFactoryApp {
     pub new_run_base: String,
     pub new_run_blueprint: String,
     pub new_run_kind: String,
+    /// End-of-run steps picked in the New run dialog, used when the factory has no `x-run`.
+    pub new_run_end: RunEndPolicy,
+    /// End-of-run steps and profile environment of the interactive runs started here,
+    /// applied when their terminal exits cleanly.
+    run_end: HashMap<String, (RunEndPolicy, Vec<(String, String)>)>,
     pub new_run_branch: String,
     /// Set once the branch name is typed by hand; until then it follows the task.
     pub new_run_branch_edited: bool,
@@ -402,6 +407,8 @@ impl LocalFactoryApp {
             new_run_base: String::new(),
             new_run_blueprint: String::new(),
             new_run_kind: "feat".to_string(),
+            new_run_end: RunEndPolicy::default(),
+            run_end: HashMap::new(),
             new_run_branch: String::new(),
             new_run_branch_edited: false,
             editor_root: None,
@@ -1090,6 +1097,25 @@ impl LocalFactoryApp {
                         ..Default::default()
                     },
                 );
+            }
+        }
+        let end = self.run_end.remove(run_id);
+        if let (Some((policy, env)), Some(run), "done") =
+            (end, self.run_by_id(run_id).cloned(), next_status)
+        {
+            if let (Some(wt), Some(branch)) = (run.worktree, run.branch) {
+                let db_path = self.db_path();
+                std::thread::spawn(move || {
+                    finish_run_now(
+                        &db_path,
+                        &run.id,
+                        Path::new(&wt),
+                        &branch,
+                        &run.task,
+                        &policy,
+                        &env,
+                    );
+                });
             }
         }
         self.refresh_from_db();
@@ -1941,6 +1967,15 @@ impl LocalFactoryApp {
             }
         };
 
+        let end_policy = match factory.run_end_policy() {
+            Ok(Some(p)) => p,
+            Ok(None) => self.new_run_end,
+            Err(e) => {
+                self.set_status(e, true);
+                return;
+            }
+        };
+
         let requested_repo = Some(self.new_run_repo.trim()).filter(|s| !s.is_empty());
         let (repo_name, target_repo) = match factory.resolve_repo_path(requested_repo) {
             Ok((name, path)) => (Some(name), path),
@@ -2067,6 +2102,8 @@ impl LocalFactoryApp {
                     &gen_cfg,
                 );
                 let env = self.pty_env(&gen_cfg, &cmd);
+                self.run_end
+                    .insert(run_id.clone(), (end_policy, gen_cfg.env.clone()));
                 match self.terminal_manager.spawn_session(
                     run_id.clone(),
                     &cmd.program,
@@ -2100,6 +2137,7 @@ impl LocalFactoryApp {
                 let rid = run_id.clone();
                 let base_sha = wt_info.base_sha.clone();
                 let wt_path = wt_info.path.clone();
+                let wt_branch = wt_info.branch.clone();
                 std::thread::spawn(move || {
                     let res = runner::run_headless_with_progress(
                         &factory,
@@ -2176,6 +2214,17 @@ impl LocalFactoryApp {
                                 }
                             }
 
+                            if hr.status == "done" {
+                                finish_run_now(
+                                    &db_path,
+                                    &rid,
+                                    &wt_path,
+                                    &wt_branch,
+                                    &task,
+                                    &end_policy,
+                                    &gen_cfg.env,
+                                );
+                            }
                             let _ = tx.send(BgEvent::HeadlessDone {
                                 run_id: rid,
                                 result: Ok(hr.status),
@@ -2577,6 +2626,28 @@ impl eframe::App for LocalFactoryApp {
         views::render_modals(ctx, self);
         views::render_toast(ctx, self);
         views::window_resize_edges(ctx);
+    }
+}
+
+/// Runs the end-of-run steps and records what they did as a `finish` event on the run.
+fn finish_run_now(
+    db_path: &Path,
+    run_id: &str,
+    worktree: &Path,
+    branch: &str,
+    task: &str,
+    policy: &RunEndPolicy,
+    env: &[(String, String)],
+) {
+    if policy.is_noop() {
+        return;
+    }
+    let payload = match runner::finish_run(worktree, branch, task, policy, env) {
+        Ok(done) => json!({ "done": done }),
+        Err(e) => json!({ "error": e.to_string() }),
+    };
+    if let Ok(db) = Database::open(db_path) {
+        let _ = db.add_stage_event(run_id, "end", "finish", &payload);
     }
 }
 

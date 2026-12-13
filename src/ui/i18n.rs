@@ -574,6 +574,18 @@ fn translate(s: &str, french: bool) -> &str {
         "Drop to attach" => "Déposer pour joindre",
         "Attach…" => "Joindre…",
         "Insert file paths, or drop files on the terminal" => "Insère des chemins de fichiers, ou déposez des fichiers sur le terminal",
+        "End of run" => "Fin de run",
+        "commit" => "commit",
+        "push" => "push",
+        "open a pull request" => "ouvrir une pull request",
+        "keep worktree" => "garder le worktree",
+        "remove worktree" => "supprimer le worktree",
+        "remove if clean" => "supprimer s'il est propre",
+        "{} (set by x-run in factory.yaml)" => "{} (défini par x-run dans factory.yaml)",
+        "Commit leftovers" => "Commiter les changements restants",
+        "Push the branch" => "Pousser la branche",
+        "Open a pull request" => "Ouvrir une pull request",
+        "Worktree" => "Worktree",
         _ => s,
     }
 }

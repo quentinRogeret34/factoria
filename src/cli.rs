@@ -754,6 +754,17 @@ fn cmd_run(
                     ..Default::default()
                 },
             )?;
+            let finished = match factory.run_end_policy() {
+                Ok(Some(policy)) if res.status == "done" => {
+                    let outcome =
+                        runner::finish_run(&wt.path, &wt.branch, task, &policy, &gen_cfg.env)
+                            .map(|done| json!({ "done": done }))
+                            .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+                    database.add_stage_event(&run_id, "end", "finish", &outcome)?;
+                    Some(outcome)
+                }
+                _ => None,
+            };
             snapshots::refresh_all(&database, &ui_dir)?;
 
             println!(
@@ -761,6 +772,7 @@ fn cmd_run(
                 serde_json::to_string_pretty(&json!({
                     "run_id": run_id,
                     "status": res.status,
+                    "finish": finished,
                     "worktree": wt.path,
                     "branch": wt.branch,
                     "stages": res.stage_events.len(),

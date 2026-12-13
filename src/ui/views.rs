@@ -9,7 +9,7 @@ use egui::{
 use crate::db::{BenchResultRecord, GateRecord, ImproveProposalRecord, RunRecord, ScoreRecord};
 use crate::harness;
 use crate::improve::{ChangedFileStat, TaskDelta};
-use crate::ofs::{BlueprintConfig, Factory, StageConfig, DEFAULT_BLUEPRINT};
+use crate::ofs::{BlueprintConfig, Factory, StageConfig, WorktreeCleanup, DEFAULT_BLUEPRINT};
 use crate::runner;
 use crate::scorers::Violation;
 use crate::ui::app::{
@@ -2069,6 +2069,53 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                 }
             });
 
+            ui.add_space(10.0);
+            ui.label(theme::muted("End of run"));
+            let factory_policy = app
+                .get_loaded_factory(&app.new_run_factory)
+                .and_then(|f| f.run_end_policy().ok().flatten());
+            match factory_policy {
+                Some(p) => {
+                    let mut steps: Vec<&str> = Vec::new();
+                    if p.commit {
+                        steps.push(tr("commit"));
+                    }
+                    if p.push || p.pr {
+                        steps.push(tr("push"));
+                    }
+                    if p.pr {
+                        steps.push(tr("open a pull request"));
+                    }
+                    steps.push(tr(cleanup_label(p.cleanup)));
+                    ui.label(theme::caption(&trf(
+                        "{} (set by x-run in factory.yaml)",
+                        &[&steps.join(" · ")],
+                    )));
+                }
+                None => {
+                    ui.horizontal_wrapped(|ui| {
+                        let end = &mut app.new_run_end;
+                        ui.checkbox(&mut end.commit, tr("Commit leftovers"));
+                        ui.checkbox(&mut end.push, tr("Push the branch"));
+                        if ui
+                            .checkbox(&mut end.pr, tr("Open a pull request"))
+                            .changed()
+                            && end.pr
+                        {
+                            end.push = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(theme::muted("Worktree"));
+                        for c in WorktreeCleanup::ALL {
+                            if chip(ui, None, cleanup_label(c), app.new_run_end.cleanup == c) {
+                                app.new_run_end.cleanup = c;
+                            }
+                        }
+                    });
+                }
+            }
+
             if !app.settings.profiles.is_empty() {
                 ui.add_space(10.0);
                 ui.label(theme::muted("Agent profile"));
@@ -2109,6 +2156,14 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
         app.launch_new_run(&factory, &task, mode);
     } else if resp.should_close() {
         app.new_run_open = false;
+    }
+}
+
+fn cleanup_label(cleanup: WorktreeCleanup) -> &'static str {
+    match cleanup {
+        WorktreeCleanup::Keep => "keep worktree",
+        WorktreeCleanup::Remove => "remove worktree",
+        WorktreeCleanup::RemoveIfClean => "remove if clean",
     }
 }
 
@@ -5805,10 +5860,46 @@ fn render_run_hub(ui: &mut Ui, app: &mut LocalFactoryApp) {
         }
         RunHubTab::Gates => render_gates_view(ui, app),
         RunHubTab::Scores => render_scores_view(ui, app),
-        RunHubTab::Pr => render_github_view(ui, app),
+        RunHubTab::Pr => {
+            run_finish_card(ui, app, &run);
+            render_github_view(ui, app);
+        }
     }
     ui.ctx()
         .data_mut(|d| d.insert_temp(Id::unique(EMBEDDED), false));
+}
+
+/// What the end-of-run steps did (commit, push, pull request, worktree), when they ran.
+fn run_finish_card(ui: &mut Ui, app: &LocalFactoryApp, run: &RunRecord) {
+    let Some(event) = app
+        .stage_events
+        .get(&run.id)
+        .and_then(|evs| evs.iter().rev().find(|e| e.kind == "finish"))
+    else {
+        return;
+    };
+    let payload: serde_json::Value = serde_json::from_str(&event.payload_json).unwrap_or_default();
+    theme::card_frame()
+        .inner_margin(Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(tr("End of run")).size(13.5));
+            if let Some(err) = payload["error"].as_str() {
+                ui.label(RichText::new(err).size(12.0).color(theme::status_failed()));
+            }
+            for step in payload["done"].as_array().into_iter().flatten() {
+                let text = step.as_str().unwrap_or_default();
+                match text.split_whitespace().find(|w| w.contains("://")) {
+                    Some(url) => {
+                        ui.hyperlink_to(text, url);
+                    }
+                    None => {
+                        ui.label(theme::caption(text));
+                    }
+                }
+            }
+        });
+    ui.add_space(12.0);
 }
 
 fn hub_terminal(ui: &mut Ui, app: &mut LocalFactoryApp, run: &RunRecord) {

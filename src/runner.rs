@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::harness;
-use crate::ofs::{Factory, SkillDoc, StageConfig, StringOrList, WorkerDoc};
+use crate::ofs::{
+    Factory, RunEndPolicy, SkillDoc, StageConfig, StringOrList, WorkerDoc, WorktreeCleanup,
+};
 
 // ---------------------------------------------------------------------------
 // Public data types
@@ -330,6 +332,168 @@ pub fn remove_worktree_dir(worktree_dir: &Path) -> Result<()> {
         .parent()
         .ok_or_else(|| anyhow!("no repository above {}", common.display()))?;
     remove_worktree(repo, worktree_dir)
+}
+
+/// Code host behind a repository's `origin`, which picks the CLI for pull/merge requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forge {
+    GitHub,
+    GitLab,
+}
+
+impl Forge {
+    pub fn cli(self) -> &'static str {
+        match self {
+            Self::GitHub => "gh",
+            Self::GitLab => "glab",
+        }
+    }
+}
+
+/// GitLab when `origin`'s host names it or is `GITLAB_HOST`, GitHub otherwise.
+pub fn detect_forge(repo_dir: &Path, env: &[(String, String)]) -> Forge {
+    let url = Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase())
+        .unwrap_or_default();
+    forge_from_remote(&url, env)
+}
+
+fn forge_from_remote(url: &str, env: &[(String, String)]) -> Forge {
+    let gitlab_host = env
+        .iter()
+        .find(|(k, _)| k == "GITLAB_HOST")
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var("GITLAB_HOST").ok())
+        .map(|h| {
+            h.trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_lowercase()
+        })
+        .filter(|h| !h.is_empty());
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split(['/', ':'])
+        .next()
+        .unwrap_or_default()
+        .rsplit('@')
+        .next()
+        .unwrap_or_default();
+    if host.contains("gitlab") || gitlab_host.is_some_and(|h| h == host) {
+        Forge::GitLab
+    } else {
+        Forge::GitHub
+    }
+}
+
+fn git_in(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .with_context(|| format!("failed to run git {} in {}", args.join(" "), dir.display()))
+}
+
+fn git_ok(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = git_in(dir, args)?;
+    if !out.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Applies `policy` to a finished run's worktree: commit, push, open a pull/merge request and
+/// remove the worktree, in that order. Returns one line per step done; a failing step stops
+/// the ones after it.
+pub fn finish_run(
+    worktree: &Path,
+    branch: &str,
+    task: &str,
+    policy: &RunEndPolicy,
+    env: &[(String, String)],
+) -> Result<Vec<String>> {
+    let mut done = Vec::new();
+    if policy.is_noop() || !worktree.is_dir() {
+        return Ok(done);
+    }
+    if policy.commit {
+        git_ok(worktree, &["add", "-A"])?;
+        let staged = git_in(worktree, &["diff", "--cached", "--quiet"])?;
+        if !staged.status.success() {
+            let title: String = task
+                .lines()
+                .next()
+                .unwrap_or("run")
+                .chars()
+                .take(72)
+                .collect();
+            git_ok(worktree, &["commit", "-m", &format!("factoria: {title}")])?;
+            done.push(format!("committed on {branch}"));
+        }
+    }
+    if policy.push || policy.pr {
+        git_ok(worktree, &["push", "-u", "origin", branch])?;
+        done.push(format!("pushed {branch}"));
+    }
+    if policy.pr {
+        let forge = detect_forge(worktree, env);
+        let args: Vec<&str> = match forge {
+            Forge::GitHub => vec!["pr", "create", "--fill", "--head", branch],
+            Forge::GitLab => vec!["mr", "create", "--fill", "--yes", "--source-branch", branch],
+        };
+        let mut cmd = Command::new(forge.cli());
+        cmd.args(&args).current_dir(worktree);
+        for (k, v) in env {
+            if !v.is_empty() {
+                cmd.env(k, v);
+            }
+        }
+        let out = cmd
+            .output()
+            .with_context(|| format!("failed to run {} (is it installed?)", forge.cli()))?;
+        if !out.status.success() {
+            bail!(
+                "{} {} failed: {}",
+                forge.cli(),
+                args[..2].join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let url = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .rev()
+            .find(|l| l.contains("://"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        done.push(match forge {
+            Forge::GitHub => format!("opened pull request {url}"),
+            Forge::GitLab => format!("opened merge request {url}"),
+        });
+    }
+    let remove = match policy.cleanup {
+        WorktreeCleanup::Keep => false,
+        WorktreeCleanup::Remove => true,
+        WorktreeCleanup::RemoveIfClean => git_ok(worktree, &["status", "--porcelain"])?.is_empty(),
+    };
+    if remove {
+        remove_worktree_dir(worktree)?;
+        done.push("removed the worktree".to_string());
+    }
+    Ok(done)
 }
 
 // ---------------------------------------------------------------------------
@@ -2215,6 +2379,96 @@ fn truncate_for_error(s: &str, max_len: usize) -> String {
         s.to_string()
     } else {
         format!("{}...", &s[..max_len])
+    }
+}
+
+#[cfg(test)]
+mod finish_run_tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn repo_with_worktree() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.email", "t@example.com"]);
+        git(&repo, &["config", "user.name", "t"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("a.txt"), "a").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        let wt = tmp.path().join("wt");
+        create_worktree(&repo, &wt, "feat/x", None).unwrap();
+        (tmp, wt)
+    }
+
+    #[test]
+    fn commits_leftovers_then_removes_a_clean_worktree() {
+        let (tmp, wt) = repo_with_worktree();
+        fs::write(wt.join("b.txt"), "b").unwrap();
+        let policy = RunEndPolicy {
+            commit: true,
+            cleanup: WorktreeCleanup::RemoveIfClean,
+            ..Default::default()
+        };
+        let done = finish_run(&wt, "feat/x", "Add b\nmore", &policy, &[]).unwrap();
+        assert_eq!(done, vec!["committed on feat/x", "removed the worktree"]);
+        assert!(!wt.exists());
+        let log = git_ok(
+            &tmp.path().join("repo"),
+            &["log", "-1", "--format=%s", "feat/x"],
+        )
+        .unwrap();
+        assert_eq!(log, "factoria: Add b");
+    }
+
+    #[test]
+    fn keeps_a_dirty_worktree_when_only_clean_ones_go() {
+        let (_tmp, wt) = repo_with_worktree();
+        fs::write(wt.join("b.txt"), "b").unwrap();
+        let policy = RunEndPolicy {
+            cleanup: WorktreeCleanup::RemoveIfClean,
+            ..Default::default()
+        };
+        assert!(finish_run(&wt, "feat/x", "t", &policy, &[])
+            .unwrap()
+            .is_empty());
+        assert!(wt.exists());
+    }
+
+    #[test]
+    fn forge_follows_the_origin_host() {
+        assert_eq!(
+            forge_from_remote("git@github.com:a/b.git", &[]),
+            Forge::GitHub
+        );
+        assert_eq!(
+            forge_from_remote("https://gitlab.com/a/b.git", &[]),
+            Forge::GitLab
+        );
+        let env = [("GITLAB_HOST".to_string(), "https://git.acme.io".to_string())];
+        assert_eq!(
+            forge_from_remote("ssh://git@git.acme.io/a/b.git", &env),
+            Forge::GitLab
+        );
+        assert_eq!(
+            forge_from_remote("git@git.acme.io:a/b.git", &env),
+            Forge::GitLab
+        );
     }
 }
 

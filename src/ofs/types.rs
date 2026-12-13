@@ -381,6 +381,78 @@ pub struct Factory {
 
 pub const DEFAULT_BLUEPRINT: &str = "default";
 
+/// What happens to the worktree once a run ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WorktreeCleanup {
+    #[default]
+    Keep,
+    Remove,
+    RemoveIfClean,
+}
+
+impl WorktreeCleanup {
+    pub const ALL: [Self; 3] = [Self::Keep, Self::Remove, Self::RemoveIfClean];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::Remove => "remove",
+            Self::RemoveIfClean => "remove-if-clean",
+        }
+    }
+}
+
+/// End-of-run steps, from `x-run` in factory.yaml or chosen when launching a run.
+/// The default keeps everything as the run left it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunEndPolicy {
+    /// Commit what the run left uncommitted on its branch.
+    pub commit: bool,
+    /// Push the branch to `origin`.
+    pub push: bool,
+    /// Open a pull request (GitHub) or merge request (GitLab); implies `push`.
+    pub pr: bool,
+    pub cleanup: WorktreeCleanup,
+}
+
+impl RunEndPolicy {
+    pub fn from_yaml(value: &serde_yaml::Value) -> Result<Self, String> {
+        let map = value
+            .as_mapping()
+            .ok_or_else(|| "x-run must be a mapping".to_string())?;
+        let mut policy = Self::default();
+        for (key, val) in map {
+            let key = key.as_str().unwrap_or_default();
+            let flag = || {
+                val.as_bool()
+                    .ok_or_else(|| format!("x-run.{key} must be true or false"))
+            };
+            match key {
+                "commit" => policy.commit = flag()?,
+                "push" => policy.push = flag()?,
+                "pr" => policy.pr = flag()?,
+                "cleanup" => {
+                    let raw = val.as_str().unwrap_or_default();
+                    policy.cleanup = WorktreeCleanup::ALL
+                        .into_iter()
+                        .find(|c| c.as_str() == raw)
+                        .ok_or_else(|| {
+                            format!(
+                                "x-run.cleanup must be keep, remove or remove-if-clean, not '{raw}'"
+                            )
+                        })?;
+                }
+                other => return Err(format!("unknown key x-run.{other}")),
+            }
+        }
+        Ok(policy)
+    }
+
+    pub fn is_noop(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 impl Factory {
     /// Selectable blueprint names, the default one first.
     pub fn blueprint_names(&self) -> Vec<String> {
@@ -429,6 +501,15 @@ impl Factory {
             .and_then(serde_yaml::Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+    }
+
+    /// What to do with a run's worktree and branch once it ends, from `x-run`.
+    /// `Ok(None)` when the factory leaves it to the person launching the run.
+    pub fn run_end_policy(&self) -> Result<Option<RunEndPolicy>, String> {
+        self.extensions
+            .get("x-run")
+            .map(RunEndPolicy::from_yaml)
+            .transpose()
     }
 
     /// Optional per-run USD budget cap from `workerDefaults.x-budget-usd` or top-level `x-budget-usd`.
@@ -687,4 +768,30 @@ pub struct BenchmarkTask {
     pub starting_repo_refs: Vec<StartingRepoRef>,
     pub reference_ref: Option<String>,
     pub extensions: Extensions,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_end_policy_reads_x_run_and_rejects_unknown_values() {
+        let yaml: serde_yaml::Value =
+            serde_yaml::from_str("commit: true\npr: true\ncleanup: remove-if-clean").unwrap();
+        assert_eq!(
+            RunEndPolicy::from_yaml(&yaml).unwrap(),
+            RunEndPolicy {
+                commit: true,
+                push: false,
+                pr: true,
+                cleanup: WorktreeCleanup::RemoveIfClean,
+            }
+        );
+        let bad: serde_yaml::Value = serde_yaml::from_str("cleanup: later").unwrap();
+        assert!(RunEndPolicy::from_yaml(&bad)
+            .unwrap_err()
+            .contains("x-run.cleanup"));
+        let unknown: serde_yaml::Value = serde_yaml::from_str("merge: true").unwrap();
+        assert!(RunEndPolicy::from_yaml(&unknown).is_err());
+    }
 }
