@@ -513,7 +513,7 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
             let run_id = req_str(params, "run_id")?;
             let summary = params.get("summary").and_then(Value::as_str).unwrap_or("");
 
-            let (run_for_scoring, factory_for_scoring) = {
+            let (run_for_scoring, factory_for_scoring, executed_stages) = {
                 let db = state.db.lock().unwrap();
                 let run = db
                     .get_run(run_id)?
@@ -541,20 +541,41 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
                     "output",
                     &json!({ "complete": true, "summary": summary }),
                 )?;
+                let stages: Vec<String> = db
+                    .list_stage_events(run_id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|e| !e.stage.is_empty() && e.stage != "end")
+                    .map(|e| e.stage)
+                    .collect();
                 state.refresh_snapshots(&db)?;
-                (run, factory_opt)
+                (run, factory_opt, stages)
             };
 
-            // Trigger scorers asynchronously when the run has a real worktree on disk.
+            // Trigger applicable OFS scorers asynchronously when the run has a real worktree on disk.
             if let (Some(wt_str), Some(factory)) = (run_for_scoring.worktree, factory_for_scoring) {
                 let wt_path = PathBuf::from(wt_str);
                 if wt_path.is_dir() && !factory.scorers.is_empty() {
                     let st = Arc::clone(state);
                     let rid = run_id.to_string();
+                    let task_prompt = run_for_scoring.task.clone();
                     let transcript = run_for_scoring.transcript_path.map(PathBuf::from);
                     let base_ref = run_for_scoring
                         .base_sha
                         .unwrap_or_else(|| "HEAD~1".to_string());
+                    let executed_workers: Vec<String> = factory
+                        .blueprint_named(run_for_scoring.blueprint.as_deref())
+                        .map(|bp| {
+                            executed_stages
+                                .iter()
+                                .filter_map(|s| {
+                                    bp.find_stage(s)
+                                        .and_then(|st| st.worker.clone())
+                                        .or_else(|| bp.worker.clone())
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     let settings = crate::ui::settings::Settings::load(&state.data_dir);
                     let resolved = settings.resolve_profile(
                         run_for_scoring.profile.as_deref(),
@@ -563,14 +584,26 @@ async fn dispatch_inner(method: &str, params: &Value, state: &Arc<DaemonState>) 
                     let prof_env = resolved.map(|p| p.env()).unwrap_or_default();
                     let prof_model = resolved.and_then(|p| p.model());
                     tokio::spawn(async move {
+                        let rid_for_ctx = rid.clone();
                         let res = tokio::task::spawn_blocking(move || {
-                            crate::scorers::run_all_scorers_with_profile(
+                            let ctx = crate::scorers::ScoreContext {
+                                executed_stages: (!executed_stages.is_empty())
+                                    .then_some(executed_stages.as_slice()),
+                                executed_workers: (!executed_workers.is_empty())
+                                    .then_some(executed_workers.as_slice()),
+                                task_prompt: Some(&task_prompt),
+                                success_criteria: None,
+                                respect_sampling: true,
+                                run_id: Some(&rid_for_ctx),
+                            };
+                            crate::scorers::run_applicable_scorers(
                                 &factory,
                                 &wt_path,
                                 &base_ref,
                                 transcript.as_deref(),
                                 &prof_env,
                                 prof_model.as_deref(),
+                                &ctx,
                             )
                         })
                         .await;

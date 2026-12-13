@@ -2,7 +2,8 @@ schemaVersion: "0.1"
 name: lamy
 description: Doctrine DBAL to ORM migration factory for Lamy
 x-team: backend
-unknownTopLevelField: should-be-ignored
+codeForges:
+  - github
 repositories:
   - owner: lamy
     name: lamy-bizy

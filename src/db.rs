@@ -223,6 +223,7 @@ impl LocalScheduleRecord {
             profile: self.profile.clone(),
             repository: self.repository.clone(),
             enabled: self.enabled,
+            utc: false,
         }
     }
 }

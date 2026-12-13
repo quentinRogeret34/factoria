@@ -59,9 +59,8 @@ fn lamy_fixture_validates_via_cli_and_preserves_extensions() {
     let factory = load_factory(&fixture).expect("lamy fixture should load cleanly");
     assert_eq!(factory.name, "lamy");
     assert_eq!(factory.schema_version, "0.1");
-    // Unknown key ignored, x-* preserved
+    // x-* extensions preserved
     assert!(factory.extensions.contains_key("x-team"));
-    assert!(!factory.extensions.contains_key("unknownTopLevelField"));
     assert!(factory
         .worker_defaults
         .as_ref()
@@ -91,40 +90,42 @@ fn lamy_fixture_validates_via_cli_and_preserves_extensions() {
 }
 
 #[test]
-fn plan_section_12_shorthand_validates_cleanly() {
+fn rejects_unknown_keys_and_non_ofs_aliases() {
     let tmp = TempDir::new().unwrap();
     write_rel(
         tmp.path(),
         "factory.yaml",
-        r#"version: "0.1"
+        r#"schemaVersion: "0.1"
+name: strict-test
+unknownTopLevelField: should-fail
 repositories:
-  - name: lamy-bizy
-defaults:
-  model: claude-sonnet-4-5
-blueprint:
-  worker: foreman
-  start:
-    to: characterize
-  stages:
-    characterize:
-      worker: implementer
-      prompt: Write tests.
-      to: end
+  - owner: acme
+    name: app
+workerDefaults:
+  model: claude-sonnet-4-6
 "#,
     );
     write_rel(
         tmp.path(),
         "workers/foreman/worker.md",
-        "You are the foreman.\n",
-    );
-    write_rel(
-        tmp.path(),
-        "workers/implementer/worker.md",
-        "You are the implementer.\n",
+        "---\nworkerRole: foreman\nname: forbidden-identity-field\n---\nYou are the foreman.\n",
     );
 
     let report = validate_factory(tmp.path());
-    assert!(report.is_ok(), "unexpected errors: {:?}", report.errors);
+    assert!(!report.is_ok());
+    let rendered: Vec<String> = report.errors.iter().map(ToString::to_string).collect();
+    assert!(
+        rendered
+            .iter()
+            .any(|e| e.contains("factory.yaml:3:") && e.contains("unknownTopLevelField")),
+        "expected unknownTopLevelField rejection, got: {rendered:#?}"
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|e| e.contains("workers/foreman/worker.md:3:") && e.contains("unknown key 'name'")),
+        "expected worker frontmatter 'name' rejection, got: {rendered:#?}"
+    );
 }
 
 #[test]
@@ -134,21 +135,24 @@ fn reports_exact_file_and_line_for_invalid_references_in_factory_yaml() {
     //  1: schemaVersion: "0.1"
     //  2: name: broken
     //  3: repositories:
-    //  4:   - name: repo-a
-    //  5: blueprint:
-    //  6:   worker: foreman
-    //  7:   start:
-    //  8:     to: nonexistent_start
-    //  9:   stages:
-    // 10:     step_one:
-    // 11:       worker: ghost_worker
-    // 12:       prompt: Do work.
-    // 13:       gates:
-    // 14:         bad_gate:
-    // 15:           when: always
-    // 16:       to:
-    // 17:         - stage: missing_next
-    // 18:           when: done
+    //  4:   - owner: acme
+    //  5:     name: repo-a
+    //  6: workerDefaults:
+    //  7:   model: claude-sonnet-4-6
+    //  8: blueprint:
+    //  9:   worker: foreman
+    // 10:   start:
+    // 11:     to: nonexistent_start
+    // 12:   stages:
+    // 13:     step_one:
+    // 14:       worker: ghost_worker
+    // 15:       prompt: Do work.
+    // 16:       gates:
+    // 17:         bad_gate:
+    // 18:           when: always
+    // 19:       to:
+    // 20:         - stage: missing_next
+    // 21:           when: done
     write_rel(
         tmp.path(),
         "factory.yaml",
@@ -156,7 +160,10 @@ fn reports_exact_file_and_line_for_invalid_references_in_factory_yaml() {
 schemaVersion: \"0.1\"
 name: broken
 repositories:
-  - name: repo-a
+  - owner: acme
+    name: repo-a
+workerDefaults:
+  model: claude-sonnet-4-6
 blueprint:
   worker: foreman
   start:
@@ -176,7 +183,7 @@ blueprint:
     write_rel(
         tmp.path(),
         "workers/foreman/worker.md",
-        "You are the foreman.\n",
+        "---\nworkerRole: foreman\n---\nYou are the foreman.\n",
     );
     write_rel(
         tmp.path(),
@@ -194,24 +201,24 @@ repositories:
     let has = |needle: &str| rendered.iter().any(|e| e.contains(needle));
 
     assert!(
-        has("factory.yaml:4:") && has("repo-a"),
-        "expected missing repo error at factory.yaml:4, got: {rendered:#?}"
+        has("factory.yaml:5:") && has("repo-a"),
+        "expected missing repo error at factory.yaml:5, got: {rendered:#?}"
     );
     assert!(
-        has("factory.yaml:8:") && has("nonexistent_start"),
-        "expected unknown start stage at factory.yaml:8, got: {rendered:#?}"
+        has("factory.yaml:11:") && has("nonexistent_start"),
+        "expected unknown start stage at factory.yaml:11, got: {rendered:#?}"
     );
     assert!(
-        has("factory.yaml:11:") && has("ghost_worker"),
-        "expected unknown worker at factory.yaml:11, got: {rendered:#?}"
+        has("factory.yaml:14:") && has("ghost_worker"),
+        "expected unknown worker at factory.yaml:14, got: {rendered:#?}"
     );
     assert!(
-        has("factory.yaml:14:") && has("bad_gate"),
-        "expected malformed gate at factory.yaml:14, got: {rendered:#?}"
+        has("factory.yaml:17:") && has("bad_gate"),
+        "expected malformed gate at factory.yaml:17, got: {rendered:#?}"
     );
     assert!(
-        has("factory.yaml:17:") && has("missing_next"),
-        "expected unknown transition target at factory.yaml:17, got: {rendered:#?}"
+        has("factory.yaml:20:") && has("missing_next"),
+        "expected unknown transition target at factory.yaml:20, got: {rendered:#?}"
     );
     assert!(
         has("targets.local.yaml:2:") && has("wrong-repo"),
@@ -225,7 +232,7 @@ repositories:
         .expect("failed to execute lfactory");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("factory.yaml:11:"), "stderr: {stderr}");
+    assert!(stderr.contains("factory.yaml:14:"), "stderr: {stderr}");
     assert!(stderr.contains("targets.local.yaml:2:"), "stderr: {stderr}");
 }
 
@@ -239,7 +246,10 @@ fn reports_exact_file_and_line_for_frontmatter_and_benchmark_errors() {
 schemaVersion: \"0.1\"
 name: fm-test
 repositories:
-  - name: app
+  - owner: acme
+    name: app
+workerDefaults:
+  model: claude-sonnet-4-6
 blueprint:
   worker: foreman
   start:
@@ -251,14 +261,22 @@ blueprint:
       to: end
 ",
     );
-    write_rel(tmp.path(), "workers/foreman/worker.md", "Foreman prompt.\n");
+    write_rel(
+        tmp.path(),
+        "workers/foreman/worker.md",
+        "---\nworkerRole: foreman\n---\nForeman prompt.\n",
+    );
     // Line 1: ---
     // Line 2: name: bad-scorer
     // Line 3: passingScore: 1.5
     // Line 4: workers:
     // Line 5:   - nope
-    // Line 6: ---
-    // Line 7: Rubric body.
+    // Line 6: labels:
+    // Line 7:   - value: pass
+    // Line 8:     score: 1.0
+    // Line 9:   - value: fail
+    // Line 10:     score: 0.0
+    // Line 11: ---
     write_rel(
         tmp.path(),
         "scorers/bad/scorer.md",
@@ -268,57 +286,49 @@ name: bad-scorer
 passingScore: 1.5
 workers:
   - nope
+labels:
+  - value: pass
+    score: 1.0
+  - value: fail
+    score: 0.0
 ---
 Rubric body.
 ",
     );
     // Line 1: name: suite-1
-    // Line 2: x-gate-policy: maybe
-    // Line 3: scorers:
-    // Line 4:   - missing-scorer
-    // Line 5: tasks:
-    // Line 6:   - missing-task
+    // Line 2: scopeMode: task
+    // Line 3: x-gate-policy: maybe
+    // Line 4: x-scorers:
+    // Line 5:   - missing-scorer
+    // Line 6: tasks:
+    // Line 7:   - missing-task
     write_rel(
         tmp.path(),
         "benchmarks/s1/suite.yaml",
         "\
 name: suite-1
+scopeMode: task
 x-gate-policy: maybe
-scorers:
+x-scorers:
   - missing-scorer
 tasks:
   - missing-task
 ",
     );
-    // Line 1: repository: unknown-repo
-    // Line 2: base_sha: abc
-    // Line 3: prompt: Do thing
+    // Line 1: title: Bad Task
+    // Line 2: prompt: Do thing
+    // Line 3: successCriteria: Done
+    // Line 4: startingRepoRefs:
+    // Line 5:   - github.com:acme/unknown-repo@0123456789abcdef0123456789abcdef01234567
     write_rel(
         tmp.path(),
         "benchmarks/s1/tasks/t1.yaml",
         "\
-repository: unknown-repo
-base_sha: abc
+title: Bad Task
 prompt: Do thing
-",
-    );
-    // Standalone stage file with invalid transition on line 4
-    // Line 1: ---
-    // Line 2: worker: foreman
-    // Line 3: to:
-    // Line 4:   - stage: ghost_stage
-    // Line 5: ---
-    // Line 6: Extra stage body.
-    write_rel(
-        tmp.path(),
-        "stages/extra.md",
-        "\
----
-worker: foreman
-to:
-  - stage: ghost_stage
----
-Extra stage body.
+successCriteria: Done
+startingRepoRefs:
+  - github.com:acme/unknown-repo@0123456789abcdef0123456789abcdef01234567
 ",
     );
 
@@ -336,24 +346,311 @@ Extra stage body.
         "got: {rendered:#?}"
     );
     assert!(
-        has("benchmarks/s1/suite.yaml:2:") && has("x-gate-policy"),
+        has("benchmarks/s1/suite.yaml:3:") && has("x-gate-policy"),
         "got: {rendered:#?}"
     );
     assert!(
-        has("benchmarks/s1/suite.yaml:4:") && has("missing-scorer"),
+        has("benchmarks/s1/suite.yaml:5:") && has("missing-scorer"),
         "got: {rendered:#?}"
     );
     assert!(
-        has("benchmarks/s1/suite.yaml:6:") && has("missing-task"),
+        has("benchmarks/s1/suite.yaml:7:") && has("missing-task"),
         "got: {rendered:#?}"
     );
     assert!(
-        has("benchmarks/s1/tasks/t1.yaml:1:") && has("unknown-repo"),
-        "got: {rendered:#?}"
+        has("tasks/t1.yaml") && has("not listed in suite.yaml"),
+        "expected task bijection error, got: {rendered:#?}"
     );
     assert!(
-        has("stages/extra.md:4:") && has("ghost_stage"),
+        has("benchmarks/s1/tasks/t1.yaml:5:") && has("unknown-repo"),
         "got: {rendered:#?}"
+    );
+}
+
+#[test]
+fn validates_full_ofs_v0_1_features_automations_runners_webhooks_mcp_and_harness_objects() {
+    let tmp = TempDir::new().unwrap();
+    write_rel(
+        tmp.path(),
+        "factory.yaml",
+        r#"schemaVersion: "0.1"
+name: acme-engineering
+description: Full OFS v0.1 showcase factory.
+codeForges:
+  - github
+repositories:
+  - owner: acme-eng
+    name: storefront
+  - owner: acme-eng
+    name: payments-api
+    deferred: true
+secrets:
+  - NPM_READ_TOKEN
+  - SENTRY_AUTH_TOKEN
+mcpServers:
+  linear:
+    url: https://mcp.linear.app/sse
+  sentry:
+    command: npx
+    args: ["-y", "@sentry/mcp-server"]
+    env:
+      SENTRY_AUTH_TOKEN: "${SENTRY_AUTH_TOKEN}"
+integrations:
+  - type: slack
+  - type: linear
+workerDefaults:
+  harness:
+    type: claude-code
+    model: claude-sonnet-4-6
+    reasoningLevel: high
+    auth:
+      source: environment
+  runner: linux-standard
+  secrets:
+    - NPM_READ_TOKEN
+scorerDefaults:
+  model: claude-haiku-4-5
+  runner: linux-standard
+blueprint:
+  worker: foreman
+  start:
+    to: triage
+  stages:
+    triage:
+      worker: foreman
+      prompt: Assess scope.
+      to:
+        - stage: impl_scope
+          when: Code change needed.
+        - stage: end
+          when: Simple question answered.
+    impl_scope:
+      worker: implementer
+      start:
+        to: code
+      stages:
+        code:
+          worker: implementer
+          prompt: Implement fix.
+          to: end
+      to: end
+"#,
+    );
+    write_rel(
+        tmp.path(),
+        "runners/linux-standard.yaml",
+        r#"description: Standard Linux sandbox
+instanceShape:
+  vcpus: 4
+  memoryGb: 8
+platform:
+  os: linux
+  arch: x86_64
+  linux:
+    dockerImage: ubuntu:24.04
+"#,
+    );
+    write_rel(
+        tmp.path(),
+        "webhooks/sentry-alerts.yaml",
+        r#"authMode: signature
+signatureScheme: sentry
+secretName: SENTRY_WEBHOOK_SECRET
+deliveryIdHeader: Sentry-Hook-Resource
+enabled: true
+"#,
+    );
+    write_rel(
+        tmp.path(),
+        "workers/foreman/worker.md",
+        r#"---
+workerRole: foreman
+description: Orchestrates factory tasks.
+---
+Route work through the blueprint.
+"#,
+    );
+    write_rel(
+        tmp.path(),
+        "workers/implementer/worker.md",
+        r#"---
+workerRole: implement
+description: Implements changes.
+requiredRepos:
+  - owner: acme-eng
+    name: payments-api
+harness:
+  reasoningLevel: null
+---
+Implement cleanly with tests.
+"#,
+    );
+    write_rel(
+        tmp.path(),
+        "automations/daily-digest/automation.md",
+        r#"---
+displayName: Daily Sentry Digest
+enabled: true
+triggers:
+  - provider: schedule
+    event: cron_fired
+    schedule:
+      cron: "0 9 * * *"
+---
+Compile a daily summary of new Sentry issues.
+"#,
+    );
+    write_rel(
+        tmp.path(),
+        "scorers/code-quality/scorer.md",
+        r#"---
+name: Code Quality
+stages:
+  - code
+labels:
+  - value: approve
+    score: 1.0
+  - value: block
+    score: 0.0
+passingScore: 0.8
+samplingRate: 100
+---
+Verify diff quality and passing tests.
+"#,
+    );
+    write_rel(
+        tmp.path(),
+        "benchmarks/regression/suite.yaml",
+        r#"name: Regression Suite
+scopeMode: task
+correctnessScorer:
+  model: claude-haiku-4-5
+  runner: linux-standard
+configurations:
+  - name: sonnet
+    workers:
+      - worker: implementer
+        model: claude-sonnet-4-6
+  - name: codex
+    workers:
+      - worker: implementer
+        harness:
+          type: codex
+          model: gpt-5-codex
+tasks:
+  - fix-checkout
+"#,
+    );
+    write_rel(
+        tmp.path(),
+        "benchmarks/regression/tasks/fix-checkout.yaml",
+        r#"title: Fix checkout tax rounding
+prompt: Fix tax rounding in checkout total calculation.
+successCriteria: Rounding matches banker's rounding with unit test coverage.
+startingRepoRefs:
+  - codeForge: github
+    owner: acme-eng
+    repo: storefront
+    ref: 4b825dc642cb6eb9a060e54bf8d69288fbee4904
+"#,
+    );
+
+    let report = validate_factory(tmp.path());
+    assert!(report.is_ok(), "unexpected errors: {:#?}", report.errors);
+    assert_eq!(report.summary.automations, 1);
+    assert_eq!(report.summary.runners, 1);
+    assert_eq!(report.summary.webhooks, 1);
+    assert_eq!(report.summary.stages, 3);
+
+    let factory = load_factory(tmp.path()).unwrap();
+    let schedules = factory.schedules().unwrap();
+    assert_eq!(schedules.len(), 1);
+    assert_eq!(schedules[0].name, "daily-digest");
+    assert!(schedules[0].utc);
+    assert_eq!(factory.effective_mcp_servers(None).len(), 2);
+}
+
+#[test]
+fn enforces_foreman_uniqueness_scorer_thresholds_and_blueprint_reachability() {
+    let tmp = TempDir::new().unwrap();
+    write_rel(
+        tmp.path(),
+        "factory.yaml",
+        r#"schemaVersion: "0.1"
+name: bad-invariants
+repositories:
+  - owner: acme
+    name: app
+workerDefaults:
+  model: claude-sonnet-4-6
+blueprint:
+  worker: foreman
+  start:
+    to: loop_a
+  stages:
+    loop_a:
+      worker: foreman
+      prompt: Infinite loop.
+      to: loop_a
+"#,
+    );
+    write_rel(
+        tmp.path(),
+        "workers/foreman/worker.md",
+        "---\nworkerRole: foreman\n---\nForeman 1.\n",
+    );
+    write_rel(
+        tmp.path(),
+        "workers/foreman2/worker.md",
+        "---\nworkerRole: foreman\n---\nForeman 2.\n",
+    );
+    write_rel(
+        tmp.path(),
+        "scorers/bad-threshold/scorer.md",
+        r#"---
+name: All Passing Labels
+scopeMode: task
+passingScore: 0.5
+labels:
+  - value: good
+    score: 0.8
+  - value: great
+    score: 1.0
+---
+Missing a failing label below passingScore.
+"#,
+    );
+    write_rel(
+        tmp.path(),
+        "webhooks/bad-hook.yaml",
+        r#"authMode: signature
+secretName: MY_SECRET
+deliveryIdHeader: Authorization
+"#,
+    );
+
+    let report = validate_factory(tmp.path());
+    assert!(!report.is_ok());
+    let msgs: Vec<String> = report.errors.iter().map(ToString::to_string).collect();
+    assert!(
+        msgs.iter().any(|m| m.contains("multiple foreman")),
+        "expected multiple foreman error: {msgs:#?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m.contains("not reachable")),
+        "expected unreachable end error: {msgs:#?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m.contains("score < passingScore")),
+        "expected missing failing label error: {msgs:#?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m.contains("signatureScheme")),
+        "expected missing signatureScheme error: {msgs:#?}"
+    );
+    assert!(
+        msgs.iter().any(|m| m.contains("credential-bearing header")),
+        "expected credential header error: {msgs:#?}"
     );
 }
 
@@ -389,13 +686,17 @@ fn x_blueprints_load_and_keep_their_stage_files() {
         r#"schemaVersion: "0.1"
 name: multi
 repositories:
-  - repo
+  - owner: acme
+    name: repo
+workerDefaults:
+  model: claude-sonnet-4-6
 blueprint:
   worker: foreman
   start:
     to: migrate
   stages:
     migrate:
+      worker: foreman
       prompt: Migrate.
       to: end
 x-blueprints:
@@ -405,6 +706,7 @@ x-blueprints:
       to: extract
     stages:
       extract:
+        worker: foreman
         prompt:
           file: stages/extract.md
         to: end

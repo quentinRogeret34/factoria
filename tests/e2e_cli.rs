@@ -118,7 +118,8 @@ fn e2e_cli_run_score_bench_and_improve_update_snapshots_and_keep_client_repo_cle
         r#"schemaVersion: "0.1"
 name: lamy
 repositories:
-  - name: client-repo
+  - owner: lamy
+    name: client-repo
 workerDefaults:
   model: claude-sonnet-4-5
 blueprint:
@@ -158,20 +159,20 @@ blueprint:
     );
     write_file(
         &factory_repo.join("scorers/conventions/scorer.md"),
-        "---\nname: conventions\npassingScore: 0.8\n---\nCheck conventions.\n",
+        "---\nname: conventions\nscopeMode: task\npassingScore: 0.8\nlabels:\n  - value: pass\n    score: 1.0\n  - value: fail\n    score: 0.0\n---\nCheck conventions.\n",
     );
     write_file(
         &factory_repo.join("scorers/iso-behavior/scorer.md"),
-        "---\nname: iso-behavior\nx-command: \"echo '{\\\"score\\\": 1, \\\"max\\\": 1, \\\"rationale\\\": \\\"ok\\\", \\\"violations\\\": []}'\"\n---\nCheck tests.\n",
+        "---\nname: iso-behavior\nscopeMode: task\npassingScore: 1.0\nlabels:\n  - value: pass\n    score: 1.0\n  - value: fail\n    score: 0.0\nx-command: \"echo '{\\\"score\\\": 1, \\\"max\\\": 1, \\\"rationale\\\": \\\"ok\\\", \\\"violations\\\": []}'\"\n---\nCheck tests.\n",
     );
     write_file(
         &factory_repo.join("benchmarks/sql-refacto/suite.yaml"),
-        "name: sql-refacto\nx-gate-policy: approve\nscorers:\n  - conventions\n  - iso-behavior\ntasks:\n  - billing-repo\n",
+        "name: sql-refacto\nscopeMode: task\nx-gate-policy: approve\nx-scorers:\n  - conventions\n  - iso-behavior\ntasks:\n  - billing-repo\n",
     );
     write_file(
         &factory_repo.join("benchmarks/sql-refacto/tasks/billing-repo.yaml"),
         &format!(
-            "title: Billing Repo\nrepository: client-repo\nbase_sha: {base_sha}\nprompt: Migrate billing.\n"
+            "title: Billing Repo\nprompt: Migrate billing.\nsuccessCriteria: Billing repository migrated with green tests.\nstartingRepoRefs:\n  - github.com:lamy/client-repo@{base_sha}\n"
         ),
     );
     write_file(&factory_repo.join(".gitignore"), "targets.local.yaml\n");

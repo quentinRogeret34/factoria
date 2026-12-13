@@ -505,7 +505,10 @@ fn run_branch_uses_prefix_and_default_branch() {
     let (_tmp, repo) = init_temp_git_repo();
     run_git(&repo, &["branch", "staging"]);
     let mut factory = load_factory(&fixture_lamy_dir()).expect("load fixture");
-    factory.repositories[0].default_branch = Some("staging".to_string());
+    factory.repositories[0].extensions.insert(
+        "x-default-branch".to_string(),
+        serde_yaml::Value::String("staging".to_string()),
+    );
     let run_id = "abcdef12-0000";
 
     let (branch, base) = run_branch(&factory, &repo, "Migrate City!", run_id, None, "feat", None);

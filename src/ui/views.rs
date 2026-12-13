@@ -3624,8 +3624,8 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                 ui.label(theme::caption(&meta.join(" · ")));
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if !live && ui.add(theme::ghost_button("Delete")).clicked() {
-                                    app.history_confirm_delete = Some(vec![run.id.clone()]);
+                                if ui.add(theme::ghost_button("Open")).clicked() {
+                                    open = Some(run.id.clone());
                                 }
                                 let resumable = !live
                                     && run.mode == "interactive"
@@ -3633,11 +3633,13 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                         .worktree
                                         .as_deref()
                                         .is_some_and(|w| Path::new(w).is_dir());
-                                if resumable && ui.add(theme::ghost_button("Resume")).clicked() {
+                                if resumable
+                                    && ui.add(icon_button("play", "Resume", false)).clicked()
+                                {
                                     resume = Some(run.id.clone());
                                 }
-                                if ui.add(theme::ghost_button("Open")).clicked() {
-                                    open = Some(run.id.clone());
+                                if !live && ui.add(theme::ghost_button("Delete")).clicked() {
+                                    app.history_confirm_delete = Some(vec![run.id.clone()]);
                                 }
                             });
                         });
@@ -3803,13 +3805,30 @@ fn render_scheduler_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                     }
                                 });
                                 ui.label(theme::caption(&truncate(&spec.task, 110)));
-                                let mut meta = vec![spec.cron.clone()];
+                                let mut meta = vec![if spec.utc {
+                                    format!("{} UTC", spec.cron)
+                                } else {
+                                    spec.cron.clone()
+                                }];
+                                let ref_now = if spec.utc {
+                                    chrono::Utc::now().naive_utc()
+                                } else {
+                                    now
+                                };
                                 if let Some(next) = CronExpr::parse(&spec.cron)
                                     .ok()
-                                    .and_then(|c| c.next_after(&now))
+                                    .and_then(|c| c.next_after(&ref_now))
                                     .filter(|_| spec.enabled)
                                 {
-                                    meta.push(trf("next {}", &[&next.format("%a %d %b %H:%M")]));
+                                    let display_next = if spec.utc {
+                                        next.and_utc().with_timezone(&chrono::Local).naive_local()
+                                    } else {
+                                        next
+                                    };
+                                    meta.push(trf(
+                                        "next {}",
+                                        &[&display_next.format("%a %d %b %H:%M")],
+                                    ));
                                 }
                                 let state = app.schedule_state_of(&row.factory, &spec.name);
                                 match state.and_then(|s| s.last_run_id.clone()) {
@@ -4092,18 +4111,8 @@ fn stage_model_label(stage: &StageConfig, bp: &BlueprintConfig, factory: &Factor
         .model()
         .map(str::to_string)
         .or_else(|| {
-            stage
-                .worker
-                .as_deref()
-                .or(bp.worker.as_deref())
-                .and_then(|w| factory.workers.get(w))
-                .and_then(|w| w.model.clone())
-        })
-        .or_else(|| {
-            factory
-                .worker_defaults
-                .as_ref()
-                .and_then(|d| d.model.clone())
+            let worker = stage.worker.as_deref().or(bp.worker.as_deref());
+            factory.effective_worker_model(worker).map(str::to_string)
         })
         .unwrap_or_else(|| tr("inherited").to_string())
 }
@@ -4633,41 +4642,49 @@ fn mono_badge(ui: &mut Ui, text: &str, color: Color32) {
     p.galley(rect.min + Vec2::new(6.0, 3.0), galley, color);
 }
 
-/// Two-option segmented control; returns the index clicked, if any.
+/// Two-option segmented control laid out left to right; returns the index clicked, if any.
 fn segment(ui: &mut Ui, labels: [&str; 2], active: usize) -> Option<usize> {
     let mut clicked = None;
+    let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
     Frame::new()
         .fill(theme::bg_card())
         .stroke(Stroke::new(1.0_f32, theme::border()))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .inner_margin(Margin::same(2))
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.spacing_mut().interact_size.y = 28.0;
-            ui.spacing_mut().button_padding.y = 0.0;
-            ui.set_height(28.0);
-            for (i, label) in labels.iter().enumerate() {
-                let on = i == active;
-                let b = egui::Button::new(RichText::new(*label).size(12.5).color(if on {
-                    theme::text_primary()
-                } else {
-                    theme::text_secondary()
-                }))
-                .fill(if on {
-                    theme::bg_elevated()
-                } else {
-                    Color32::TRANSPARENT
-                })
-                .stroke(if on {
-                    Stroke::new(1.0_f32, theme::border_control())
-                } else {
-                    Stroke::NONE
-                })
-                .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
-                .min_size(Vec2::new(0.0, 28.0));
-                if ui.add(b).clicked() && !on {
-                    clicked = Some(i);
+            let mut render = |ui: &mut Ui, order: [usize; 2]| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().interact_size.y = 28.0;
+                ui.spacing_mut().button_padding = Vec2::new(12.0, 0.0);
+                ui.set_height(28.0);
+                for i in order {
+                    let on = i == active;
+                    let b = egui::Button::new(RichText::new(labels[i]).size(12.5).color(if on {
+                        theme::text_primary()
+                    } else {
+                        theme::text_secondary()
+                    }))
+                    .fill(if on {
+                        theme::bg_elevated()
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .stroke(if on {
+                        Stroke::new(1.0_f32, theme::border_control())
+                    } else {
+                        Stroke::NONE
+                    })
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                    .min_size(Vec2::new(0.0, 28.0));
+                    if ui.add(b).clicked() && !on {
+                        clicked = Some(i);
+                    }
                 }
+            };
+            if rtl {
+                render(ui, [1, 0]);
+            } else {
+                ui.horizontal(|ui| render(ui, [0, 1]));
             }
         });
     clicked
@@ -4913,10 +4930,10 @@ fn plans_canvas(
             };
             if let Some(i) = segment(
                 ui,
-                [&follow_label, tr("Structure")],
-                if follow { 0 } else { 1 },
+                [tr("Structure"), &follow_label],
+                if follow { 1 } else { 0 },
             ) {
-                app.plans_follow = i == 0;
+                app.plans_follow = i == 1;
                 app.blueprint_stage = None;
             }
         });
@@ -5692,15 +5709,8 @@ fn structure_sections(
             });
         });
         divider(ui);
-        let inherited = worker
-            .and_then(|w| factory.workers.get(w))
-            .and_then(|w| w.model.as_deref())
-            .or_else(|| {
-                factory
-                    .worker_defaults
-                    .as_ref()
-                    .and_then(|d| d.model.as_deref())
-            })
+        let inherited = factory
+            .effective_worker_model(worker)
             .unwrap_or(tr("CLI default"))
             .to_string();
         let current = stage.model().unwrap_or("").to_string();
@@ -5821,10 +5831,10 @@ fn structure_sections(
             section_label(ui, "Inputs / outputs");
             inspector_card(ui, |ui| {
                 ui.label(theme::muted("Input"));
-                ui.label(RichText::new(i.as_vec().join("\n")).size(12.0));
+                ui.label(RichText::new(i).size(12.0));
                 divider(ui);
                 ui.label(theme::muted("Output"));
-                ui.label(RichText::new(o.as_vec().join("\n")).size(12.0));
+                ui.label(RichText::new(o).size(12.0));
             });
         }
         (Some(v), None) | (None, Some(v)) => {
@@ -5837,11 +5847,7 @@ fn structure_sections(
                     "Outputs"
                 },
             );
-            ui.label(
-                RichText::new(v.as_vec().join("\n"))
-                    .size(12.0)
-                    .color(theme::text_secondary()),
-            );
+            ui.label(RichText::new(v).size(12.0).color(theme::text_secondary()));
         }
         (None, None) => {}
     }
@@ -9576,5 +9582,56 @@ mod tests {
     fn mean_handles_empty() {
         assert_eq!(mean(&[]), None);
         assert_eq!(mean(&[0.5, 1.0]), Some(0.75));
+    }
+
+    #[test]
+    fn segment_lays_out_horizontally_in_vertical_and_rtl_layouts() {
+        let ctx = egui::Context::default();
+        let mut vertical_rect = Rect::NOTHING;
+        let mut rtl_rect = Rect::NOTHING;
+        let mut panel_right = 0.0_f32;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    panel_right = ui.max_rect().right();
+                    let r = ui.scope(|ui| {
+                        segment(ui, ["Actives (0)", "Historique (0)"], 1);
+                    });
+                    vertical_rect = r.response.rect;
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let r = ui.scope(|ui| {
+                            segment(ui, ["Structure", "Suivre un run (0)"], 0);
+                        });
+                        rtl_rect = r.response.rect;
+                    });
+                });
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            (vertical_rect.height() - 34.0).abs() <= 1.5,
+            "vertical parent must render segment as single horizontal row, got {vertical_rect:?}"
+        );
+        assert!(
+            vertical_rect.width() > 140.0 && vertical_rect.width() < 260.0,
+            "vertical parent segment must hug both labels horizontally, got {vertical_rect:?}"
+        );
+        assert!(
+            (rtl_rect.height() - 34.0).abs() <= 1.5,
+            "RTL parent must render segment as single horizontal row, got {rtl_rect:?}"
+        );
+        assert!(
+            rtl_rect.width() > 140.0 && rtl_rect.width() < 320.0,
+            "RTL parent segment must hug both labels horizontally, got {rtl_rect:?}"
+        );
+        assert!(
+            (rtl_rect.right() - panel_right).abs() <= 2.0,
+            "RTL parent segment must stay right-aligned near {panel_right}, got {rtl_rect:?}"
+        );
     }
 }

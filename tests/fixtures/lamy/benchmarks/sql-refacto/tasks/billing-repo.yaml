@@ -1,5 +1,6 @@
 title: Migrate BillingRepository from DBAL to ORM
-repository: lamy-bizy
-base_sha: 0123456789abcdef0123456789abcdef01234567
 prompt: Migrate BillingRepository from Doctrine DBAL to Doctrine ORM while keeping iso-behavior.
-reference_ref: refacto/sql-billing
+successCriteria: BillingRepository uses Doctrine ORM cleanly, characterization tests stay green, and PHPStan baseline does not regress.
+startingRepoRefs:
+  - github.com:lamy/lamy-bizy@0123456789abcdef0123456789abcdef01234567
+x-reference-ref: refacto/sql-billing

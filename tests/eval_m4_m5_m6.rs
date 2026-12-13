@@ -162,6 +162,13 @@ blueprint:
         r#"---
 name: Iso-Behavior
 description: Deterministic check that worktree env vars are set
+scopeMode: task
+passingScore: 1.0
+labels:
+  - value: pass
+    score: 1.0
+  - value: fail
+    score: 0.0
 x-command: "if [ -n \"$LFACTORY_WORKTREE\" ] && [ -n \"$LFACTORY_BASE_REF\" ]; then echo '{\"score\": 1.0, \"max\": 1.0, \"rationale\": \"iso-behavior ok\", \"violations\": []}'; else exit 1; fi"
 ---
 Checks iso-behavior deterministically.
@@ -174,6 +181,7 @@ Checks iso-behavior deterministically.
         r#"---
 name: Lamy Conventions
 description: Checks no comments rule
+scopeMode: task
 passingScore: 0.8
 labels:
   - value: fail
@@ -191,8 +199,9 @@ Inspect the diff. Fail if any code comment (`//`) is introduced.
     fs::write(
         dir.join("benchmarks/sql-refacto/suite.yaml"),
         r#"name: SQL Refactoring
+scopeMode: task
 x-gate-policy: approve
-scorers:
+x-scorers:
   - iso-behavior
   - conventions
 tasks:
@@ -205,7 +214,7 @@ tasks:
     fs::write(
         dir.join("benchmarks/sql-refacto/tasks/billing-repo.yaml"),
         format!(
-            "title: Migrate BillingRepository\nrepository: lamy-bizy\nbase_sha: {}\nprompt: Migrate BillingRepository to ORM.\n",
+            "title: Migrate BillingRepository\nprompt: Migrate BillingRepository to ORM.\nsuccessCriteria: BillingRepository is migrated to ORM cleanly.\nstartingRepoRefs:\n  - github.com:lamy/lamy-bizy@{}\n",
             base_sha
         ),
     )
@@ -214,7 +223,7 @@ tasks:
     fs::write(
         dir.join("benchmarks/sql-refacto/tasks/invoice-repo.yaml"),
         format!(
-            "title: Migrate InvoiceRepository\nrepository: lamy-bizy\nbase_sha: {}\nprompt: Migrate InvoiceRepository to ORM.\n",
+            "title: Migrate InvoiceRepository\nprompt: Migrate InvoiceRepository to ORM.\nsuccessCriteria: InvoiceRepository is migrated to ORM cleanly.\nstartingRepoRefs:\n  - github.com:lamy/lamy-bizy@{}\n",
             base_sha
         ),
     )

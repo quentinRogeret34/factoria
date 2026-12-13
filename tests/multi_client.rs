@@ -18,9 +18,11 @@ fn x_extends_inherits_template_and_detects_cycles() {
         tmpl.join("factory.yaml"),
         r#"schemaVersion: "0.1"
 name: base-template
+repositories: []
 workerDefaults:
-  model: claude-sonnet-4-5
-  harness: claude
+  harness:
+    type: claude-code
+    model: claude-sonnet-4-5
   x-budget-usd: 4.5
 x-branch:
   kinds: [feat, fix, refacto]
@@ -39,12 +41,12 @@ blueprint:
     .unwrap();
     fs::write(
         tmpl.join("workers/foreman/worker.md"),
-        "---\nname: foreman\nworkerRole: foreman\n---\nLead the run.\n",
+        "---\nworkerRole: foreman\n---\nLead the run.\n",
     )
     .unwrap();
     fs::write(
         tmpl.join("workers/implementer/worker.md"),
-        "---\nname: implementer\nworkerRole: custom\n---\nImplement changes.\n",
+        "---\nworkerRole: implement\n---\nImplement changes.\n",
     )
     .unwrap();
     fs::write(
@@ -64,10 +66,12 @@ x-client: acme
 x-profile: acme-prod
 x-extends: ../../_templates/base
 repositories:
-  - name: api
-    defaultBranch: develop
-  - name: worker
-    defaultBranch: main
+  - owner: acme
+    name: api
+    x-default-branch: develop
+  - owner: acme
+    name: worker
+    x-default-branch: main
 "#,
     )
     .unwrap();

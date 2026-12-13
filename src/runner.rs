@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::harness;
 use crate::ofs::{
-    Factory, RunEndPolicy, SkillDoc, StageConfig, StringOrList, WorkerDoc, WorktreeCleanup,
+    Factory, McpServerConfig, RunEndPolicy, SkillDoc, StageConfig, WorkerDoc, WorktreeCleanup,
 };
 
 // ---------------------------------------------------------------------------
@@ -371,6 +371,59 @@ impl Forge {
     }
 }
 
+/// Extract `(owner, code_forge)` from `git remote get-url origin` for `repo_dir`, when available.
+pub fn detect_git_repo_meta(repo_dir: &Path) -> (Option<String>, Option<String>) {
+    let url = Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    parse_git_remote_meta(&url)
+}
+
+pub fn parse_git_remote_meta(url: &str) -> (Option<String>, Option<String>) {
+    let trimmed = url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    let (host, path) = if let Some((_, rest)) = trimmed.split_once("://") {
+        let Some((authority, p)) = rest.split_once('/') else {
+            return (None, None);
+        };
+        let host_port = authority.rsplit('@').next().unwrap_or(authority);
+        let host = host_port.split(':').next().unwrap_or(host_port);
+        (host.to_lowercase(), p)
+    } else if let Some((left, p)) = trimmed.split_once(':') {
+        let host = left.rsplit('@').next().unwrap_or(left);
+        (host.to_lowercase(), p)
+    } else {
+        return (None, None);
+    };
+
+    let clean_path = path.trim_start_matches('/').trim_end_matches(".git");
+    let owner = clean_path
+        .rsplit_once('/')
+        .map(|(own, _)| own.to_string())
+        .filter(|s| !s.is_empty());
+
+    let forge = if host.contains("github") {
+        Some("github".to_string())
+    } else if host.contains("gitlab") {
+        Some("gitlab".to_string())
+    } else if host.contains("bitbucket") {
+        Some("bitbucket".to_string())
+    } else if host.contains("dev.azure.com") || host.contains("visualstudio.com") {
+        Some("azure-devops".to_string())
+    } else {
+        None
+    };
+    (owner, forge)
+}
+
 /// GitLab when `origin`'s host names it or is `GITLAB_HOST`, GitHub otherwise.
 pub fn detect_forge(repo_dir: &Path, env: &[(String, String)]) -> Forge {
     let url = Command::new("git")
@@ -565,14 +618,14 @@ pub fn generate_run_config(
         serde_json::to_string_pretty(&manifest)?,
     )?;
 
-    // 2. plugin/skills/<skill>/SKILL.md (factory-level + worker-level skills)
+    // 2. plugin/skills/<skill>/SKILL.md (OFS §4: worker-specific skills take precedence over factory-wide)
     let mut all_skills: BTreeMap<String, &SkillDoc> = BTreeMap::new();
     for (name, skill) in &factory.skills {
         all_skills.insert(name.clone(), skill);
     }
     for worker in factory.workers.values() {
         for (name, skill) in &worker.skills {
-            all_skills.entry(name.clone()).or_insert(skill);
+            all_skills.insert(name.clone(), skill);
         }
     }
     for (skill_name, skill) in all_skills {
@@ -591,30 +644,40 @@ pub fn generate_run_config(
         fs::write(agents_dir.join(format!("{worker_name}.md")), content)?;
     }
 
-    // 4. mcp.json
+    // 4. mcp.json (lfactory runtime server + OFS mcpServers)
     let bin_str = lfactory_bin.to_string_lossy().to_string();
     let mcp_config_path = cache_dir.join("mcp.json");
-    let mcp_json = json!({
-        "mcpServers": {
-            "lfactory": {
-                "type": "stdio",
-                "command": bin_str,
-                "args": ["mcp", "--run", run_id],
-                "timeout": 3600000
-            }
+    let extra_mcp = factory.effective_mcp_servers(None);
+    let mut claude_servers = serde_json::Map::new();
+    let mut gemini_servers = serde_json::Map::new();
+    for (name, cfg) in &extra_mcp {
+        if name == "lfactory" {
+            continue;
         }
-    });
+        claude_servers.insert(name.clone(), mcp_server_to_claude_json(cfg));
+        gemini_servers.insert(name.clone(), mcp_server_to_gemini_json(cfg));
+    }
+    claude_servers.insert(
+        "lfactory".to_string(),
+        json!({
+            "type": "stdio",
+            "command": bin_str,
+            "args": ["mcp", "--run", run_id],
+            "timeout": 3600000
+        }),
+    );
+    gemini_servers.insert(
+        "lfactory".to_string(),
+        json!({
+            "command": bin_str,
+            "args": ["mcp", "--run", run_id],
+            "timeout": 3600000,
+            "trust": true
+        }),
+    );
+    let mcp_json = json!({ "mcpServers": claude_servers });
     fs::write(&mcp_config_path, serde_json::to_string_pretty(&mcp_json)?)?;
-    let gemini_settings = json!({
-        "mcpServers": {
-            "lfactory": {
-                "command": bin_str,
-                "args": ["mcp", "--run", run_id],
-                "timeout": 3600000,
-                "trust": true
-            }
-        }
-    });
+    let gemini_settings = json!({ "mcpServers": gemini_servers });
     fs::write(
         cache_dir.join(GEMINI_SETTINGS_FILE),
         serde_json::to_string_pretty(&gemini_settings)?,
@@ -752,20 +815,9 @@ pub fn apply_env(cmd: &mut Command, config: &GeneratedConfig) {
 }
 
 fn append_worker_policy_args(args: &mut Vec<String>, factory: &Factory, worker_name: Option<&str>) {
-    let worker = resolve_worker(factory, worker_name);
-
-    let model = worker.and_then(|w| w.model.as_deref()).or_else(|| {
-        factory
-            .worker_defaults
-            .as_ref()
-            .and_then(|d| d.model.as_deref())
-    });
-
-    if let Some(m) = model {
-        if !m.trim().is_empty() {
-            args.push("--model".to_string());
-            args.push(m.to_string());
-        }
+    if let Some(m) = factory.effective_worker_model(worker_name) {
+        args.push("--model".to_string());
+        args.push(m.to_string());
     }
 
     if let Some(pm) = permission_mode(factory, worker_name) {
@@ -773,26 +825,59 @@ fn append_worker_policy_args(args: &mut Vec<String>, factory: &Factory, worker_n
         args.push(pm.to_string());
     }
 
-    let allowed_tools = worker
-        .and_then(|w| w.allowed_tools.as_ref().or(w.tools.as_ref()))
-        .or_else(|| {
-            factory
-                .governance
-                .as_ref()
-                .and_then(|g| g.allowed_tools.as_ref())
-        })
-        .or_else(|| {
-            factory
-                .worker_defaults
-                .as_ref()
-                .and_then(|d| d.allowed_tools.as_ref())
-        });
-
-    if let Some(tools) = allowed_tools {
+    if let Some(tools) = allowed_tools(factory, worker_name) {
         if !tools.is_empty() {
             args.push("--allowed-tools".to_string());
             args.push(tools.join(","));
         }
+    }
+}
+
+fn mcp_server_to_claude_json(cfg: &McpServerConfig) -> Value {
+    if let Some(cmd) = &cfg.command {
+        let mut obj = serde_json::Map::new();
+        obj.insert("type".to_string(), json!("stdio"));
+        obj.insert("command".to_string(), json!(cmd));
+        if !cfg.args.is_empty() {
+            obj.insert("args".to_string(), json!(cfg.args));
+        }
+        if !cfg.env.is_empty() {
+            obj.insert("env".to_string(), json!(cfg.env));
+        }
+        Value::Object(obj)
+    } else {
+        let mut obj = serde_json::Map::new();
+        obj.insert("type".to_string(), json!("http"));
+        if let Some(url) = &cfg.url {
+            obj.insert("url".to_string(), json!(url));
+        }
+        if !cfg.headers.is_empty() {
+            obj.insert("headers".to_string(), json!(cfg.headers));
+        }
+        Value::Object(obj)
+    }
+}
+
+fn mcp_server_to_gemini_json(cfg: &McpServerConfig) -> Value {
+    if let Some(cmd) = &cfg.command {
+        let mut obj = serde_json::Map::new();
+        obj.insert("command".to_string(), json!(cmd));
+        if !cfg.args.is_empty() {
+            obj.insert("args".to_string(), json!(cfg.args));
+        }
+        if !cfg.env.is_empty() {
+            obj.insert("env".to_string(), json!(cfg.env));
+        }
+        Value::Object(obj)
+    } else {
+        let mut obj = serde_json::Map::new();
+        if let Some(url) = &cfg.url {
+            obj.insert("httpUrl".to_string(), json!(url));
+        }
+        if !cfg.headers.is_empty() {
+            obj.insert("headers".to_string(), json!(cfg.headers));
+        }
+        Value::Object(obj)
     }
 }
 
@@ -819,16 +904,15 @@ impl AgentHarness {
             .map(str::trim)
             .filter(|v| !v.is_empty() && *v != harness::CLAUDE);
         let raw = profile
-            .or_else(|| resolve_worker(factory, worker_name).and_then(|w| w.harness.as_deref()))
-            .or_else(|| {
-                factory
-                    .worker_defaults
-                    .as_ref()
-                    .and_then(|d| d.harness.as_deref())
-            })
+            .or_else(|| factory.effective_worker_harness_type(worker_name))
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        match raw {
+        Self::from_id(raw)
+    }
+
+    /// Resolve a harness from an explicit identifier (OFS `harness.type` or profile harness).
+    pub fn from_id(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
             None | Some("claude") | Some("claude-code") | Some("claude_code") => Self::ClaudeCode,
             Some("agy") | Some("antigravity") => Self::Antigravity,
             Some("codex") => Self::Codex,
@@ -966,11 +1050,45 @@ pub fn harness_env(harness: &AgentHarness, config: &GeneratedConfig) -> Vec<(Str
         )],
         AgentHarness::OpenCode => {
             let mut content = json!({});
-            if let Some((command, args)) = lfactory_mcp_server(config) {
-                let mut cmd = vec![command];
-                cmd.extend(args);
-                content["mcp"] =
-                    json!({ "lfactory": { "type": "local", "command": cmd, "enabled": true } });
+            let mut mcp_map = serde_json::Map::new();
+            if let Some(raw) = fs::read_to_string(&config.mcp_config)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            {
+                if let Some(servers) = raw.get("mcpServers").and_then(Value::as_object) {
+                    for (name, srv) in servers {
+                        if let Some(command) = srv.get("command").and_then(Value::as_str) {
+                            let mut cmd = vec![command.to_string()];
+                            if let Some(arr) = srv.get("args").and_then(Value::as_array) {
+                                cmd.extend(
+                                    arr.iter().filter_map(|a| a.as_str().map(str::to_string)),
+                                );
+                            }
+                            let mut entry = json!({
+                                "type": "local",
+                                "command": cmd,
+                                "enabled": true
+                            });
+                            if let Some(env) = srv.get("env").filter(|v| v.is_object()) {
+                                entry["environment"] = env.clone();
+                            }
+                            mcp_map.insert(name.clone(), entry);
+                        } else if let Some(url) = srv.get("url").and_then(Value::as_str) {
+                            let mut entry = json!({
+                                "type": "remote",
+                                "url": url,
+                                "enabled": true
+                            });
+                            if let Some(headers) = srv.get("headers").filter(|v| v.is_object()) {
+                                entry["headers"] = headers.clone();
+                            }
+                            mcp_map.insert(name.clone(), entry);
+                        }
+                    }
+                }
+            }
+            if !mcp_map.is_empty() {
+                content["mcp"] = Value::Object(mcp_map);
             }
             if let Some(model) = &config.model {
                 content["model"] = json!(model);
@@ -1280,6 +1398,113 @@ pub fn run_headless_with_progress(
     })
 }
 
+/// Extract the launch profile harness from `env` (`LFACTORY_HARNESS`), falling back to Claude Code.
+pub fn harness_from_env(env: &[(String, String)]) -> AgentHarness {
+    let raw = env
+        .iter()
+        .find(|(k, _)| k == "LFACTORY_HARNESS")
+        .map(|(_, v)| v.as_str());
+    AgentHarness::from_id(raw)
+}
+
+/// Execute a single non-interactive prompt on `harness` in `cwd`, returning the model's output text
+/// (or raw JSON envelope for Claude Code). Uses `harness::program_path` so Finder launches find the CLI.
+pub fn run_harness_prompt(
+    harness: &AgentHarness,
+    prompt: &str,
+    cwd: &Path,
+    model: Option<&str>,
+    env: &[(String, String)],
+    allow_edits: bool,
+) -> Result<String> {
+    let model = model.map(str::trim).filter(|m| !m.is_empty());
+    let mut cmd = Command::new(harness.program());
+    apply_env_pairs(&mut cmd, env);
+    cmd.current_dir(cwd);
+
+    match harness {
+        AgentHarness::Antigravity => {
+            cmd.args(["-p", prompt, "--output-format", "stream-json"]);
+            if let Some(m) = model {
+                cmd.args(["--model", m]);
+            }
+            if allow_edits {
+                cmd.args(["--mode", "accept-edits"]);
+            }
+        }
+        AgentHarness::Codex => {
+            cmd.args(["exec", "--json", "--skip-git-repo-check"]);
+            cmd.args([
+                "--sandbox",
+                if allow_edits {
+                    "workspace-write"
+                } else {
+                    "read-only"
+                },
+            ]);
+            if let Some(m) = model {
+                cmd.args(["-m", m]);
+            }
+            cmd.arg(prompt);
+        }
+        AgentHarness::Gemini => {
+            cmd.args([
+                "-p",
+                prompt,
+                "--output-format",
+                "stream-json",
+                "--skip-trust",
+            ]);
+            if let Some(m) = model {
+                cmd.args(["-m", m]);
+            }
+            if allow_edits {
+                cmd.args(["--approval-mode", "auto_edit"]);
+            }
+        }
+        AgentHarness::OpenCode => {
+            cmd.args(["run", "--format", "json", "--standalone"]);
+            if allow_edits {
+                cmd.arg("--auto");
+            }
+            if let Some(m) = model {
+                cmd.env("OPENCODE_CONFIG_CONTENT", json!({ "model": m }).to_string());
+            }
+            cmd.arg(prompt);
+        }
+        AgentHarness::ClaudeCode | AgentHarness::Custom(_) => {
+            cmd.args(["-p", prompt, "--output-format", "json"]);
+            if let Some(m) = model {
+                cmd.args(["--model", m]);
+            }
+        }
+    }
+
+    let output = cmd
+        .output()
+        .with_context(|| format!("failed to spawn `{}`", harness.program()))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    if !output.status.success() {
+        bail!(
+            "`{}` exited with {}: stderr={}, stdout={}",
+            harness.program(),
+            output.status,
+            stderr.trim(),
+            stdout.trim()
+        );
+    }
+
+    match harness {
+        AgentHarness::Antigravity => Ok(parse_agy_stream_json(&stdout)?.result_text),
+        AgentHarness::Codex => Ok(parse_codex_json(&stdout)?.result_text),
+        AgentHarness::Gemini => Ok(parse_gemini_stream_json(&stdout)?.result_text),
+        AgentHarness::OpenCode => Ok(parse_opencode_json(&stdout)?.result_text),
+        AgentHarness::ClaudeCode | AgentHarness::Custom(_) => Ok(stdout),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -1397,6 +1622,26 @@ fn codex_common_args(
         args.push(format!("mcp_servers.lfactory.args={}", json!(server_args)));
         args.push("-c".to_string());
         args.push("mcp_servers.lfactory.tool_timeout_sec=3600".to_string());
+    }
+    for (name, srv) in factory.effective_mcp_servers(worker_name) {
+        if name == "lfactory"
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            continue;
+        }
+        if let Some(command) = &srv.command {
+            args.push("-c".to_string());
+            args.push(format!("mcp_servers.{name}.command={}", json!(command)));
+            if !srv.args.is_empty() {
+                args.push("-c".to_string());
+                args.push(format!("mcp_servers.{name}.args={}", json!(srv.args)));
+            }
+        } else if let Some(url) = &srv.url {
+            args.push("-c".to_string());
+            args.push(format!("mcp_servers.{name}.url={}", json!(url)));
+        }
     }
     if let Some(model) = &config.model {
         args.push("-m".to_string());
@@ -1528,21 +1773,47 @@ fn append_agy_policy_args(
 
 fn permission_mode<'a>(factory: &'a Factory, worker_name: Option<&str>) -> Option<&'a str> {
     resolve_worker(factory, worker_name)
-        .and_then(|w| w.permission_mode.as_deref())
+        .and_then(WorkerDoc::permission_mode)
         .or_else(|| {
             factory
-                .governance
-                .as_ref()
-                .and_then(|g| g.permission_mode.as_deref())
+                .x_governance()
+                .and_then(|g| g.get("permission_mode").or_else(|| g.get("permissionMode")))
+                .and_then(serde_yaml::Value::as_str)
         })
         .or_else(|| {
             factory
                 .worker_defaults
                 .as_ref()
-                .and_then(|d| d.permission_mode.as_deref())
+                .and_then(crate::ofs::WorkerDefaults::permission_mode)
         })
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+fn allowed_tools(factory: &Factory, worker_name: Option<&str>) -> Option<Vec<String>> {
+    resolve_worker(factory, worker_name)
+        .and_then(WorkerDoc::allowed_tools)
+        .or_else(|| {
+            factory
+                .x_governance()
+                .and_then(|g| g.get("allowed_tools").or_else(|| g.get("allowedTools")))
+                .and_then(serde_yaml::Value::as_sequence)
+                .map(|seq| {
+                    seq.iter()
+                        .filter_map(serde_yaml::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|v| !v.is_empty())
+        })
+        .or_else(|| {
+            factory
+                .worker_defaults
+                .as_ref()
+                .and_then(crate::ofs::WorkerDefaults::allowed_tools)
+        })
 }
 
 fn is_foreman(name: &str, worker: &WorkerDoc) -> bool {
@@ -1732,13 +2003,13 @@ fn build_system_prompt(factory: &Factory, run_id: &str, session_id: &str) -> Res
                 out.push_str(&format!("- Worker: `{w}`\n"));
             }
             if let Some(inputs) = &stage.inputs {
-                out.push_str(&format!("- Inputs: {}\n", format_string_or_list(inputs)));
+                out.push_str(&format!("- Inputs: {inputs}\n"));
             }
             if let Some(prompt) = resolve_stage_prompt(factory, stage)? {
                 out.push_str(&format!("- Instructions: {}\n", prompt.trim()));
             }
             if let Some(outputs) = &stage.outputs {
-                out.push_str(&format!("- Outputs: {}\n", format_string_or_list(outputs)));
+                out.push_str(&format!("- Outputs: {outputs}\n"));
             }
             if !stage.gates.is_empty() {
                 out.push_str("- Gates:\n");
@@ -1802,13 +2073,6 @@ fn resolve_stage_prompt(factory: &Factory, stage: &StageConfig) -> Result<Option
     Ok(None)
 }
 
-fn format_string_or_list(val: &StringOrList) -> String {
-    match val {
-        StringOrList::Single(s) => s.clone(),
-        StringOrList::List(items) => items.join("; "),
-    }
-}
-
 fn build_headless_stage_prompt(
     factory: &Factory,
     run_id: &str,
@@ -1836,16 +2100,13 @@ fn build_headless_stage_prompt(
         prompt.push_str(&format!("{desc}\n\n"));
     }
     if let Some(inputs) = &stage.inputs {
-        prompt.push_str(&format!("Inputs: {}\n", format_string_or_list(inputs)));
+        prompt.push_str(&format!("Inputs: {inputs}\n"));
     }
     if let Some(body) = resolve_stage_prompt(factory, stage)? {
         prompt.push_str(&format!("\n{}\n", body.trim()));
     }
     if let Some(outputs) = &stage.outputs {
-        prompt.push_str(&format!(
-            "\nExpected outputs: {}\n",
-            format_string_or_list(outputs)
-        ));
+        prompt.push_str(&format!("\nExpected outputs: {outputs}\n"));
     }
 
     if !previous_outputs.is_empty() {
@@ -2732,5 +2993,56 @@ mod tests {
             dir.path().to_string_lossy().to_string(),
         )];
         assert_eq!(detect_transcript_path(wt, "sess-42", &env), Some(expected));
+    }
+
+    #[test]
+    fn parse_git_remote_meta_handles_ssh_https_and_nested_groups() {
+        assert_eq!(
+            parse_git_remote_meta("git@github.com:quentinRogeret34/factoria.git"),
+            (Some("quentinRogeret34".into()), Some("github".into()))
+        );
+        assert_eq!(
+            parse_git_remote_meta("https://gitlab.example.com/group/sub/repo.git"),
+            (Some("group/sub".into()), Some("gitlab".into()))
+        );
+        assert_eq!(
+            parse_git_remote_meta("git@projects.dunordausud.net:maeva/ai-assistant.git"),
+            (Some("maeva".into()), None)
+        );
+    }
+
+    #[test]
+    fn generate_run_config_injects_ofs_mcp_servers() {
+        let mut factory = crate::ofs::load_factory(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lamy"),
+        )
+        .unwrap();
+        factory.mcp_servers.insert(
+            "linear".to_string(),
+            McpServerConfig {
+                command: None,
+                args: vec![],
+                env: BTreeMap::new(),
+                url: Some("https://mcp.linear.app/sse".to_string()),
+                headers: BTreeMap::new(),
+                extensions: BTreeMap::new(),
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = generate_run_config(
+            &factory,
+            "run-mcp",
+            "sess-1",
+            Path::new("/bin/lfactory"),
+            dir.path(),
+        )
+        .unwrap();
+        let mcp: Value =
+            serde_json::from_str(&fs::read_to_string(&cfg.mcp_config).unwrap()).unwrap();
+        assert_eq!(
+            mcp["mcpServers"]["linear"]["url"],
+            "https://mcp.linear.app/sse"
+        );
+        assert!(mcp["mcpServers"]["lfactory"]["command"].is_string());
     }
 }

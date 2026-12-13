@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Type alias for preserved local-only `x-*` extensions.
 pub type Extensions = BTreeMap<String, serde_yaml::Value>;
 
-/// Extract only `x-*` keys from a flattened map of extra YAML fields,
-/// silently ignoring all other unknown keys per OFS v0.1 rules.
+/// Extract only `x-*` keys from a flattened map of extra YAML fields.
 pub fn extract_extensions(extra: BTreeMap<String, serde_yaml::Value>) -> Extensions {
     extra
         .into_iter()
@@ -15,36 +14,13 @@ pub fn extract_extensions(extra: BTreeMap<String, serde_yaml::Value>) -> Extensi
         .collect()
 }
 
-/// Helper accepting either a single string or a sequence of strings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum StringOrList {
-    Single(String),
-    List(Vec<String>),
-}
-
-impl StringOrList {
-    pub fn as_vec(&self) -> Vec<&str> {
-        match self {
-            Self::Single(s) => vec![s.as_str()],
-            Self::List(v) => v.iter().map(String::as_str).collect(),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        match self {
-            Self::Single(s) => s.trim().is_empty(),
-            Self::List(v) => v.is_empty() || v.iter().all(|s| s.trim().is_empty()),
-        }
-    }
-}
-
-/// Stage prompt: either inline text or a file reference (`prompt: { file: "stages/foo.md" }`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum StagePrompt {
-    Inline(String),
-    File { file: String },
+/// Deserializer helper that distinguishes omitted fields (`None`) from explicit YAML `null` (`Some(None)`).
+fn deserialize_explicit_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// Scorer rubric label (OFS v0.1).
@@ -54,44 +30,159 @@ pub struct ScorerLabel {
     pub score: f64,
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
+    pub extensions: Extensions,
 }
 
-/// Benchmark starting repo ref (OFS v0.1): either `"host:owner/repo@sha"` or object.
+/// Benchmark starting repo ref (OFS v0.1): either `"<host>:<owner>/<repo>@<40-hex>"`
+/// or `{ codeForge, owner, repo, ref }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum StartingRepoRef {
     Shorthand(String),
     Object {
-        #[serde(rename = "codeForge", default)]
-        code_forge: Option<String>,
-        #[serde(default)]
-        owner: Option<String>,
+        #[serde(rename = "codeForge")]
+        code_forge: String,
+        owner: String,
         repo: String,
         #[serde(rename = "ref")]
         git_ref: String,
     },
 }
 
+/// MCP server definition (OFS v0.1 `common.schema.json#/$defs/mcpServerEntry`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub url: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub extensions: Extensions,
+}
+
+/// Outbound network egress policy (OFS v0.1 `common.schema.json#/$defs/networkPolicy`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkPolicy {
+    pub allowed_hosts: Vec<String>,
+    pub denied_hosts: Vec<String>,
+    pub extensions: Extensions,
+}
+
+/// Cloud provider identity federation (OFS v0.1 `factory.schema.json#/$defs/cloudProviders`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudProviders {
+    pub gcp: Option<GcpProvider>,
+    pub aws: Option<AwsProvider>,
+    pub extensions: Extensions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GcpProvider {
+    pub project_number: String,
+    pub service_account_email: Option<String>,
+    pub workload_identity_federation_pool_id: String,
+    pub workload_identity_federation_provider_id: String,
+    pub extensions: Extensions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwsProvider {
+    pub role_arn: String,
+    pub extensions: Extensions,
+}
+
+/// External integration provider attached to a factory (`factory.schema.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrationConfig {
+    pub integration_type: String,
+    pub extensions: Extensions,
+}
+
+/// Harness credentials configuration (OFS v0.1 `common.schema.json#/$defs/harnessAuth`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessAuth {
+    pub source: String,
+    pub secret_name: Option<String>,
+    pub extensions: Extensions,
+}
+
+/// Explicit harness configuration (OFS v0.1 `harnessDefault` / `harnessOverride`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessConfig {
+    pub harness_type: Option<String>,
+    pub model: Option<String>,
+    /// `Some(None)` means explicitly cleared via `null` or `""`.
+    pub reasoning_level: Option<Option<String>>,
+    /// `Some(None)` means explicitly cleared via `null`.
+    pub auth: Option<Option<HarnessAuth>>,
+    pub extensions: Extensions,
+}
+
+/// Repository reference in `requiredRepos` (`common.schema.json#/$defs/requiredRepos`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequiredRepo {
+    pub owner: String,
+    pub name: String,
+    pub code_forge: Option<String>,
+    pub extensions: Extensions,
+}
+
+/// Optional overrides for the built-in benchmark correctness scorer (`benchmark-suite.schema.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorrectnessScorerConfig {
+    pub runner: Option<String>,
+    pub model: Option<String>,
+    pub extensions: Extensions,
+}
+
+/// Per-worker override inside a benchmark suite configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BenchmarkWorkerOverride {
+    pub worker: String,
+    pub model: Option<String>,
+    pub harness: Option<HarnessConfig>,
+    pub extensions: Extensions,
+}
+
+/// Named model/harness comparison variant inside `benchmarks/<suite>/suite.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BenchmarkConfiguration {
+    pub name: String,
+    pub workers: Vec<BenchmarkWorkerOverride>,
+    pub extensions: Extensions,
+}
+
 // ---------------------------------------------------------------------------
-// Raw deserialization structs (capture unknown keys via #[serde(flatten)])
+// Raw deserialization structs (capture extra keys via #[serde(flatten)] for strict OFS validation)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawFactoryConfig {
-    #[serde(rename = "schemaVersion", alias = "version", default)]
+    #[serde(rename = "schemaVersion", default)]
     pub schema_version: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(rename = "codeForges", default)]
+    pub code_forges: Option<Vec<String>>,
     #[serde(default)]
-    pub repositories: Vec<RawRepositoryEntry>,
-    #[serde(rename = "workerDefaults", alias = "defaults", default)]
+    pub repositories: Option<Vec<RawRepositoryObject>>,
+    #[serde(default)]
+    pub secrets: Option<Vec<String>>,
+    #[serde(rename = "mcpServers", default)]
+    pub mcp_servers: Option<BTreeMap<String, RawMcpServerEntry>>,
+    #[serde(rename = "networkPolicy", default)]
+    pub network_policy: Option<RawNetworkPolicy>,
+    #[serde(rename = "cloudProviders", default)]
+    pub cloud_providers: Option<RawCloudProviders>,
+    #[serde(default)]
+    pub integrations: Option<Vec<RawIntegrationConfig>>,
+    #[serde(rename = "workerDefaults", default)]
     pub worker_defaults: Option<RawWorkerDefaults>,
     #[serde(rename = "scorerDefaults", default)]
     pub scorer_defaults: Option<RawScorerDefaults>,
-    #[serde(default)]
-    pub governance: Option<RawGovernanceConfig>,
     #[serde(default)]
     pub blueprint: Option<RawBlueprintConfig>,
     #[serde(rename = "x-blueprints", default)]
@@ -101,86 +192,192 @@ pub(crate) struct RawFactoryConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum RawRepositoryEntry {
-    Name(String),
-    Object(RawRepositoryObject),
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawRepositoryObject {
-    pub name: String,
     #[serde(default)]
     pub owner: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(rename = "codeForge", default)]
     pub code_forge: Option<String>,
     #[serde(default)]
     pub deferred: Option<bool>,
-    #[serde(default)]
-    pub url: Option<String>,
-    #[serde(rename = "defaultBranch", default)]
-    pub default_branch: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_yaml::Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawMcpServerEntry {
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Option<Vec<String>>,
+    #[serde(default)]
+    pub env: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: Option<BTreeMap<String, String>>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawNetworkPolicy {
+    #[serde(rename = "allowedHosts", default)]
+    pub allowed_hosts: Option<Vec<String>>,
+    #[serde(rename = "deniedHosts", default)]
+    pub denied_hosts: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawCloudProviders {
+    #[serde(default)]
+    pub gcp: Option<RawGcpProvider>,
+    #[serde(default)]
+    pub aws: Option<RawAwsProvider>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawGcpProvider {
+    #[serde(rename = "projectNumber", default)]
+    pub project_number: Option<String>,
+    #[serde(rename = "serviceAccountEmail", default)]
+    pub service_account_email: Option<String>,
+    #[serde(rename = "workloadIdentityFederationPoolId", default)]
+    pub workload_identity_federation_pool_id: Option<String>,
+    #[serde(rename = "workloadIdentityFederationProviderId", default)]
+    pub workload_identity_federation_provider_id: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawAwsProvider {
+    #[serde(rename = "roleArn", default)]
+    pub role_arn: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawIntegrationConfig {
+    #[serde(rename = "type", default)]
+    pub integration_type: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawHarnessAuth {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(rename = "secretName", default)]
+    pub secret_name: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawHarnessConfig {
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "deserialize_explicit_option"
+    )]
+    pub harness_type: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_explicit_option")]
+    pub model: Option<Option<String>>,
+    #[serde(
+        rename = "reasoningLevel",
+        default,
+        deserialize_with = "deserialize_explicit_option"
+    )]
+    pub reasoning_level: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_explicit_option")]
+    pub auth: Option<Option<RawHarnessAuth>>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawRequiredRepo {
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(rename = "codeForge", default)]
+    pub code_forge: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct RawWorkerDefaults {
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
-    pub harness: Option<String>,
+    pub harness: Option<RawHarnessConfig>,
     #[serde(default)]
-    pub permission_mode: Option<String>,
+    pub runner: Option<String>,
     #[serde(default)]
-    pub allowed_tools: Option<Vec<String>>,
+    pub secrets: Option<Vec<String>>,
+    #[serde(rename = "mcpServers", default)]
+    pub mcp_servers: Option<BTreeMap<String, RawMcpServerEntry>>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_yaml::Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct RawScorerDefaults {
     #[serde(default)]
     pub model: Option<String>,
-    #[serde(rename = "samplingRate", default)]
-    pub sampling_rate: Option<f64>,
+    #[serde(default)]
+    pub runner: Option<String>,
+    #[serde(default)]
+    pub secrets: Option<Vec<String>>,
+    #[serde(rename = "mcpServers", default)]
+    pub mcp_servers: Option<BTreeMap<String, RawMcpServerEntry>>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_yaml::Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RawGovernanceConfig {
-    #[serde(default)]
-    pub permission_mode: Option<String>,
-    #[serde(default)]
-    pub allowed_tools: Option<Vec<String>>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, serde_yaml::Value>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct RawBlueprintConfig {
     #[serde(default)]
     pub worker: Option<String>,
     #[serde(default)]
-    pub start: Option<RawStartTransition>,
+    pub start: Option<RawStartConfig>,
     #[serde(default)]
     pub stages: BTreeMap<String, RawStageConfig>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_yaml::Value>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawStartConfig {
+    #[serde(default)]
+    pub to: Option<RawTransitions>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
-pub(crate) enum RawStartTransition {
-    Stage(String),
-    Object { to: String },
+pub(crate) enum RawStagePrompt {
+    Inline(String),
+    File {
+        file: String,
+        #[serde(flatten)]
+        extra: BTreeMap<String, serde_yaml::Value>,
+    },
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct RawStageConfig {
-    #[serde(default)]
-    pub name: Option<String>,
     #[serde(rename = "displayName", default)]
     pub display_name: Option<String>,
     #[serde(default)]
@@ -188,15 +385,19 @@ pub(crate) struct RawStageConfig {
     #[serde(default)]
     pub worker: Option<String>,
     #[serde(default)]
-    pub inputs: Option<StringOrList>,
+    pub inputs: Option<String>,
     #[serde(default)]
-    pub prompt: Option<StagePrompt>,
+    pub outputs: Option<String>,
     #[serde(default)]
-    pub outputs: Option<StringOrList>,
+    pub prompt: Option<RawStagePrompt>,
     #[serde(default)]
-    pub gates: BTreeMap<String, RawGateConfig>,
+    pub gates: Option<BTreeMap<String, RawGateConfig>>,
     #[serde(default)]
     pub to: Option<RawTransitions>,
+    #[serde(default)]
+    pub start: Option<RawStartConfig>,
+    #[serde(default)]
+    pub stages: Option<BTreeMap<String, RawStageConfig>>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_yaml::Value>,
 }
@@ -208,7 +409,7 @@ pub(crate) struct RawGateConfig {
     #[serde(default)]
     pub prompt: Option<String>,
     #[serde(default)]
-    pub outputs: Option<StringOrList>,
+    pub outputs: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_yaml::Value>,
 }
@@ -217,21 +418,17 @@ pub(crate) struct RawGateConfig {
 #[serde(untagged)]
 pub(crate) enum RawTransitions {
     Single(String),
-    List(Vec<RawTransitionItem>),
+    List(Vec<RawTransitionEdge>),
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum RawTransitionItem {
-    Simple(String),
-    Conditional {
-        #[serde(alias = "to")]
-        stage: String,
-        #[serde(default)]
-        when: Option<String>,
-        #[serde(flatten)]
-        extra: BTreeMap<String, serde_yaml::Value>,
-    },
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawTransitionEdge {
+    #[serde(default)]
+    pub stage: Option<String>,
+    #[serde(default)]
+    pub when: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -245,27 +442,25 @@ pub(crate) struct RawTargetsLocal {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct RawWorkerFrontmatter {
     #[serde(default)]
-    pub name: Option<String>,
+    pub description: Option<String>,
     #[serde(rename = "workerRole", default)]
     pub worker_role: Option<String>,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub harness: Option<String>,
     #[serde(rename = "spawnableBy", default)]
     pub spawnable_by: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_explicit_option")]
+    pub model: Option<Option<String>>,
+    #[serde(default)]
+    pub harness: Option<RawHarnessConfig>,
+    #[serde(default)]
+    pub runner: Option<String>,
+    #[serde(default)]
+    pub secrets: Option<Vec<String>>,
+    #[serde(rename = "mcpServers", default)]
+    pub mcp_servers: Option<BTreeMap<String, RawMcpServerEntry>>,
     #[serde(rename = "requiredRepos", default)]
-    pub required_repos: Option<Vec<String>>,
-    #[serde(default)]
-    pub permission_mode: Option<String>,
-    #[serde(default)]
-    pub allowed_tools: Option<Vec<String>>,
-    #[serde(default)]
-    pub tools: Option<Vec<String>>,
-    #[serde(default)]
-    pub skills: Option<Vec<String>>,
+    pub required_repos: Option<Vec<RawRequiredRepo>>,
+    #[serde(rename = "networkPolicy", default)]
+    pub network_policy: Option<RawNetworkPolicy>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_yaml::Value>,
 }
@@ -281,29 +476,79 @@ pub(crate) struct RawSkillFrontmatter {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawScorerLabel {
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub score: Option<f64>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct RawScorerFrontmatter {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
-    pub labels: Option<Vec<ScorerLabel>>,
-    #[serde(rename = "passingScore", default)]
-    pub passing_score: Option<f64>,
-    #[serde(default)]
     pub workers: Option<Vec<String>>,
     #[serde(default)]
     pub stages: Option<Vec<String>>,
     #[serde(rename = "scopeMode", default)]
     pub scope_mode: Option<String>,
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub labels: Option<Vec<RawScorerLabel>>,
+    #[serde(rename = "passingScore", default)]
+    pub passing_score: Option<f64>,
     #[serde(rename = "samplingRate", default)]
     pub sampling_rate: Option<f64>,
     #[serde(default)]
-    pub max: Option<f64>,
-    #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub runner: Option<String>,
+    #[serde(default)]
+    pub secrets: Option<Vec<String>>,
+    #[serde(rename = "mcpServers", default)]
+    pub mcp_servers: Option<BTreeMap<String, RawMcpServerEntry>>,
     #[serde(rename = "x-command", default)]
     pub x_command: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawCorrectnessScorer {
+    #[serde(default)]
+    pub runner: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawBenchmarkWorkerOverride {
+    #[serde(default)]
+    pub worker: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub harness: Option<RawHarnessConfig>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawBenchmarkConfiguration {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub workers: Option<Vec<RawBenchmarkWorkerOverride>>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_yaml::Value>,
 }
@@ -320,42 +565,190 @@ pub(crate) struct RawBenchmarkSuite {
     pub stage: Option<String>,
     #[serde(rename = "scopeMode", default)]
     pub scope_mode: Option<String>,
+    #[serde(rename = "correctnessScorer", default)]
+    pub correctness_scorer: Option<RawCorrectnessScorer>,
     #[serde(default)]
-    pub scorers: Option<Vec<String>>,
+    pub configurations: Option<Vec<RawBenchmarkConfiguration>>,
     #[serde(default)]
     pub tasks: Option<Vec<String>>,
+    #[serde(rename = "x-scorers", default)]
+    pub x_scorers: Option<Vec<String>>,
     #[serde(rename = "x-gate-policy", default)]
     pub x_gate_policy: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_yaml::Value>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum RawStartingRepoRef {
+    Shorthand(String),
+    Object {
+        #[serde(rename = "codeForge", default)]
+        code_forge: Option<String>,
+        #[serde(default)]
+        owner: Option<String>,
+        #[serde(default)]
+        repo: Option<String>,
+        #[serde(rename = "ref", default)]
+        git_ref: Option<String>,
+        #[serde(flatten)]
+        extra: BTreeMap<String, serde_yaml::Value>,
+    },
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct RawBenchmarkTask {
     #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
-    pub repository: Option<String>,
-    #[serde(default)]
-    pub base_sha: Option<String>,
     #[serde(default)]
     pub prompt: Option<String>,
     #[serde(rename = "successCriteria", default)]
-    pub success_criteria: Option<StringOrList>,
+    pub success_criteria: Option<String>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
     #[serde(rename = "startingRepoRefs", default)]
-    pub starting_repo_refs: Option<Vec<StartingRepoRef>>,
+    pub starting_repo_refs: Option<Vec<RawStartingRepoRef>>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawInlineSchedule {
     #[serde(default)]
-    pub reference_ref: Option<String>,
+    pub name: Option<String>,
+    #[serde(default)]
+    pub cron: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawAutomationTrigger {
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub event: Option<String>,
+    #[serde(default)]
+    pub filter: Option<serde_yaml::Mapping>,
+    #[serde(default)]
+    pub schedule: Option<RawInlineSchedule>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawAutomationFrontmatter {
+    #[serde(rename = "displayName", default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub worker: Option<String>,
+    #[serde(default)]
+    pub stage: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_explicit_option")]
+    pub model: Option<Option<String>>,
+    #[serde(default)]
+    pub harness: Option<RawHarnessConfig>,
+    #[serde(default)]
+    pub runner: Option<String>,
+    #[serde(default)]
+    pub secrets: Option<Vec<String>>,
+    #[serde(rename = "mcpServers", default)]
+    pub mcp_servers: Option<BTreeMap<String, RawMcpServerEntry>>,
+    #[serde(rename = "requiredRepos", default)]
+    pub required_repos: Option<Vec<RawRequiredRepo>>,
+    #[serde(default)]
+    pub triggers: Option<Vec<RawAutomationTrigger>>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawRunnerInstanceShape {
+    #[serde(default)]
+    pub vcpus: Option<i64>,
+    #[serde(rename = "memoryGb", default)]
+    pub memory_gb: Option<i64>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawRunnerCapabilities {
+    #[serde(rename = "computerUse", default)]
+    pub computer_use: Option<bool>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawRunnerLinuxPlatform {
+    #[serde(rename = "dockerImage", default)]
+    pub docker_image: Option<String>,
+    #[serde(rename = "registryCredentialSecretName", default)]
+    pub registry_credential_secret_name: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawRunnerMacPlatform {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawRunnerPlatform {
+    #[serde(default)]
+    pub os: Option<String>,
+    #[serde(default)]
+    pub arch: Option<String>,
+    #[serde(default)]
+    pub linux: Option<RawRunnerLinuxPlatform>,
+    #[serde(default)]
+    pub mac: Option<RawRunnerMacPlatform>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawRunnerConfig {
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(rename = "setupCommands", default)]
+    pub setup_commands: Option<Vec<Option<String>>>,
+    #[serde(rename = "instanceShape", default)]
+    pub instance_shape: Option<RawRunnerInstanceShape>,
+    #[serde(default)]
+    pub capabilities: Option<RawRunnerCapabilities>,
+    #[serde(default)]
+    pub platform: Option<RawRunnerPlatform>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RawWebhookConfig {
+    #[serde(rename = "authMode", default)]
+    pub auth_mode: Option<String>,
+    #[serde(rename = "signatureScheme", default)]
+    pub signature_scheme: Option<String>,
+    #[serde(rename = "secretName", default)]
+    pub secret_name: Option<String>,
+    #[serde(rename = "deliveryIdHeader", default)]
+    pub delivery_id_header: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_yaml::Value>,
 }
 
 // ---------------------------------------------------------------------------
-// Public domain types (unknown keys dropped, `x-*` preserved)
+// Public domain types (strict OFS v0.1 core + `x-*` extensions preserved)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize)]
@@ -364,11 +757,16 @@ pub struct Factory {
     pub name: String,
     pub schema_version: String,
     pub description: Option<String>,
+    pub code_forges: Vec<String>,
     pub repositories: Vec<RepositoryConfig>,
     pub targets: Option<TargetsLocal>,
+    pub secrets: Vec<String>,
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    pub network_policy: Option<NetworkPolicy>,
+    pub cloud_providers: Option<CloudProviders>,
+    pub integrations: Vec<IntegrationConfig>,
     pub worker_defaults: Option<WorkerDefaults>,
     pub scorer_defaults: Option<ScorerDefaults>,
-    pub governance: Option<GovernanceConfig>,
     pub blueprint: Option<BlueprintConfig>,
     /// Extra blueprints from `x-blueprints`, keyed by name. `blueprint` is the default one.
     pub blueprints: BTreeMap<String, BlueprintConfig>,
@@ -376,12 +774,15 @@ pub struct Factory {
     pub skills: BTreeMap<String, SkillDoc>,
     pub scorers: BTreeMap<String, ScorerDoc>,
     pub benchmarks: BTreeMap<String, BenchmarkSuite>,
+    pub automations: BTreeMap<String, AutomationDoc>,
+    pub runners: BTreeMap<String, RunnerDoc>,
+    pub webhooks: BTreeMap<String, WebhookDoc>,
     pub extensions: Extensions,
 }
 
 pub const DEFAULT_BLUEPRINT: &str = "default";
 
-/// A five-field cron expression (minute hour day-of-month month day-of-week) in local time,
+/// A five-field cron expression (minute hour day-of-month month day-of-week),
 /// with `*`, lists, ranges and steps, plus `@hourly`, `@daily`, `@weekly` and `@monthly`.
 /// When both day fields are restricted a day matches either, as in Vixie cron.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -547,7 +948,8 @@ fn parse_cron_field(field: &str, min: u32, max: u32) -> Result<Vec<bool>, String
     Ok(set)
 }
 
-/// A recurring headless run from `x-schedules.<name>` in factory.yaml, or made in the app.
+/// A recurring headless run from OFS `automations/<name>/automation.md` (`schedule`/`cron_fired`),
+/// from `x-schedules.<name>` in factory.yaml, or made in the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduleSpec {
     pub name: String,
@@ -557,6 +959,8 @@ pub struct ScheduleSpec {
     pub profile: Option<String>,
     pub repository: Option<String>,
     pub enabled: bool,
+    /// OFS `automations/` cron schedules are interpreted in UTC; local/`x-schedules` use local time.
+    pub utc: bool,
 }
 
 impl ScheduleSpec {
@@ -615,6 +1019,7 @@ impl ScheduleSpec {
                     .as_bool()
                     .ok_or_else(|| format!("x-schedules.{name}.enabled must be true or false"))?,
             },
+            utc: false,
         })
     }
 
@@ -746,6 +1151,78 @@ impl Factory {
         Ok(f)
     }
 
+    /// Returns the canonical foreman worker name (the unique worker with `workerRole: foreman`).
+    pub fn foreman_name(&self) -> Option<&str> {
+        self.workers
+            .iter()
+            .find(|(_, w)| w.worker_role.as_deref() == Some("foreman"))
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// Effective model for a worker following OFS §4 (`worker` -> `workerDefaults`),
+    /// reading either `model` shorthand or `harness.model`.
+    pub fn effective_worker_model(&self, worker_name: Option<&str>) -> Option<&str> {
+        let worker = match worker_name {
+            Some(name) => self.workers.get(name),
+            None => self.foreman_name().and_then(|n| self.workers.get(n)),
+        };
+        let worker_model = worker.and_then(|w| {
+            w.model
+                .as_deref()
+                .or_else(|| w.harness.as_ref().and_then(|h| h.model.as_deref()))
+        });
+        worker_model
+            .or_else(|| {
+                self.worker_defaults.as_ref().and_then(|d| {
+                    d.model
+                        .as_deref()
+                        .or_else(|| d.harness.as_ref().and_then(|h| h.model.as_deref()))
+                })
+            })
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+    }
+
+    /// Effective harness type for a worker following OFS §4 (`worker.harness.type` -> `workerDefaults.harness.type`).
+    pub fn effective_worker_harness_type(&self, worker_name: Option<&str>) -> Option<&str> {
+        let worker = match worker_name {
+            Some(name) => self.workers.get(name),
+            None => self.foreman_name().and_then(|n| self.workers.get(n)),
+        };
+        worker
+            .and_then(|w| w.harness.as_ref().and_then(|h| h.harness_type.as_deref()))
+            .or_else(|| {
+                self.worker_defaults
+                    .as_ref()
+                    .and_then(|d| d.harness.as_ref().and_then(|h| h.harness_type.as_deref()))
+            })
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+    }
+
+    /// Effective MCP servers for a worker following OFS §4 replacement semantics:
+    /// `worker.mcpServers` replaces `workerDefaults.mcpServers`, which replaces `factory.mcpServers`.
+    pub fn effective_mcp_servers(
+        &self,
+        worker_name: Option<&str>,
+    ) -> BTreeMap<String, McpServerConfig> {
+        let worker = match worker_name {
+            Some(name) => self.workers.get(name),
+            None => self.foreman_name().and_then(|n| self.workers.get(n)),
+        };
+        if let Some(map) = worker.and_then(|w| w.mcp_servers.as_ref()) {
+            return map.clone();
+        }
+        if let Some(map) = self
+            .worker_defaults
+            .as_ref()
+            .and_then(|d| d.mcp_servers.as_ref())
+        {
+            return map.clone();
+        }
+        self.mcp_servers.clone()
+    }
+
     /// Optional client/tenant label declared via `x-client` in `factory.yaml`.
     pub fn client(&self) -> Option<&str> {
         self.extensions
@@ -764,6 +1241,13 @@ impl Factory {
             .filter(|s| !s.is_empty())
     }
 
+    /// Optional `x-governance` mapping (for `permission_mode` / `allowed_tools` local policy).
+    pub fn x_governance(&self) -> Option<&serde_yaml::Mapping> {
+        self.extensions
+            .get("x-governance")
+            .and_then(serde_yaml::Value::as_mapping)
+    }
+
     /// What to do with a run's worktree and branch once it ends, from `x-run`.
     /// `Ok(None)` when the factory leaves it to the person launching the run.
     pub fn run_end_policy(&self) -> Result<Option<RunEndPolicy>, String> {
@@ -773,12 +1257,47 @@ impl Factory {
             .transpose()
     }
 
-    /// Recurring headless runs declared under `x-schedules`, sorted by name.
+    /// Recurring headless runs from OFS `automations/<name>/automation.md` (`schedule`/`cron_fired`)
+    /// plus `x-schedules`, sorted by name.
     pub fn schedules(&self) -> Result<Vec<ScheduleSpec>, String> {
-        self.extensions
-            .get("x-schedules")
-            .map(ScheduleSpec::list_from_yaml)
-            .unwrap_or_else(|| Ok(Vec::new()))
+        let mut out = Vec::new();
+        for (auto_name, auto) in &self.automations {
+            for trigger in &auto.triggers {
+                if trigger.provider == "schedule" && trigger.event == "cron_fired" {
+                    if let Some(sched) = &trigger.schedule {
+                        if CronExpr::parse(&sched.cron).is_ok() {
+                            let sched_name = match &sched.name {
+                                Some(sub) if !sub.trim().is_empty() => {
+                                    format!("{auto_name}/{sub}")
+                                }
+                                _ => auto_name.clone(),
+                            };
+                            let repo = auto.required_repos.first().map(|r| r.name.clone());
+                            out.push(ScheduleSpec {
+                                name: sched_name,
+                                cron: sched.cron.clone(),
+                                task: auto.prompt.trim().to_string(),
+                                blueprint: None,
+                                profile: None,
+                                repository: repo,
+                                enabled: auto.enabled,
+                                utc: true,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(raw) = self.extensions.get("x-schedules") {
+            let extra = ScheduleSpec::list_from_yaml(raw)?;
+            for spec in extra {
+                if !out.iter().any(|existing| existing.name == spec.name) {
+                    out.push(spec);
+                }
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
     }
 
     /// Optional per-run USD budget cap from `workerDefaults.x-budget-usd` or top-level `x-budget-usd`.
@@ -825,13 +1344,13 @@ impl Factory {
             .unwrap_or_default()
     }
 
-    /// Default git branch for `repo` (or the first declared repository when `None`).
+    /// Default git branch for `repo` (from `x-default-branch` on the repository entry).
     pub fn repo_default_branch(&self, repo: Option<&str>) -> Option<&str> {
         let target = match repo.map(str::trim).filter(|s| !s.is_empty()) {
             Some(name) => self.repositories.iter().find(|r| r.name == name),
             None => self.repositories.first(),
         };
-        target.and_then(|r| r.default_branch.as_deref())
+        target.and_then(RepositoryConfig::default_branch)
     }
 
     /// Resolve a repository name (or the primary repository when `None`) to `(repo_name, local_path)`.
@@ -872,13 +1391,22 @@ impl Factory {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RepositoryConfig {
+    pub owner: String,
     pub name: String,
-    pub owner: Option<String>,
     pub code_forge: Option<String>,
-    pub deferred: Option<bool>,
-    pub url: Option<String>,
-    pub default_branch: Option<String>,
+    pub deferred: bool,
     pub extensions: Extensions,
+}
+
+impl RepositoryConfig {
+    /// Local extension `x-default-branch` specifying the base branch for runs on this repository.
+    pub fn default_branch(&self) -> Option<&str> {
+        self.extensions
+            .get("x-default-branch")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -890,32 +1418,79 @@ pub struct TargetsLocal {
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkerDefaults {
     pub model: Option<String>,
-    pub harness: Option<String>,
-    pub permission_mode: Option<String>,
-    pub allowed_tools: Option<Vec<String>>,
+    pub harness: Option<HarnessConfig>,
+    pub runner: Option<String>,
+    pub secrets: Option<Vec<String>>,
+    pub mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
     pub extensions: Extensions,
+}
+
+impl WorkerDefaults {
+    pub fn permission_mode(&self) -> Option<&str> {
+        self.extensions
+            .get("x-permission-mode")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn allowed_tools(&self) -> Option<Vec<String>> {
+        string_list_ext(&self.extensions, "x-allowed-tools")
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ScorerDefaults {
     pub model: Option<String>,
-    pub sampling_rate: Option<f64>,
-    pub extensions: Extensions,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct GovernanceConfig {
-    pub permission_mode: Option<String>,
-    pub allowed_tools: Option<Vec<String>>,
+    pub runner: Option<String>,
+    pub secrets: Option<Vec<String>>,
+    pub mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
     pub extensions: Extensions,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BlueprintConfig {
     pub worker: Option<String>,
+    /// First entry stage target (convenience view over `start_transitions`).
     pub start: Option<String>,
+    /// Full OFS `start.to` entry edges.
+    pub start_transitions: Vec<Transition>,
     pub stages: BTreeMap<String, StageConfig>,
     pub extensions: Extensions,
+}
+
+impl BlueprintConfig {
+    /// Collect all stage names in this blueprint, including nested scopes.
+    pub fn all_stage_names(&self) -> Vec<String> {
+        fn collect(stages: &BTreeMap<String, StageConfig>, out: &mut Vec<String>) {
+            for (name, st) in stages {
+                out.push(name.clone());
+                collect(&st.stages, out);
+            }
+        }
+        let mut out = Vec::new();
+        collect(&self.stages, &mut out);
+        out
+    }
+
+    /// Look up a stage anywhere in this blueprint (top-level or nested).
+    pub fn find_stage(&self, name: &str) -> Option<&StageConfig> {
+        fn find<'a>(
+            stages: &'a BTreeMap<String, StageConfig>,
+            name: &str,
+        ) -> Option<&'a StageConfig> {
+            if let Some(st) = stages.get(name) {
+                return Some(st);
+            }
+            for st in stages.values() {
+                if let Some(found) = find(&st.stages, name) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        find(&self.stages, name)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -925,12 +1500,17 @@ pub struct StageConfig {
     pub description: Option<String>,
     pub source_file: PathBuf,
     pub worker: Option<String>,
-    pub inputs: Option<StringOrList>,
+    pub inputs: Option<String>,
     pub prompt: Option<String>,
     pub prompt_file: Option<PathBuf>,
-    pub outputs: Option<StringOrList>,
+    pub outputs: Option<String>,
     pub gates: BTreeMap<String, GateConfig>,
     pub transitions: Vec<Transition>,
+    /// Nested scope entry stage (non-empty only for nested scopes, mutually exclusive with `prompt`).
+    pub start: Option<String>,
+    pub start_transitions: Vec<Transition>,
+    /// Nested scope child stages (empty for leaf stages).
+    pub stages: BTreeMap<String, StageConfig>,
     pub extensions: Extensions,
 }
 
@@ -943,6 +1523,10 @@ impl StageConfig {
             .map(str::trim)
             .filter(|m| !m.is_empty())
     }
+
+    pub fn is_nested_scope(&self) -> bool {
+        !self.stages.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -950,7 +1534,7 @@ pub struct GateConfig {
     pub name: String,
     pub when: Option<String>,
     pub prompt: Option<String>,
-    pub outputs: Option<StringOrList>,
+    pub outputs: Option<String>,
     pub extensions: Extensions,
 }
 
@@ -963,21 +1547,40 @@ pub struct Transition {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkerDoc {
+    /// Canonical identity derived from directory name `workers/<name>/worker.md`.
     pub name: String,
     pub worker_role: Option<String>,
     pub source_file: PathBuf,
     pub description: Option<String>,
     pub model: Option<String>,
-    pub harness: Option<String>,
+    pub harness: Option<HarnessConfig>,
+    pub runner: Option<String>,
     pub spawnable_by: Option<Vec<String>>,
-    pub required_repos: Vec<String>,
-    pub permission_mode: Option<String>,
-    pub allowed_tools: Option<Vec<String>>,
-    pub tools: Option<Vec<String>>,
-    pub declared_skills: Vec<String>,
+    pub secrets: Option<Vec<String>>,
+    pub mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
+    pub required_repos: Vec<RequiredRepo>,
+    pub network_policy: Option<NetworkPolicy>,
     pub skills: BTreeMap<String, SkillDoc>,
     pub prompt: String,
     pub extensions: Extensions,
+}
+
+impl WorkerDoc {
+    pub fn effective_role(&self) -> &str {
+        self.worker_role.as_deref().unwrap_or("custom")
+    }
+
+    pub fn permission_mode(&self) -> Option<&str> {
+        self.extensions
+            .get("x-permission-mode")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn allowed_tools(&self) -> Option<Vec<String>> {
+        string_list_ext(&self.extensions, "x-allowed-tools")
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -995,14 +1598,17 @@ pub struct ScorerDoc {
     pub name: String,
     pub source_file: PathBuf,
     pub description: Option<String>,
-    pub labels: Option<Vec<ScorerLabel>>,
-    pub passing_score: Option<f64>,
+    pub output: String,
+    pub labels: Vec<ScorerLabel>,
+    pub passing_score: f64,
     pub workers: Option<Vec<String>>,
     pub stages: Option<Vec<String>>,
     pub scope_mode: Option<String>,
-    pub sampling_rate: Option<f64>,
-    pub max: Option<f64>,
+    pub sampling_rate: f64,
     pub model: Option<String>,
+    pub runner: Option<String>,
+    pub secrets: Option<Vec<String>>,
+    pub mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
     pub x_command: Option<String>,
     pub prompt: String,
     pub extensions: Extensions,
@@ -1017,7 +1623,10 @@ pub struct BenchmarkSuite {
     pub worker: Option<String>,
     pub stage: Option<String>,
     pub scope_mode: Option<String>,
-    pub scorers: Option<Vec<String>>,
+    pub correctness_scorer: Option<CorrectnessScorerConfig>,
+    pub configurations: Vec<BenchmarkConfiguration>,
+    pub task_order: Vec<String>,
+    pub x_scorers: Option<Vec<String>>,
     pub x_gate_policy: Option<String>,
     pub tasks: BTreeMap<String, BenchmarkTask>,
     pub extensions: Extensions,
@@ -1026,17 +1635,97 @@ pub struct BenchmarkSuite {
 #[derive(Debug, Clone, Serialize)]
 pub struct BenchmarkTask {
     pub slug: String,
-    pub name: String,
-    pub title: Option<String>,
+    pub title: String,
     pub source_file: PathBuf,
-    pub repository: Option<String>,
-    pub base_sha: Option<String>,
     pub prompt: String,
-    pub success_criteria: Option<StringOrList>,
+    pub success_criteria: String,
     pub tags: Vec<String>,
     pub starting_repo_refs: Vec<StartingRepoRef>,
-    pub reference_ref: Option<String>,
     pub extensions: Extensions,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InlineSchedule {
+    pub name: Option<String>,
+    pub cron: String,
+    pub extensions: Extensions,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AutomationTrigger {
+    pub provider: String,
+    pub event: String,
+    pub filter: Option<serde_yaml::Mapping>,
+    pub schedule: Option<InlineSchedule>,
+    pub extensions: Extensions,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AutomationDoc {
+    pub name: String,
+    pub display_name: Option<String>,
+    pub source_file: PathBuf,
+    pub enabled: bool,
+    pub worker: Option<String>,
+    pub stage: Option<String>,
+    pub model: Option<String>,
+    pub harness: Option<HarnessConfig>,
+    pub runner: Option<String>,
+    pub secrets: Option<Vec<String>>,
+    pub mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
+    pub required_repos: Vec<RequiredRepo>,
+    pub triggers: Vec<AutomationTrigger>,
+    pub prompt: String,
+    pub extensions: Extensions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InstanceShape {
+    pub vcpus: u32,
+    pub memory_gb: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RunnerDoc {
+    pub name: String,
+    pub source_file: PathBuf,
+    pub description: Option<String>,
+    pub setup_commands: Vec<String>,
+    pub instance_shape: Option<InstanceShape>,
+    pub computer_use: bool,
+    pub platform_os: String,
+    pub platform_arch: Option<String>,
+    pub linux_docker_image: Option<String>,
+    pub linux_registry_secret: Option<String>,
+    pub mac_version: Option<String>,
+    pub extensions: Extensions,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WebhookDoc {
+    pub name: String,
+    pub source_file: PathBuf,
+    pub auth_mode: String,
+    pub signature_scheme: Option<String>,
+    pub secret_name: String,
+    pub delivery_id_header: Option<String>,
+    pub enabled: bool,
+    pub extensions: Extensions,
+}
+
+fn string_list_ext(extensions: &Extensions, key: &str) -> Option<Vec<String>> {
+    extensions
+        .get(key)
+        .and_then(serde_yaml::Value::as_sequence)
+        .map(|seq| {
+            seq.iter()
+                .filter_map(serde_yaml::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty())
 }
 
 #[cfg(test)]
@@ -1129,6 +1818,7 @@ mod tests {
         assert_eq!(spec.cron, "0 9 * * 1");
         assert_eq!(spec.profile.as_deref(), Some("claude"));
         assert!(!spec.enabled);
+        assert!(!spec.utc);
         assert_eq!(
             ScheduleSpec::from_yaml("deps", &spec.to_yaml()).unwrap(),
             spec

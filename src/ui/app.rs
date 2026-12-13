@@ -725,6 +725,16 @@ impl LocalFactoryApp {
         let profile = self.new_project_profile.trim();
         let group = self.new_project_group.trim();
 
+        let (detected_owner, detected_forge) = repo_path
+            .as_deref()
+            .map(Path::new)
+            .filter(|p| p.is_dir())
+            .map(runner::detect_git_repo_meta)
+            .unwrap_or((None, None));
+        let repo_owner = detected_owner
+            .or_else(|| (!group.is_empty()).then(|| group.to_string()))
+            .unwrap_or_else(|| "local".to_string());
+
         let yaml = if let Some(dir) = &template {
             // The template is copied rather than referenced with x-extends: a reference breaks as soon as
             // either folder is moved or renamed in the Finder.
@@ -738,8 +748,15 @@ impl LocalFactoryApp {
                 if !profile.is_empty() {
                     doc.insert("x-profile".into(), profile.into());
                 }
+                if let Some(forge) = &detected_forge {
+                    doc.insert(
+                        "codeForges".into(),
+                        vec![serde_yaml::Value::String(forge.clone())].into(),
+                    );
+                }
                 if let Some(rname) = &repo_name {
                     let mut repo = serde_yaml::Mapping::new();
+                    repo.insert("owner".into(), repo_owner.clone().into());
                     repo.insert("name".into(), rname.clone().into());
                     doc.insert(
                         "repositories".into(),
@@ -763,11 +780,20 @@ impl LocalFactoryApp {
             if !profile.is_empty() {
                 yaml.push_str(&format!("x-profile: {profile}\n"));
             }
+            if let Some(forge) = &detected_forge {
+                yaml.push_str(&format!("codeForges:\n  - {forge}\n"));
+            }
             if let Some(rname) = &repo_name {
-                yaml.push_str(&format!("repositories:\n  - name: {rname}\n"));
+                yaml.push_str(&format!(
+                    "repositories:\n  - owner: {repo_owner}\n    name: {rname}\n"
+                ));
+            } else {
+                yaml.push_str("repositories: []\n");
             }
             yaml.push_str(
-                "blueprint:\n\
+                "workerDefaults:\n\
+                 \x20 model: claude-sonnet-4-6\n\
+                 blueprint:\n\
                  \x20 worker: foreman\n\
                  \x20 start:\n\
                  \x20   to: plan\n\
@@ -797,11 +823,11 @@ impl LocalFactoryApp {
             let _ = std::fs::create_dir_all(target_dir.join("workers/implementer"));
             let _ = std::fs::write(
                 target_dir.join("workers/foreman/worker.md"),
-                "---\nname: foreman\nworkerRole: foreman\ndescription: Coordinates blueprint stages\n---\nCoordinate the run, follow stage transitions, and report outputs clearly.\n",
+                "---\nworkerRole: foreman\ndescription: Coordinates blueprint stages\n---\nCoordinate the run, follow stage transitions, and report outputs clearly.\n",
             );
             let _ = std::fs::write(
                 target_dir.join("workers/implementer/worker.md"),
-                "---\nname: implementer\nworkerRole: custom\ndescription: Implements and verifies code changes\n---\nImplement the requested task cleanly and verify with the repository's test suite.\n",
+                "---\nworkerRole: implement\ndescription: Implements and verifies code changes\n---\nImplement the requested task cleanly and verify with the repository's test suite.\n",
             );
             yaml
         };
@@ -1876,7 +1902,8 @@ impl LocalFactoryApp {
     /// counting from now.
     pub fn run_due_schedules(&mut self) {
         self.reload_schedules();
-        let now = chrono::Local::now().naive_local();
+        let now_local = chrono::Local::now().naive_local();
+        let now_utc = chrono::Utc::now().naive_utc();
         for row in self.all_schedules() {
             let Some(spec) = row.spec.filter(|s| s.enabled) else {
                 continue;
@@ -1893,10 +1920,17 @@ impl LocalFactoryApp {
                 continue;
             }
             let state = self.schedule_state_of(&row.factory, &spec.name).cloned();
+            let now = if spec.utc { now_utc } else { now_local };
             let watermark = state
                 .as_ref()
                 .and_then(|s| s.checked_at.as_deref().or(s.last_run_at.as_deref()))
-                .and_then(local_time);
+                .and_then(|iso| {
+                    if spec.utc {
+                        utc_time(iso)
+                    } else {
+                        local_time(iso)
+                    }
+                });
             let Some(watermark) = watermark else {
                 self.record_schedule(&row.factory, &spec.name, None);
                 continue;
@@ -2526,13 +2560,40 @@ impl LocalFactoryApp {
                             }
 
                             if !factory.scorers.is_empty() {
-                                if let Ok(outputs) = scorers::run_all_scorers_with_profile(
+                                let executed_stages: Vec<String> =
+                                    hr.stage_events.iter().map(|e| e.stage.clone()).collect();
+                                let executed_workers: Vec<String> = factory
+                                    .blueprint
+                                    .as_ref()
+                                    .map(|bp| {
+                                        executed_stages
+                                            .iter()
+                                            .filter_map(|s| {
+                                                bp.find_stage(s)
+                                                    .and_then(|st| st.worker.clone())
+                                                    .or_else(|| bp.worker.clone())
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                let ctx = scorers::ScoreContext {
+                                    executed_stages: (!executed_stages.is_empty())
+                                        .then_some(executed_stages.as_slice()),
+                                    executed_workers: (!executed_workers.is_empty())
+                                        .then_some(executed_workers.as_slice()),
+                                    task_prompt: Some(&task),
+                                    success_criteria: None,
+                                    respect_sampling: true,
+                                    run_id: Some(&rid),
+                                };
+                                if let Ok(outputs) = scorers::run_applicable_scorers(
                                     &factory,
                                     &wt_path,
                                     &base_sha,
                                     hr.transcript_path.as_deref(),
                                     &gen_cfg.env,
                                     gen_cfg.model.as_deref(),
+                                    &ctx,
                                 ) {
                                     persist_scores(&socket_path, &db_path, &rid, &outputs);
                                 }
@@ -2797,8 +2858,10 @@ impl LocalFactoryApp {
             return;
         };
 
-        // Gather low-scoring runs for this factory.
-        let mut low_runs: Vec<LowScoreRunInput> = Vec::new();
+        // Gather failing / lowest-scoring runs for this factory using OFS `passingScore` when known.
+        let loaded_factory = self.loaded_factories.get(&factory_name);
+        let mut failing_runs: Vec<(f64, LowScoreRunInput)> = Vec::new();
+        let mut all_scored_runs: Vec<(f64, LowScoreRunInput)> = Vec::new();
         for run in self.runs.iter().filter(|r| r.factory_name == factory_name) {
             let run_scores: Vec<ScoreOutput> = self
                 .scores
@@ -2813,18 +2876,37 @@ impl LocalFactoryApp {
                         .unwrap_or_default(),
                 })
                 .collect();
-            let has_low = run_scores
-                .iter()
-                .any(|s| s.max > 0.0 && (s.score / s.max) < 0.9);
-            if has_low {
-                low_runs.push(LowScoreRunInput {
-                    run_id: run.id.clone(),
-                    task: run.task.clone(),
-                    transcript_path: run.transcript_path.as_ref().map(PathBuf::from),
-                    scores: run_scores,
-                });
+            if run_scores.is_empty() {
+                continue;
             }
+            let total: f64 = run_scores.iter().map(|s| s.score).sum();
+            let max: f64 = run_scores.iter().map(|s| s.max).sum();
+            let ratio = if max > 0.0 { total / max } else { 0.0 };
+            let has_fail = run_scores.iter().any(|s| {
+                let threshold = loaded_factory
+                    .and_then(|f| f.scorers.get(&s.scorer))
+                    .map(|sc| sc.passing_score)
+                    .unwrap_or(0.9);
+                s.max > 0.0 && (s.score / s.max) < threshold
+            });
+            let input = LowScoreRunInput {
+                run_id: run.id.clone(),
+                task: run.task.clone(),
+                transcript_path: run.transcript_path.as_ref().map(PathBuf::from),
+                scores: run_scores,
+            };
+            if has_fail {
+                failing_runs.push((ratio, input.clone()));
+            }
+            all_scored_runs.push((ratio, input));
         }
+        let mut chosen = if !failing_runs.is_empty() {
+            failing_runs
+        } else {
+            all_scored_runs
+        };
+        chosen.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let low_runs: Vec<LowScoreRunInput> = chosen.into_iter().take(5).map(|(_, i)| i).collect();
 
         self.improve_running.insert(factory_name.clone());
         let socket_path = self.cfg.socket_path.clone();
@@ -2969,11 +3051,18 @@ pub struct ScheduleRow {
     pub error: Option<String>,
 }
 
-/// An RFC 3339 time as local wall-clock time, the zone cron expressions are read in.
+/// An RFC 3339 time as local wall-clock time, the zone local/`x-schedules` cron expressions are read in.
 pub fn local_time(iso: &str) -> Option<chrono::NaiveDateTime> {
     chrono::DateTime::parse_from_rfc3339(iso)
         .ok()
         .map(|t| t.with_timezone(&chrono::Local).naive_local())
+}
+
+/// An RFC 3339 time in UTC, the zone OFS `automations/` cron expressions are read in.
+pub fn utc_time(iso: &str) -> Option<chrono::NaiveDateTime> {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .ok()
+        .map(|t| t.with_timezone(&chrono::Utc).naive_utc())
 }
 
 /// Adds `x-schedules.<name>` to factory.yaml text: under an existing top-level `x-schedules:`
@@ -3325,6 +3414,7 @@ mod tests {
             profile: None,
             repository: None,
             enabled: true,
+            utc: false,
         };
         let fresh = insert_schedule_yaml("name: api # main\n", &spec).unwrap();
         assert_eq!(
@@ -3386,6 +3476,9 @@ mod tests {
                     when: None,
                     extensions: Extensions::new(),
                 }],
+                start: None,
+                start_transitions: Vec::new(),
+                stages: BTreeMap::new(),
                 extensions: Extensions::new(),
             },
         );
@@ -3407,6 +3500,9 @@ mod tests {
                     when: None,
                     extensions: Extensions::new(),
                 }],
+                start: None,
+                start_transitions: Vec::new(),
+                stages: BTreeMap::new(),
                 extensions: Extensions::new(),
             },
         );
@@ -3428,6 +3524,9 @@ mod tests {
                     when: None,
                     extensions: Extensions::new(),
                 }],
+                start: None,
+                start_transitions: Vec::new(),
+                stages: BTreeMap::new(),
                 extensions: Extensions::new(),
             },
         );
@@ -3435,6 +3534,7 @@ mod tests {
         let bp = BlueprintConfig {
             worker: None,
             start: Some("plan".to_string()),
+            start_transitions: Vec::new(),
             stages,
             extensions: Extensions::new(),
         };

@@ -71,33 +71,43 @@ To build the macOS bundle, install [cargo-packager](https://github.com/crabnebul
 
 ```
 my-factory/
-├── factory.yaml          # repositories, defaults, blueprint
+├── factory.yaml          # repositories, workerDefaults, mcpServers, blueprint
 ├── targets.local.yaml    # Factoria only, gitignored: repository name -> local checkout
-├── stages/               # long stage prompts
+├── stages/               # stage prompt files referenced by blueprint
 ├── workers/              # worker.md per worker, with its own skills/
 ├── skills/               # shared skills (SKILL.md)
 ├── scorers/              # scorer.md per scorer
-└── benchmarks/           # suites of reference tasks
+├── benchmarks/           # suites of reference tasks
+├── automations/          # event- or cron-driven triggers (automation.md)
+├── runners/              # execution environment definitions
+└── webhooks/             # inbound webhook sources
 ```
 
-Everything except `targets.local.yaml` comes from [OFS v0.1](https://github.com/warpdotdev/open-factory-spec/blob/main/SPEC.md). Factoria adds that local file to find each repository on disk. OFS also defines `automations/`, `runners/` and `webhooks/`, which Factoria does not use yet.
+Everything except `targets.local.yaml` follows [OFS v0.1](https://github.com/warpdotdev/open-factory-spec/blob/main/SPEC.md). Factoria adds `targets.local.yaml` to map repositories to local checkouts. `factory.yaml` `mcpServers` are injected into runs and `automations/` cron triggers feed the Scheduler; event webhooks and remote runners are validated and ready for future execution engines.
 
 ```yaml
 schemaVersion: "0.1"
 name: my-factory
+codeForges:
+  - github
 repositories:
-  - name: app-backend
+  - owner: my-org
+    name: app-backend
+workerDefaults:
+  model: claude-sonnet-4-6
 blueprint:
   worker: foreman
   start:
     to: plan
   stages:
     plan:
+      worker: foreman
       prompt: Analyze the task and outline a concise plan.
       gates:
         plan_signoff:
           when: Always.
           prompt: Review the plan before any code is written.
+          outputs: "'approved' or 'revise' with feedback."
       to: implement
     implement:
       worker: implementer
@@ -114,7 +124,7 @@ blueprint:
           when: Checks fail.
 ```
 
-Unknown keys are ignored. Local extensions start with `x-`, for example `x-model` (model of a stage), `x-profile` (default launch profile) or `x-client` (grouping in the sidebar).
+Unknown keys are rejected per OFS v0.1 (`additionalProperties: false`). Local extensions start with `x-`, for example `x-model` (model of a stage), `x-profile` (default launch profile) or `x-client` (grouping in the sidebar).
 
 ## Command line
 

@@ -1,4 +1,4 @@
-//! Benchmark suite execution and ref-vs-ref comparison (Milestone M5).
+//! Benchmark suite execution and ref-vs-ref / config-vs-config comparison (OFS v0.1 §5.8).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -9,9 +9,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::ofs::{self, BenchmarkTask, Factory, StartingRepoRef};
+use crate::ofs::{self, BenchmarkSuite, BenchmarkTask, Factory, StartingRepoRef};
 use crate::runner::{self, GatePolicy};
-use crate::scorers::{self, ScoreOutput};
+use crate::scorers::{self, ScoreContext, ScoreOutput};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BenchTaskResult {
@@ -204,6 +204,45 @@ pub fn checkout_factory_ref(
     Ok(dest)
 }
 
+/// Apply an OFS `suite.yaml → configurations` variant onto a copy of `factory`.
+pub fn apply_benchmark_configuration(
+    factory: &Factory,
+    suite: &BenchmarkSuite,
+    config_name: &str,
+) -> Result<Factory> {
+    let cfg = suite
+        .configurations
+        .iter()
+        .find(|c| c.name == config_name)
+        .ok_or_else(|| {
+            let avail: Vec<&str> = suite
+                .configurations
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect();
+            anyhow!(
+                "benchmark configuration '{}' not found in suite '{}' (available: [{}])",
+                config_name,
+                suite.slug,
+                avail.join(", ")
+            )
+        })?;
+
+    let mut updated = factory.clone();
+    for wo in &cfg.workers {
+        if let Some(worker) = updated.workers.get_mut(&wo.worker) {
+            if let Some(ref model) = wo.model {
+                worker.model = Some(model.clone());
+                worker.harness = None;
+            } else if let Some(ref harness) = wo.harness {
+                worker.harness = Some(harness.clone());
+                worker.model = None;
+            }
+        }
+    }
+    Ok(updated)
+}
+
 /// Run a benchmark suite against `factory_path` (optionally checked out at `factory_ref`).
 pub fn run_benchmark_suite(
     factory_path: &Path,
@@ -213,10 +252,11 @@ pub fn run_benchmark_suite(
     data_root: &Path,
     cache_root: &Path,
 ) -> Result<BenchSuiteResult> {
-    run_benchmark_suite_with_profile(
+    run_benchmark_suite_with_config(
         factory_path,
         suite_name,
         factory_ref,
+        None,
         lfactory_bin,
         data_root,
         cache_root,
@@ -237,7 +277,33 @@ pub fn run_benchmark_suite_with_profile(
     env: &[(String, String)],
     model_override: Option<&str>,
 ) -> Result<BenchSuiteResult> {
-    let (effective_factory_dir, resolved_ref) = match factory_ref {
+    run_benchmark_suite_with_config(
+        factory_path,
+        suite_name,
+        factory_ref,
+        None,
+        lfactory_bin,
+        data_root,
+        cache_root,
+        env,
+        model_override,
+    )
+}
+
+/// Run a benchmark suite with optional git ref checkout and optional OFS `configurations` variant name.
+#[allow(clippy::too_many_arguments)]
+pub fn run_benchmark_suite_with_config(
+    factory_path: &Path,
+    suite_name: &str,
+    factory_ref: Option<&str>,
+    config_name: Option<&str>,
+    lfactory_bin: &Path,
+    data_root: &Path,
+    cache_root: &Path,
+    env: &[(String, String)],
+    model_override: Option<&str>,
+) -> Result<BenchSuiteResult> {
+    let (effective_factory_dir, base_ref_label) = match factory_ref {
         Some(git_ref) => {
             let dir = checkout_factory_ref(factory_path, git_ref, cache_root)?;
             (dir, git_ref.to_string())
@@ -248,7 +314,7 @@ pub fn run_benchmark_suite_with_profile(
         }
     };
 
-    let factory = ofs::load_factory(&effective_factory_dir).map_err(|errs| {
+    let loaded_factory = ofs::load_factory(&effective_factory_dir).map_err(|errs| {
         let joined = errs
             .iter()
             .map(ToString::to_string)
@@ -261,20 +327,44 @@ pub fn run_benchmark_suite_with_profile(
         )
     })?;
 
-    let suite = factory.benchmarks.get(suite_name).ok_or_else(|| {
-        let avail: Vec<&str> = factory.benchmarks.keys().map(String::as_str).collect();
-        anyhow!(
-            "benchmark suite '{}' not found in factory '{}' (available: [{}])",
-            suite_name,
-            factory.name,
-            avail.join(", ")
-        )
-    })?;
+    let suite = loaded_factory
+        .benchmarks
+        .get(suite_name)
+        .cloned()
+        .ok_or_else(|| {
+            let avail: Vec<&str> = loaded_factory
+                .benchmarks
+                .keys()
+                .map(String::as_str)
+                .collect();
+            anyhow!(
+                "benchmark suite '{}' not found in factory '{}' (available: [{}])",
+                suite_name,
+                loaded_factory.name,
+                avail.join(", ")
+            )
+        })?;
+
+    let (factory, resolved_ref) = match config_name.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(cname) => {
+            let configured = apply_benchmark_configuration(&loaded_factory, &suite, cname)?;
+            (configured, format!("{base_ref_label}@{cname}"))
+        }
+        None => (loaded_factory, base_ref_label),
+    };
 
     let gate_policy = parse_gate_policy(suite.x_gate_policy.as_deref())?;
-    let mut task_results = Vec::with_capacity(suite.tasks.len());
+    let ordered_slugs: Vec<&String> = if !suite.task_order.is_empty() {
+        suite.task_order.iter().collect()
+    } else {
+        suite.tasks.keys().collect()
+    };
+    let mut task_results = Vec::with_capacity(ordered_slugs.len());
 
-    for (task_slug, task) in &suite.tasks {
+    for task_slug in ordered_slugs {
+        let Some(task) = suite.tasks.get(task_slug) else {
+            continue;
+        };
         let (target_repo, base_sha) = resolve_task_target(&factory, task).with_context(|| {
             format!(
                 "failed to resolve target repository for benchmark task '{}'",
@@ -310,10 +400,14 @@ pub fn run_benchmark_suite_with_profile(
         let mut gen_cfg =
             runner::generate_run_config(&factory, &run_id, &session_id, lfactory_bin, cache_root)?;
         gen_cfg.env = env.to_vec();
-        gen_cfg.model = model_override
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(str::to_string);
+        gen_cfg.model = if config_name.is_some() {
+            None
+        } else {
+            model_override
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(str::to_string)
+        };
 
         let headless = runner::run_headless(
             &factory,
@@ -326,14 +420,45 @@ pub fn run_benchmark_suite_with_profile(
         )
         .with_context(|| format!("headless run failed for benchmark task '{}'", task_slug))?;
 
+        let executed_stages: Vec<String> = headless
+            .stage_events
+            .iter()
+            .map(|e| e.stage.clone())
+            .collect();
+        let executed_workers: Vec<String> = factory
+            .blueprint
+            .as_ref()
+            .map(|bp| {
+                executed_stages
+                    .iter()
+                    .filter_map(|st| {
+                        bp.find_stage(st)
+                            .and_then(|s| s.worker.clone())
+                            .or_else(|| bp.worker.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let score_ctx = ScoreContext {
+            executed_stages: Some(&executed_stages),
+            executed_workers: Some(&executed_workers),
+            task_prompt: Some(&task.prompt),
+            success_criteria: Some(&task.success_criteria),
+            respect_sampling: false,
+            run_id: Some(&run_id),
+        };
+
         let scores = run_suite_scorers(
             &factory,
-            suite.scorers.as_deref(),
+            &suite,
+            task,
             &wt_info.path,
             &wt_info.base_sha,
             headless.transcript_path.as_deref(),
             env,
             model_override,
+            &score_ctx,
         )
         .with_context(|| format!("scorers failed for benchmark task '{}'", task_slug))?;
 
@@ -358,7 +483,7 @@ pub fn run_benchmark_suite_with_profile(
 
     Ok(BenchSuiteResult {
         factory_name: factory.name,
-        suite: suite.slug.clone(),
+        suite: suite.slug,
         factory_ref: resolved_ref,
         tasks: task_results,
     })
@@ -507,32 +632,32 @@ fn parse_gate_policy(raw: Option<&str>) -> Result<GatePolicy> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_suite_scorers(
     factory: &Factory,
-    suite_scorers: Option<&[String]>,
+    suite: &BenchmarkSuite,
+    task: &BenchmarkTask,
     worktree: &Path,
     base_ref: &str,
     transcript_path: Option<&Path>,
     env: &[(String, String)],
     model_override: Option<&str>,
+    ctx: &ScoreContext<'_>,
 ) -> Result<Vec<ScoreOutput>> {
-    if let Some(slugs) = suite_scorers {
+    // OFS §4: Scorers inherit model from scorerDefaults ONLY, never from workerDefaults.
+    let default_model = factory
+        .scorer_defaults
+        .as_ref()
+        .and_then(|d| d.model.as_deref());
+
+    let mut results = if let Some(slugs) = suite.x_scorers.as_deref() {
         if !slugs.is_empty() {
-            let default_model = factory
-                .scorer_defaults
-                .as_ref()
-                .and_then(|d| d.model.as_deref())
-                .or_else(|| {
-                    factory
-                        .worker_defaults
-                        .as_ref()
-                        .and_then(|d| d.model.as_deref())
-                });
-            let mut results = Vec::with_capacity(slugs.len());
+            let mut out = Vec::with_capacity(slugs.len());
             for slug in slugs {
                 let scorer = factory.scorers.get(slug).ok_or_else(|| {
                     anyhow!(
-                        "benchmark suite references unknown scorer '{}' in factory '{}'",
+                        "benchmark suite '{}' references unknown scorer '{}' in factory '{}'",
+                        suite.slug,
                         slug,
                         factory.name
                     )
@@ -541,63 +666,90 @@ fn run_suite_scorers(
                     .filter(|m| !m.trim().is_empty())
                     .or(scorer.model.as_deref())
                     .or(default_model);
-                results.push(scorers::run_scorer_with_env(
+                out.push(scorers::run_scorer_with_context(
                     scorer,
                     worktree,
                     base_ref,
                     transcript_path,
                     model,
                     env,
+                    ctx,
                 )?);
             }
-            return Ok(results);
+            out
+        } else {
+            scorers::run_applicable_scorers(
+                factory,
+                worktree,
+                base_ref,
+                transcript_path,
+                env,
+                model_override,
+                ctx,
+            )?
         }
+    } else {
+        scorers::run_applicable_scorers(
+            factory,
+            worktree,
+            base_ref,
+            transcript_path,
+            env,
+            model_override,
+            ctx,
+        )?
+    };
+
+    // Run built-in OFS correctness scorer when `correctnessScorer` is declared or no factory scorer ran.
+    if suite.correctness_scorer.is_some() || results.is_empty() {
+        let model = model_override
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                suite
+                    .correctness_scorer
+                    .as_ref()
+                    .and_then(|c| c.model.as_deref())
+            })
+            .or(default_model);
+        results.push(scorers::run_correctness_scorer(
+            &task.title,
+            &task.prompt,
+            &task.success_criteria,
+            worktree,
+            base_ref,
+            transcript_path,
+            model,
+            env,
+        )?);
     }
-    scorers::run_all_scorers_with_profile(
-        factory,
-        worktree,
-        base_ref,
-        transcript_path,
-        env,
-        model_override,
-    )
+
+    Ok(results)
 }
 
 fn resolve_task_target(
     factory: &Factory,
     task: &BenchmarkTask,
 ) -> Result<(PathBuf, Option<String>)> {
-    let mut repo_name = task.repository.clone();
-    let mut base_sha = task.base_sha.clone();
+    let mut repo_name: Option<String> = None;
+    let mut base_sha: Option<String> = None;
 
-    if (repo_name.is_none() || base_sha.is_none()) && !task.starting_repo_refs.is_empty() {
-        if let Some(first) = task.starting_repo_refs.first() {
-            match first {
-                StartingRepoRef::Object { repo, git_ref, .. } => {
-                    if repo_name.is_none() {
-                        repo_name = Some(repo.clone());
-                    }
-                    if base_sha.is_none() {
-                        base_sha = Some(git_ref.clone());
-                    }
-                }
-                StartingRepoRef::Shorthand(spec) => {
-                    let (lhs, rhs) = match spec.rsplit_once('@') {
-                        Some((l, r)) => (l, Some(r.to_string())),
-                        None => (spec.as_str(), None),
-                    };
-                    let parsed_repo = lhs
-                        .rsplit(['/', ':'])
-                        .next()
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string);
-                    if repo_name.is_none() {
-                        repo_name = parsed_repo;
-                    }
-                    if base_sha.is_none() {
-                        base_sha = rhs;
-                    }
-                }
+    if let Some(first) = task.starting_repo_refs.first() {
+        match first {
+            StartingRepoRef::Object { repo, git_ref, .. } => {
+                repo_name = Some(repo.clone());
+                base_sha = Some(git_ref.clone());
+            }
+            StartingRepoRef::Shorthand(spec) => {
+                let (lhs, rhs) = match spec.rsplit_once('@') {
+                    Some((l, r)) => (l, Some(r.to_string())),
+                    None => (spec.as_str(), None),
+                };
+                repo_name = lhs
+                    .rsplit(['/', ':'])
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                base_sha = rhs;
             }
         }
     }
@@ -608,7 +760,7 @@ fn resolve_task_target(
 
     let repo_name = repo_name.ok_or_else(|| {
         anyhow!(
-            "benchmark task '{}' does not specify a repository",
+            "benchmark task '{}' does not specify a repository in startingRepoRefs",
             task.slug
         )
     })?;

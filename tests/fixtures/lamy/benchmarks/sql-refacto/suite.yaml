@@ -1,7 +1,8 @@
 name: SQL Refactoring Benchmarks
 description: Benchmark suite built from merged refacto/sql-* branches.
+scopeMode: task
 x-gate-policy: approve
-scorers:
+x-scorers:
   - conventions
   - iso-behavior
   - phpstan-baseline

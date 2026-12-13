@@ -8,7 +8,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::db::{now_iso, Database, GateRecord, RunRecord, ScoreRecord};
-use crate::ofs::{self, BlueprintConfig, StringOrList};
+use crate::ofs::{self, BlueprintConfig};
 
 /// Atomically write JSON to `dir/filename` via temp file + rename.
 pub fn write_atomic_json<T: Serialize>(dir: &Path, filename: &str, value: &T) -> Result<()> {
@@ -352,13 +352,6 @@ pub fn refresh_all(db: &Database, ui_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn string_or_list_to_option(val: &Option<StringOrList>) -> Option<String> {
-    val.as_ref().map(|s| match s {
-        StringOrList::Single(v) => v.clone(),
-        StringOrList::List(v) => v.join("\n"),
-    })
-}
-
 fn blueprint_to_snapshot(bp: &BlueprintConfig) -> BlueprintSnapshot {
     let stages = bp
         .stages
@@ -367,8 +360,8 @@ fn blueprint_to_snapshot(bp: &BlueprintConfig) -> BlueprintSnapshot {
             name: st.name.clone(),
             worker: st.worker.clone().or_else(|| bp.worker.clone()),
             prompt: st.prompt.clone(),
-            inputs: string_or_list_to_option(&st.inputs),
-            outputs: string_or_list_to_option(&st.outputs),
+            inputs: st.inputs.clone(),
+            outputs: st.outputs.clone(),
             gates: st
                 .gates
                 .values()

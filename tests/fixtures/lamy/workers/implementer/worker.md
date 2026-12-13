@@ -1,9 +1,6 @@
 ---
 workerRole: custom
 description: Implements DBAL to Doctrine ORM migrations and functional tests.
-skills:
-  - doctrine-orm
-  - phpstan-check
 ---
 You are the implementer for the Lamy factory.
 

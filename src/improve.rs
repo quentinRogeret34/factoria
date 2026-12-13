@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::bench::{run_benchmark_suite_with_profile, BenchSuiteResult};
 use crate::ofs;
+use crate::runner;
 use crate::scorers::ScoreOutput;
 
 const ALLOWED_PREFIXES: &[&str] = &["skills/", "workers/", "stages/"];
@@ -204,37 +205,16 @@ pub fn run_improve_with_profile(
     let mut guard = WorktreeGuard::new(factory_repo.to_path_buf(), worktree_path.clone());
 
     let prompt = build_improve_prompt(&factory.name, low_runs);
-    let mut claude_cmd = Command::new("claude");
-    for (k, v) in env {
-        if v.is_empty() {
-            claude_cmd.env_remove(k);
-        } else {
-            claude_cmd.env(k, v);
-        }
-    }
-    claude_cmd
-        .arg("-p")
-        .arg(&prompt)
-        .arg("--output-format")
-        .arg("json")
-        .current_dir(worktree_path.join(&prefix));
-    if let Some(m) = model_override.filter(|m| !m.trim().is_empty()) {
-        claude_cmd.arg("--model").arg(m);
-    }
-    let claude_output = claude_cmd
-        .output()
-        .context("failed to spawn `claude -p` for self-improvement")?;
-
-    let claude_stdout = String::from_utf8_lossy(&claude_output.stdout).to_string();
-    let claude_stderr = String::from_utf8_lossy(&claude_output.stderr).to_string();
-    if !claude_output.status.success() {
-        return Err(anyhow!(
-            "`claude -p` for self-improvement exited with {}: stderr={}, stdout={}",
-            claude_output.status,
-            claude_stderr.trim(),
-            claude_stdout.trim()
-        ));
-    }
+    let harness = runner::harness_from_env(env);
+    let claude_stdout = runner::run_harness_prompt(
+        &harness,
+        &prompt,
+        &worktree_path.join(&prefix),
+        model_override,
+        env,
+        true,
+    )
+    .context("self-improvement agent invocation failed")?;
 
     // Uncommit anything the agent may have committed so the safety boundary applies uniformly.
     run_git(&worktree_path, &["reset", "--mixed", &base_ref])
@@ -296,55 +276,51 @@ pub fn run_improve_with_profile(
         format!("Updated {} file(s) on {}", changed_files.len(), branch)
     };
 
-    // Benchmark `base_ref` vs `branch` if a suite is specified or present in the factory.
-    let resolved_suite = suite_name
-        .map(str::to_string)
-        .or_else(|| factory.benchmarks.keys().next().cloned());
-
-    let (task_deltas, score_delta, max_score, cost_delta_usd) = if let Some(suite) = resolved_suite
-    {
-        if factory.benchmarks.contains_key(&suite) {
-            let base_bench = run_benchmark_suite_with_profile(
-                factory_repo,
-                &suite,
-                Some(&base_ref),
-                lfactory_bin,
-                data_root,
-                cache_root,
-                env,
-                model_override,
-            )
-            .with_context(|| {
-                format!(
-                    "failed to run baseline benchmark suite '{}' on '{}'",
-                    suite, base_ref
+    // Benchmark `base_ref` vs `branch` only when a benchmark suite is explicitly requested.
+    let (task_deltas, score_delta, max_score, cost_delta_usd) =
+        if let Some(suite) = suite_name.map(str::trim).filter(|s| !s.is_empty()) {
+            if factory.benchmarks.contains_key(suite) {
+                let base_bench = run_benchmark_suite_with_profile(
+                    factory_repo,
+                    suite,
+                    Some(&base_ref),
+                    lfactory_bin,
+                    data_root,
+                    cache_root,
+                    env,
+                    model_override,
                 )
-            })?;
+                .with_context(|| {
+                    format!(
+                        "failed to run baseline benchmark suite '{}' on '{}'",
+                        suite, base_ref
+                    )
+                })?;
 
-            let new_bench = run_benchmark_suite_with_profile(
-                factory_repo,
-                &suite,
-                Some(&branch),
-                lfactory_bin,
-                data_root,
-                cache_root,
-                env,
-                model_override,
-            )
-            .with_context(|| {
-                format!(
-                    "failed to run candidate benchmark suite '{}' on '{}'",
-                    suite, branch
+                let new_bench = run_benchmark_suite_with_profile(
+                    factory_repo,
+                    suite,
+                    Some(&branch),
+                    lfactory_bin,
+                    data_root,
+                    cache_root,
+                    env,
+                    model_override,
                 )
-            })?;
+                .with_context(|| {
+                    format!(
+                        "failed to run candidate benchmark suite '{}' on '{}'",
+                        suite, branch
+                    )
+                })?;
 
-            compute_bench_deltas(&base_bench, &new_bench)
+                compute_bench_deltas(&base_bench, &new_bench)
+            } else {
+                (Vec::new(), 0.0, 0.0, 0.0)
+            }
         } else {
             (Vec::new(), 0.0, 0.0, 0.0)
-        }
-    } else {
-        (Vec::new(), 0.0, 0.0, 0.0)
-    };
+        };
 
     Ok(ImproveProposal {
         id: Uuid::new_v4().to_string(),

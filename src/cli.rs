@@ -119,7 +119,7 @@ pub enum Commands {
         /// Run identifier.
         run_id: String,
     },
-    /// Run a benchmark suite against a factory git ref.
+    /// Run a benchmark suite against a factory git ref or OFS configuration variant.
     Bench {
         /// Factory name or path.
         factory: String,
@@ -131,6 +131,12 @@ pub enum Commands {
         /// Optional second git ref to compare against.
         #[arg(long)]
         compare: Option<String>,
+        /// Optional OFS `suite.yaml` configuration name to apply for the first run.
+        #[arg(long)]
+        config: Option<String>,
+        /// Optional second OFS `suite.yaml` configuration name to compare against.
+        #[arg(long)]
+        compare_config: Option<String>,
         /// Launch profile name from settings.json.
         #[arg(long)]
         profile: Option<String>,
@@ -292,6 +298,8 @@ pub fn execute(cli: Cli) -> ExitCode {
             suite,
             git_ref,
             compare,
+            config,
+            compare_config,
             profile,
         }) => wrap_result(
             "bench",
@@ -300,6 +308,8 @@ pub fn execute(cli: Cli) -> ExitCode {
                 &suite,
                 git_ref.as_deref(),
                 compare.as_deref(),
+                config.as_deref(),
+                compare_config.as_deref(),
                 profile.as_deref(),
             ),
         ),
@@ -425,14 +435,25 @@ fn cmd_validate(factory_path: &Path, json_output: bool) -> ExitCode {
         }
     } else if report.is_ok() {
         let name = report.factory_name.as_deref().unwrap_or("<unknown>");
+        let mut extras = String::new();
+        if report.summary.automations > 0 {
+            extras.push_str(&format!(", {} automations", report.summary.automations));
+        }
+        if report.summary.runners > 0 {
+            extras.push_str(&format!(", {} runners", report.summary.runners));
+        }
+        if report.summary.webhooks > 0 {
+            extras.push_str(&format!(", {} webhooks", report.summary.webhooks));
+        }
         println!(
-            "OK: factory '{}' ({} stages, {} workers, {} skills, {} scorers, {} benchmark suites)",
+            "OK: factory '{}' ({} stages, {} workers, {} skills, {} scorers, {} benchmark suites{})",
             name,
             report.summary.stages,
             report.summary.workers,
             report.summary.skills,
             report.summary.scorers,
             report.summary.benchmarks,
+            extras,
         );
     } else {
         for err in &report.errors {
@@ -897,11 +918,14 @@ fn resolve_profile_env_model(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_bench(
     factory_arg: &str,
     suite_name: &str,
     git_ref: Option<&str>,
     compare_ref: Option<&str>,
+    config_name: Option<&str>,
+    compare_config: Option<&str>,
     profile_arg: Option<&str>,
 ) -> Result<()> {
     let (database, data_dir, cache_dir, ui_dir) = open_db_and_ui()?;
@@ -913,10 +937,11 @@ fn cmd_bench(
         resolve_profile_env_model(&data_dir, profile_arg, factory_default_profile.as_deref())?;
     let lfactory_bin = current_lfactory_bin();
 
-    let res_a = bench::run_benchmark_suite_with_profile(
+    let res_a = bench::run_benchmark_suite_with_config(
         &factory_path,
         suite_name,
         git_ref,
+        config_name,
         &lfactory_bin,
         &data_dir,
         &cache_dir,
@@ -925,11 +950,12 @@ fn cmd_bench(
     )?;
     persist_bench_suite(&database, &res_a)?;
 
-    if let Some(other_ref) = compare_ref {
-        let res_b = bench::run_benchmark_suite_with_profile(
+    if compare_ref.is_some() || compare_config.is_some() {
+        let res_b = bench::run_benchmark_suite_with_config(
             &factory_path,
             suite_name,
-            Some(other_ref),
+            compare_ref.or(git_ref),
+            compare_config.or(config_name),
             &lfactory_bin,
             &data_dir,
             &cache_dir,
@@ -1093,11 +1119,25 @@ fn cmd_schedules(factory_filter: Option<&str>) -> Result<()> {
             .map(|l| ("local", l.spec()))
             .collect::<Vec<_>>();
         for (source, spec) in yaml.into_iter().map(|s| ("factory.yaml", s)).chain(locals) {
+            let ref_now = if spec.utc {
+                chrono::Utc::now().naive_utc()
+            } else {
+                now
+            };
             let next = ofs::CronExpr::parse(&spec.cron)
                 .ok()
                 .filter(|_| spec.enabled)
-                .and_then(|c| c.next_after(&now))
-                .map(|t| t.format("%Y-%m-%d %H:%M").to_string());
+                .and_then(|c| c.next_after(&ref_now))
+                .map(|t| {
+                    if spec.utc {
+                        t.and_utc()
+                            .with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string()
+                    } else {
+                        t.format("%Y-%m-%d %H:%M").to_string()
+                    }
+                });
             let last = state
                 .iter()
                 .find(|s| s.factory_name == f.name && s.name == spec.name)
@@ -1236,16 +1276,57 @@ fn cmd_init(
         yaml.push_str(&format!("x-budget-usd: {b:.2}\n"));
     }
 
-    if !parsed_repos.is_empty() {
+    let mut detected_forges: Vec<String> = Vec::new();
+    let mut repo_entries: Vec<(String, String, Option<String>)> = Vec::new();
+    for (rname, rpath) in &parsed_repos {
+        let (owner, forge) = rpath
+            .as_deref()
+            .map(Path::new)
+            .filter(|p| p.is_dir())
+            .map(runner::detect_git_repo_meta)
+            .unwrap_or((None, None));
+        if let Some(ref f) = forge {
+            if !detected_forges.contains(f) {
+                detected_forges.push(f.clone());
+            }
+        }
+        let owner = owner
+            .or_else(|| {
+                client
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "local".to_string());
+        repo_entries.push((owner, rname.clone(), forge));
+    }
+
+    if !detected_forges.is_empty() {
+        yaml.push_str("codeForges:\n");
+        for f in &detected_forges {
+            yaml.push_str(&format!("  - {f}\n"));
+        }
+    }
+
+    if repo_entries.is_empty() {
+        yaml.push_str("repositories: []\n");
+    } else {
         yaml.push_str("repositories:\n");
-        for (rname, _) in &parsed_repos {
-            yaml.push_str(&format!("  - name: {rname}\n"));
+        for (owner, rname, forge) in &repo_entries {
+            yaml.push_str(&format!("  - owner: {owner}\n    name: {rname}\n"));
+            if detected_forges.len() > 1 {
+                if let Some(cf) = forge {
+                    yaml.push_str(&format!("    codeForge: {cf}\n"));
+                }
+            }
         }
     }
 
     if extends.is_none() {
         yaml.push_str(
-            "blueprint:\n\
+            "workerDefaults:\n\
+             \x20 model: claude-sonnet-4-6\n\
+             blueprint:\n\
              \x20 worker: foreman\n\
              \x20 start:\n\
              \x20   to: plan\n\
@@ -1278,11 +1359,11 @@ fn cmd_init(
         std::fs::create_dir_all(&impl_dir)?;
         std::fs::write(
             foreman_dir.join("worker.md"),
-            "---\nname: foreman\nworkerRole: foreman\ndescription: Coordinates blueprint stages\n---\nCoordinate the run, follow stage transitions, and report outputs clearly.\n",
+            "---\nworkerRole: foreman\ndescription: Coordinates blueprint stages\n---\nCoordinate the run, follow stage transitions, and report outputs clearly.\n",
         )?;
         std::fs::write(
             impl_dir.join("worker.md"),
-            "---\nname: implementer\nworkerRole: custom\ndescription: Implements and verifies code changes\n---\nImplement the requested task cleanly and verify with the repository's test suite.\n",
+            "---\nworkerRole: implement\ndescription: Implements and verifies code changes\n---\nImplement the requested task cleanly and verify with the repository's test suite.\n",
         )?;
     }
 
