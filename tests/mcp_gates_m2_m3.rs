@@ -17,8 +17,9 @@ fn fixture_lamy() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lamy")
 }
 
+// Ten seconds: a loaded CI runner can take more than two to bind the socket.
 async fn wait_for_socket(socket: &Path) {
-    for _ in 0..100 {
+    for _ in 0..500 {
         if socket.exists() {
             return;
         }
