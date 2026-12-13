@@ -309,6 +309,8 @@ fn handle_keyboard_input(ui: &mut Ui, session: &TerminalSession) {
     }
 }
 
+// `focus_id` only feeds the macOS file picker.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 #[allow(clippy::too_many_arguments)]
 fn paint_snapshot(
     ui: &mut Ui,
