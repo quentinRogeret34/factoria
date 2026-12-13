@@ -38,6 +38,8 @@ const RUN_FILTERS: [(&str, Option<&str>); 5] = [
 
 type NavEntry = (NavTab, &'static str, &'static str, Option<(usize, Color32)>);
 
+const PROJECTS_MIN_HEIGHT: f32 = 90.0;
+
 pub fn render_sidebar(root: &mut Ui, app: &mut LocalFactoryApp) {
     let ctx = &root.ctx().clone();
     let terminal_shown = app.selected_tab == NavTab::Terminal
@@ -207,7 +209,13 @@ pub fn render_sidebar(root: &mut Ui, app: &mut LocalFactoryApp) {
             brand(ui, app.daemon_alive);
             ui.add_space(14.0);
 
-            let projects_h = 30.0 + 46.0 * app.factories.len().clamp(1, 4) as f32;
+            let default_projects_h = 30.0 + 46.0 * app.factories.len().clamp(1, 4) as f32;
+            let max_projects_h = (ui.available_height() * 0.7).max(PROJECTS_MIN_HEIGHT);
+            let projects_h = app
+                .settings
+                .sidebar_projects_height
+                .unwrap_or(default_projects_h)
+                .clamp(PROJECTS_MIN_HEIGHT, max_projects_h);
             let menu_h = (ui.available_height() - projects_h - 16.0).max(80.0);
             ScrollArea::vertical()
                 .id_salt("sidebar_menu")
@@ -233,10 +241,38 @@ pub fn render_sidebar(root: &mut Ui, app: &mut LocalFactoryApp) {
                 ui.add_space(rest);
             }
             let line = ui.cursor().top();
+            let x_range = ui.max_rect().x_range().expand(12.0);
+            let handle = ui
+                .interact(
+                    egui::Rect::from_x_y_ranges(x_range, (line - 4.0)..=(line + 4.0)),
+                    ui.scope_id().with("projects_resize"),
+                    Sense::click_and_drag(),
+                )
+                .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+                .on_hover_text(tr("Drag to resize, double-click to reset"));
+            if handle.dragged() {
+                app.settings.sidebar_projects_height = Some(
+                    (projects_h - handle.drag_delta().y).clamp(PROJECTS_MIN_HEIGHT, max_projects_h),
+                );
+            }
+            if handle.drag_stopped() {
+                app.set_sidebar_projects_height(app.settings.sidebar_projects_height);
+            }
+            if handle.double_clicked() {
+                app.set_sidebar_projects_height(None);
+            }
+            let active = handle.hovered() || handle.dragged();
             ui.painter().hline(
-                ui.max_rect().x_range().expand(12.0),
+                x_range,
                 line,
-                Stroke::new(1.0_f32, theme::border_subtle()),
+                Stroke::new(
+                    if active { 2.0_f32 } else { 1.0_f32 },
+                    if active {
+                        theme::border_control()
+                    } else {
+                        theme::border_subtle()
+                    },
+                ),
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {

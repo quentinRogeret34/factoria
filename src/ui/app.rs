@@ -816,6 +816,12 @@ impl LocalFactoryApp {
         }
     }
 
+    pub fn set_sidebar_projects_height(&mut self, height: Option<f32>) {
+        self.settings.sidebar_projects_height = height;
+        self.settings_draft.sidebar_projects_height = height;
+        let _ = self.settings.save(&self.cfg.data_dir);
+    }
+
     pub fn toggle_sidebar(&mut self) {
         self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
         self.settings_draft.sidebar_collapsed = self.settings.sidebar_collapsed;

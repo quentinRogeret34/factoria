@@ -142,6 +142,9 @@ pub struct Settings {
     pub light: bool,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    /// Height of the sidebar's Projects section once the user has dragged it; `None` sizes it to the project count.
+    #[serde(default)]
+    pub sidebar_projects_height: Option<f32>,
     #[serde(default)]
     pub profiles: Vec<Profile>,
     #[serde(default)]
@@ -158,6 +161,7 @@ impl Default for Settings {
             french,
             light: false,
             sidebar_collapsed: false,
+            sidebar_projects_height: None,
             profiles: vec![Profile {
                 name: "Default".to_string(),
                 icon: "claude".to_string(),

@@ -62,6 +62,9 @@ fn translate(s: &str, french: bool) -> &str {
         "Browse" => "Parcourir",
         "Sync workspaces" => "Synchroniser",
         "Sync workspace factories" => "Synchroniser les dossiers de projets",
+        "Drag to resize, double-click to reset" => {
+            "Glisser pour redimensionner, double-clic pour réinitialiser"
+        }
         "Sync" => "Synchroniser",
         "Projects overview: runs, spend, scores and repositories" => {
             "Vue d'ensemble de vos projets : runs, dépenses, scores et dépôts"
