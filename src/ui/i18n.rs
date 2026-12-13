@@ -618,6 +618,8 @@ fn translate(s: &str, french: bool) -> &str {
         "Failed to save schedule: {}" => "Échec de l'enregistrement de la planification : {}",
         "Schedule '{}' moved to factory.yaml" => "Planification '{}' déplacée dans factory.yaml",
         "Failed to update factory.yaml: {}" => "Échec de la mise à jour de factory.yaml : {}",
+        "No run yet" => "Aucun run pour l'instant",
+        "The runs of this project show up here." => "Les runs de ce projet apparaissent ici.",
         _ => s,
     }
 }

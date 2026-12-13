@@ -2287,7 +2287,8 @@ fn render_dashboard(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                 .add(egui::Button::new(theme::caption("View all")).frame(false))
                                 .clicked()
                             {
-                                app.run_filter = None;
+                                app.selected_tab = NavTab::Terminal;
+                                app.sessions_history = true;
                             }
                         });
                         live_run_cards(ui, app, &runs);
@@ -3507,13 +3508,13 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     }
 }
 
-/// Ended runs of the selected project (or all projects), newest first.
+/// Every run of the selected project (or all projects), newest first. Live ones are listed
+/// too, so this is the full list "View all" opens, but they cannot be selected or deleted.
 fn history_runs(app: &LocalFactoryApp) -> Vec<RunRecord> {
     let factory = app.selected_factory_name.as_deref();
     let mut runs: Vec<RunRecord> = app
         .runs
         .iter()
-        .filter(|r| !theme::is_live_status(&r.status))
         .filter(|r| factory.is_none_or(|f| r.factory_name == f))
         .cloned()
         .collect();
@@ -3531,21 +3532,21 @@ fn run_duration(run: &RunRecord) -> Option<i64> {
 fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
     let runs = history_runs(app);
     if runs.is_empty() {
-        empty_state(
-            ui,
-            "No past run",
-            "Finished runs of this project show up here.",
-        );
+        empty_state(ui, "No run yet", "The runs of this project show up here.");
         return;
     }
+    let ended: Vec<&RunRecord> = runs
+        .iter()
+        .filter(|r| !theme::is_live_status(&r.status))
+        .collect();
     app.history_selected
-        .retain(|id| runs.iter().any(|r| &r.id == id));
+        .retain(|id| ended.iter().any(|r| &r.id == id));
 
     ui.horizontal(|ui| {
-        let mut all = app.history_selected.len() == runs.len();
+        let mut all = !ended.is_empty() && app.history_selected.len() == ended.len();
         if ui.checkbox(&mut all, tr("Select all")).changed() {
             app.history_selected = if all {
-                runs.iter().map(|r| r.id.clone()).collect()
+                ended.iter().map(|r| r.id.clone()).collect()
             } else {
                 HashSet::new()
             };
@@ -3577,9 +3578,13 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
                     .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        let live = theme::is_live_status(&run.status);
                         ui.horizontal(|ui| {
                             let mut checked = app.history_selected.contains(&run.id);
-                            if ui.checkbox(&mut checked, "").changed() {
+                            if ui
+                                .add_enabled(!live, egui::Checkbox::without_text(&mut checked))
+                                .changed()
+                            {
                                 if checked {
                                     app.history_selected.insert(run.id.clone());
                                 } else {
@@ -3593,7 +3598,7 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                 ui.painter(),
                                 rect.center(),
                                 theme::status_color(&run.status),
-                                false,
+                                live,
                             );
                             ui.vertical(|ui| {
                                 ui.label(
@@ -3619,10 +3624,11 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                 ui.label(theme::caption(&meta.join(" · ")));
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add(theme::ghost_button("Delete")).clicked() {
+                                if !live && ui.add(theme::ghost_button("Delete")).clicked() {
                                     app.history_confirm_delete = Some(vec![run.id.clone()]);
                                 }
-                                let resumable = run.mode == "interactive"
+                                let resumable = !live
+                                    && run.mode == "interactive"
                                     && run
                                         .worktree
                                         .as_deref()
@@ -5028,8 +5034,9 @@ fn plans_canvas(
     ui.scope_builder(egui::UiBuilder::new().max_rect(canvas), |ui| {
         ui.set_clip_rect(canvas);
         dotted_grid(ui.painter(), canvas);
+        // egui scales the scene layer after rasterising its text, so going past 100% blurs it.
         egui::Scene::new()
-            .zoom_range(0.3..=2.0)
+            .zoom_range(0.3..=1.0)
             .show(ui, &mut scene_rect, |ui| {
                 let painter = ui.painter().clone();
                 let bounds = layout
@@ -5146,11 +5153,11 @@ fn plans_canvas(
         canvas.left_bottom() + Vec2::new(14.0, -44.0),
         Vec2::new(200.0, 30.0),
     );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(bar)
-            .layout(Layout::left_to_right(Align::Center)),
-        |ui| {
+    // An area above the scene's layer, which would otherwise take the clicks meant for the bar.
+    egui::Area::new(ui.scope_id().with(("plan_zoom_bar", &key)))
+        .order(egui::Order::Middle)
+        .fixed_pos(bar.min)
+        .show(ui.ctx(), |ui| {
             Frame::new()
                 .fill(theme::bg_card())
                 .stroke(Stroke::new(1.0_f32, theme::border()))
@@ -5174,7 +5181,10 @@ fn plans_canvas(
                             );
                             continue;
                         }
-                        if ui.add(flat(label)).clicked() && scene_rect != Rect::ZERO {
+                        let enabled = label != "+" || zoom < 0.999;
+                        if ui.add_enabled(enabled, flat(label)).clicked()
+                            && scene_rect != Rect::ZERO
+                        {
                             scene_rect = Rect::from_center_size(
                                 scene_rect.center(),
                                 scene_rect.size() * factor,
@@ -5204,8 +5214,7 @@ fn plans_canvas(
                         scene_rect = Rect::ZERO;
                     }
                 });
-        },
-    );
+        });
     app.bp_scene.insert(key, scene_rect);
 }
 
