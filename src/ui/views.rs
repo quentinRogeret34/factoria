@@ -54,7 +54,7 @@ pub fn render_sidebar(root: &mut Ui, app: &mut LocalFactoryApp) {
 
     let collapsed = app.settings.sidebar_collapsed;
     let pending_gates = app.pending_gate_count();
-    let active_ptys = app.terminal_manager.ids().len();
+    let active_sessions = active_session_ids(app).len();
     let groups: [(&str, Vec<NavEntry>); 3] = [
         (
             "Execution",
@@ -64,7 +64,7 @@ pub fn render_sidebar(root: &mut Ui, app: &mut LocalFactoryApp) {
                     NavTab::Terminal,
                     "square-terminal",
                     "Sessions",
-                    (active_ptys > 0).then_some((active_ptys, theme::text_secondary())),
+                    (active_sessions > 0).then_some((active_sessions, theme::text_secondary())),
                 ),
                 (
                     NavTab::Gates,
@@ -340,7 +340,7 @@ pub fn render_sidebar(root: &mut Ui, app: &mut LocalFactoryApp) {
         });
 
     if let Some(name) = archive_req {
-        app.archive_factory(&name);
+        app.open_archive_factory(&name);
     }
 }
 
@@ -542,7 +542,7 @@ fn project_row_compact(
     let resp = resp.on_hover_text(tip);
     resp.context_menu(|ui| {
         if ui
-            .button(RichText::new(tr("Archive factory")).color(theme::amber()))
+            .button(RichText::new(tr("Archive project…")).color(theme::rose()))
             .clicked()
         {
             archive = true;
@@ -777,7 +777,7 @@ fn project_row(
     });
     resp.context_menu(|ui| {
         if ui
-            .button(RichText::new(tr("Archive factory")).color(theme::amber()))
+            .button(RichText::new(tr("Archive project…")).color(theme::rose()))
             .clicked()
         {
             archive = true;
@@ -1822,6 +1822,9 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     if app.new_project_open {
         render_new_project_modal(ctx, app);
     }
+    if app.archive_confirm_factory.is_some() {
+        render_archive_factory_modal(ctx, app);
+    }
     if app.add_factory_open {
         let mut register = false;
         let mut browse = false;
@@ -2185,6 +2188,140 @@ fn modal_frame() -> Frame {
         })
 }
 
+fn sharp_modal_frame() -> Frame {
+    let shadow_alpha = if theme::is_light() { 56 } else { 160 };
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+        .inner_margin(Margin::same(24))
+        .shadow(egui::Shadow {
+            offset: [0, 18],
+            blur: 48,
+            spread: 0,
+            color: Color32::from_black_alpha(shadow_alpha),
+        })
+}
+
+fn render_archive_factory_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+    let Some(name) = app.archive_confirm_factory.clone() else {
+        return;
+    };
+    let mut confirmed = false;
+    let mut cancelled = false;
+    let resp = egui::Modal::new(Id::unique("archive_factory_modal"))
+        .backdrop_color(Color32::from_black_alpha(170))
+        .frame(sharp_modal_frame())
+        .show(ctx, |ui| {
+            ui.set_width(432.0);
+            ui.spacing_mut().item_spacing.y = 14.0;
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                ui.painter().rect_filled(
+                    icon_rect,
+                    CornerRadius::same(theme::RADIUS_CONTROL),
+                    theme::alpha(theme::rose(), 38),
+                );
+                let img_rect = Rect::from_center_size(icon_rect.center(), Vec2::splat(16.0));
+                icon_image("archive", 16.0, theme::rose()).paint_at(ui, img_rect);
+
+                ui.label(
+                    RichText::new(trf("Archive « {} »?", &[&name]))
+                        .size(18.0)
+                        .color(theme::text_primary()),
+                );
+            });
+
+            ui.label(
+                RichText::new(tr(
+                    "The project disappears from the list, the dashboard and the scheduler. Its files, run history and scores are kept: importing it brings it back.",
+                ))
+                .size(13.0)
+                .color(theme::text_secondary()),
+            );
+
+            let matches = app.archive_confirm_input.trim() == name;
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.label(
+                    RichText::new(trf("To confirm, type the project name: {}", &[&name]))
+                        .size(12.0)
+                        .color(theme::text_muted()),
+                );
+                let edit = ui
+                    .scope(|ui| {
+                        ui.visuals_mut().extreme_bg_color = theme::bg_base();
+                        if matches {
+                            let stroke = Stroke::new(1.0_f32, theme::rose());
+                            ui.visuals_mut().widgets.inactive.bg_stroke = stroke;
+                            ui.visuals_mut().widgets.hovered.bg_stroke = stroke;
+                            ui.visuals_mut().widgets.active.bg_stroke = stroke;
+                        }
+                        ui.add(
+                            TextEdit::singleline(&mut app.archive_confirm_input)
+                                .hint_text(tr("Project name"))
+                                .desired_width(f32::INFINITY)
+                                .min_size(Vec2::new(0.0, CONTROL_H))
+                                .margin(Margin::symmetric(10, 6)),
+                        )
+                    })
+                    .inner;
+                if ui.memory(|m| m.focused().is_none()) {
+                    edit.request_focus();
+                }
+                if matches && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    confirmed = true;
+                }
+                if matches {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add(icon_image("check", 12.0, theme::text_secondary()));
+                        ui.label(
+                            RichText::new(tr("Name matches."))
+                                .size(11.5)
+                                .color(theme::text_secondary()),
+                        );
+                    });
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (fill, fg) = if matches {
+                    (theme::rose(), theme::text_on_accent())
+                } else {
+                    (
+                        theme::alpha(theme::rose(), 90),
+                        theme::alpha(theme::text_on_accent(), 160),
+                    )
+                };
+                let danger = egui::Button::image_and_text(
+                    icon_image("archive", 14.0, fg),
+                    RichText::new(tr("Archive project")).color(fg).size(13.0),
+                )
+                .fill(fill)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                .min_size(Vec2::new(0.0, 34.0));
+                if ui.add_enabled(matches, danger).clicked() {
+                    confirmed = true;
+                }
+                if ui.add(theme::ghost_button("Cancel")).clicked() {
+                    cancelled = true;
+                }
+            });
+        });
+
+    if confirmed {
+        app.archive_factory(&name);
+    } else if cancelled || resp.should_close() {
+        app.archive_confirm_factory = None;
+        app.archive_confirm_input.clear();
+    }
+}
+
 pub fn render_toast(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     let Some((msg, is_error)) = app.status_banner.clone() else {
         return;
@@ -2322,7 +2459,7 @@ fn render_dashboard(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                 .clicked()
                             {
                                 app.selected_tab = NavTab::Terminal;
-                                app.sessions_history = true;
+                                app.sessions_history = !any_live;
                             }
                         });
                         live_run_cards(ui, app, &runs);
@@ -2395,9 +2532,11 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
         return;
     }
 
+    let mut action_open: Option<String> = None;
     let mut action_plans: Option<(String, Option<String>)> = None;
     let mut action_run: Option<String> = None;
     let mut action_files: Option<String> = None;
+    let mut action_archive: Option<String> = None;
 
     let factories = app.factories.clone();
     let avail = ui.available_width();
@@ -2557,6 +2696,96 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                                 {
                                                     action_run = Some(f.name.clone());
                                                 }
+                                                let more = ui
+                                                    .add(
+                                                        egui::Button::image(icon_image(
+                                                            "ellipsis",
+                                                            16.0,
+                                                            theme::text_secondary(),
+                                                        ))
+                                                        .fill(theme::bg_elevated())
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            theme::border_control(),
+                                                        ))
+                                                        .corner_radius(CornerRadius::same(
+                                                            theme::RADIUS_CONTROL,
+                                                        ))
+                                                        .min_size(Vec2::splat(34.0)),
+                                                    )
+                                                    .on_hover_text(tr("Project actions"));
+                                                more.widget_info(|| {
+                                                    WidgetInfo::labeled(
+                                                        Role::Button,
+                                                        true,
+                                                        tr("Project actions"),
+                                                    )
+                                                });
+                                                let shadow_alpha =
+                                                    if theme::is_light() { 36 } else { 102 };
+                                                let menu_frame = Frame::new()
+                                                    .fill(theme::bg_card())
+                                                    .stroke(Stroke::new(1.0_f32, theme::border()))
+                                                    .corner_radius(CornerRadius::same(
+                                                        theme::RADIUS_CONTROL,
+                                                    ))
+                                                    .inner_margin(Margin::same(4))
+                                                    .shadow(egui::Shadow {
+                                                        offset: [0, 8],
+                                                        blur: 20,
+                                                        spread: 0,
+                                                        color: Color32::from_black_alpha(
+                                                            shadow_alpha,
+                                                        ),
+                                                    });
+                                                egui::Popup::menu(&more).frame(menu_frame).show(
+                                                    |ui| {
+                                                        ui.set_width(212.0);
+                                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                                        if project_menu_item(
+                                                            ui,
+                                                            "folder-open",
+                                                            "Open",
+                                                            theme::text_primary(),
+                                                            theme::text_secondary(),
+                                                        ) {
+                                                            action_open = Some(f.name.clone());
+                                                            ui.close();
+                                                        }
+                                                        if project_menu_item(
+                                                            ui,
+                                                            "file-text",
+                                                            "Files",
+                                                            theme::text_primary(),
+                                                            theme::text_secondary(),
+                                                        ) {
+                                                            action_files = Some(f.name.clone());
+                                                            ui.close();
+                                                        }
+                                                        let (sep_rect, _) = ui.allocate_exact_size(
+                                                            Vec2::new(ui.available_width(), 5.0),
+                                                            Sense::hover(),
+                                                        );
+                                                        ui.painter().hline(
+                                                            sep_rect.x_range(),
+                                                            sep_rect.center().y,
+                                                            Stroke::new(
+                                                                1.0_f32,
+                                                                theme::border_subtle(),
+                                                            ),
+                                                        );
+                                                        if project_menu_item(
+                                                            ui,
+                                                            "archive",
+                                                            "Archive project…",
+                                                            theme::rose(),
+                                                            theme::rose(),
+                                                        ) {
+                                                            action_archive = Some(f.name.clone());
+                                                            ui.close();
+                                                        }
+                                                    },
+                                                );
                                             },
                                         );
                                     });
@@ -2569,6 +2798,10 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             }
         });
 
+    if let Some(name) = action_open {
+        select_project(app, &name);
+        app.selected_tab = NavTab::Runs;
+    }
     if let Some((name, plan)) = action_plans {
         let plan = plan
             .or_else(|| app.plan_by_factory.get(&name).cloned())
@@ -2584,6 +2817,43 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
         app.new_run_blueprint.clear();
         open_new_run(app);
     }
+    if let Some(name) = action_archive {
+        app.open_archive_factory(&name);
+    }
+}
+
+fn project_menu_item(
+    ui: &mut Ui,
+    icon: &str,
+    label: &str,
+    text_color: Color32,
+    icon_color: Color32,
+) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(theme::RADIUS_CONTROL),
+            theme::bg_hover(),
+        );
+    }
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 17.0, rect.center().y),
+        Vec2::splat(14.0),
+    );
+    icon_image(icon, 14.0, icon_color).paint_at(ui, icon_rect);
+    ui.painter().text(
+        Pos2::new(rect.left() + 32.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        tr(label),
+        FontId::proportional(13.0),
+        text_color,
+    );
+    focus_ring(ui, &resp, rect, theme::RADIUS_CONTROL);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr(label)));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 fn hero_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
@@ -3357,12 +3627,29 @@ fn top_factories_card(ui: &mut Ui, app: &mut LocalFactoryApp) {
 
 // Sessions (embedded terminals)
 
+/// Open PTY sessions followed by live runs that have no PTY (headless or from a prior session),
+/// newest first.
+fn active_session_ids(app: &LocalFactoryApp) -> Vec<String> {
+    let pty_ids = app.terminal_manager.ids();
+    let mut headless: Vec<&RunRecord> = app
+        .runs
+        .iter()
+        .filter(|r| theme::is_live_status(&r.status) && !pty_ids.contains(&r.id))
+        .collect();
+    headless.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    pty_ids
+        .into_iter()
+        .chain(headless.into_iter().map(|r| r.id.clone()))
+        .collect()
+}
+
 fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     page_title(ui, "Sessions", "Interactive Claude Code terminals");
     let pty_ids = app.terminal_manager.ids();
+    let session_ids = active_session_ids(app);
     let past = history_runs(app).len();
     let labels = [
-        trf("Active ({})", &[&pty_ids.len()]),
+        trf("Active ({})", &[&session_ids.len()]),
         trf("History ({})", &[&past]),
     ];
     if let Some(i) = segment(
@@ -3377,7 +3664,7 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
         render_session_history(ui, app);
         return;
     }
-    if pty_ids.is_empty() {
+    if session_ids.is_empty() {
         empty_state(
             ui,
             "No active session",
@@ -3396,25 +3683,27 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
     }
 
     let active_id = match &app.active_terminal_run_id {
-        Some(id) if pty_ids.contains(id) => id.clone(),
+        Some(id) if session_ids.contains(id) => id.clone(),
         _ => {
-            app.active_terminal_run_id = Some(pty_ids[0].clone());
-            pty_ids[0].clone()
+            app.active_terminal_run_id = Some(session_ids[0].clone());
+            session_ids[0].clone()
         }
     };
 
     let mut switch_to = None;
     let mut close = None;
     ui.horizontal_wrapped(|ui| {
-        for id in &pty_ids {
+        for id in &session_ids {
             let run = app.run_by_id(id).cloned();
-            let alive = app
-                .terminal_manager
-                .get(id)
-                .map(|s| s.is_alive())
-                .unwrap_or(false);
+            let has_pty = pty_ids.contains(id);
+            let alive = !has_pty
+                || app
+                    .terminal_manager
+                    .get(id)
+                    .map(|s| s.is_alive())
+                    .unwrap_or(false);
             let status = run.as_ref().map(|r| r.status.clone()).unwrap_or_default();
-            let color = if status == "blocked" {
+            let color = if matches!(status.as_str(), "blocked" | "pending") {
                 theme::amber()
             } else if alive {
                 theme::emerald()
@@ -3452,9 +3741,10 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         {
                             switch_to = Some(id.clone());
                         }
-                        if ui
-                            .add(egui::Button::new(theme::muted("✕")).frame(false))
-                            .clicked()
+                        if has_pty
+                            && ui
+                                .add(egui::Button::new(theme::muted("✕")).frame(false))
+                                .clicked()
                         {
                             close = Some(id.clone());
                         }
@@ -3474,8 +3764,10 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
 
     ui.add_space(10.0);
     let run = app.run_by_id(&active_id).cloned();
+    let active_has_pty = pty_ids.contains(&active_id);
     let mut kill = false;
     let mut review = false;
+    let mut open = false;
     if let Some(r) = &run {
         theme::card_frame()
             .inner_margin(Margin::symmetric(16, 10))
@@ -3497,11 +3789,15 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         None,
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(theme::tinted_button("Kill", theme::rose()))
-                            .clicked()
+                        if active_has_pty
+                            && ui
+                                .add(theme::tinted_button("Kill", theme::rose()))
+                                .clicked()
                         {
                             kill = true;
+                        }
+                        if !active_has_pty && ui.add(theme::ghost_button("Open")).clicked() {
+                            open = true;
                         }
                         if r.status == "blocked"
                             && ui
@@ -3535,21 +3831,33 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
         app.selected_tab = NavTab::Gates;
         return;
     }
+    if open {
+        open_run_hub(app, &active_id);
+        return;
+    }
     ui.add_space(10.0);
+    if !active_has_pty {
+        empty_state(
+            ui,
+            "No terminal for this run",
+            "Headless runs and runs from a previous session have no live terminal. Follow the graph instead.",
+        );
+        return;
+    }
     ui.label(theme::muted(terminal_widget::RELEASE_FOCUS_HINT));
     if let Some(session) = app.terminal_manager.get(&active_id) {
         terminal_widget::render_terminal(ui, session, true);
     }
 }
 
-/// Every run of the selected project (or all projects), newest first. Live ones are listed
-/// too, so this is the full list "View all" opens, but they cannot be selected or deleted.
+/// Every ended run of the selected project (or all projects), newest first.
 fn history_runs(app: &LocalFactoryApp) -> Vec<RunRecord> {
     let factory = app.selected_factory_name.as_deref();
     let mut runs: Vec<RunRecord> = app
         .runs
         .iter()
         .filter(|r| factory.is_none_or(|f| r.factory_name == f))
+        .filter(|r| !theme::is_live_status(&r.status))
         .cloned()
         .collect();
     runs.sort_by(|a, b| b.started_at.cmp(&a.started_at));
@@ -3566,21 +3874,21 @@ fn run_duration(run: &RunRecord) -> Option<i64> {
 fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
     let runs = history_runs(app);
     if runs.is_empty() {
-        empty_state(ui, "No run yet", "The runs of this project show up here.");
+        empty_state(
+            ui,
+            "No past run",
+            "Finished runs of this project show up here.",
+        );
         return;
     }
-    let ended: Vec<&RunRecord> = runs
-        .iter()
-        .filter(|r| !theme::is_live_status(&r.status))
-        .collect();
     app.history_selected
-        .retain(|id| ended.iter().any(|r| &r.id == id));
+        .retain(|id| runs.iter().any(|r| &r.id == id));
 
     ui.horizontal(|ui| {
-        let mut all = !ended.is_empty() && app.history_selected.len() == ended.len();
+        let mut all = app.history_selected.len() == runs.len();
         if ui.checkbox(&mut all, tr("Select all")).changed() {
             app.history_selected = if all {
-                ended.iter().map(|r| r.id.clone()).collect()
+                runs.iter().map(|r| r.id.clone()).collect()
             } else {
                 HashSet::new()
             };
@@ -3612,13 +3920,9 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
                     .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        let live = theme::is_live_status(&run.status);
                         ui.horizontal(|ui| {
                             let mut checked = app.history_selected.contains(&run.id);
-                            if ui
-                                .add_enabled(!live, egui::Checkbox::without_text(&mut checked))
-                                .changed()
-                            {
+                            if ui.add(egui::Checkbox::without_text(&mut checked)).changed() {
                                 if checked {
                                     app.history_selected.insert(run.id.clone());
                                 } else {
@@ -3632,7 +3936,7 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                 ui.painter(),
                                 rect.center(),
                                 theme::status_color(&run.status),
-                                live,
+                                false,
                             );
                             ui.vertical(|ui| {
                                 ui.label(
@@ -3661,8 +3965,7 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                 if ui.add(theme::ghost_button("Open")).clicked() {
                                     open = Some(run.id.clone());
                                 }
-                                let resumable = !live
-                                    && run.mode == "interactive"
+                                let resumable = run.mode == "interactive"
                                     && run
                                         .worktree
                                         .as_deref()
@@ -3672,7 +3975,7 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                 {
                                     resume = Some(run.id.clone());
                                 }
-                                if !live && ui.add(theme::ghost_button("Delete")).clicked() {
+                                if ui.add(theme::ghost_button("Delete")).clicked() {
                                     app.history_confirm_delete = Some(vec![run.id.clone()]);
                                 }
                             });
@@ -9400,6 +9703,10 @@ fn icon_source(name: &str) -> egui::ImageSource<'static> {
             egui::include_image!("../../assets/icons/lucide/panel-left-close.svg")
         }
         "panel-left-open" => egui::include_image!("../../assets/icons/lucide/panel-left-open.svg"),
+        "archive" => egui::include_image!("../../assets/icons/lucide/archive.svg"),
+        "ellipsis" => egui::include_image!("../../assets/icons/lucide/ellipsis.svg"),
+        "folder-open" => egui::include_image!("../../assets/icons/lucide/folder-open.svg"),
+        "file-text" => egui::include_image!("../../assets/icons/lucide/file-text.svg"),
         _ => egui::include_image!("../../assets/icons/lucide/file.svg"),
     }
 }
@@ -9717,5 +10024,102 @@ mod tests {
             bar_rect.width() > 150.0 && bar_rect.width() < 280.0,
             "plan zoom bar must lay controls out side-by-side, got {bar_rect:?}"
         );
+    }
+
+    #[test]
+    fn project_menu_icons_are_embedded_and_parse() {
+        for name in ["archive", "ellipsis", "folder-open", "file-text"] {
+            let egui::ImageSource::Bytes { bytes, .. } = icon_source(name) else {
+                panic!("no embedded icon for {name}");
+            };
+            let img = egui_extras::image::load_svg_bytes(&bytes, &Default::default()).unwrap();
+            assert!(
+                img.pixels().iter().any(|p| p.a() > 0),
+                "{name} renders blank"
+            );
+        }
+    }
+
+    #[test]
+    fn sharp_modal_frame_uses_control_radius() {
+        let frame = sharp_modal_frame();
+        assert_eq!(
+            frame.corner_radius,
+            CornerRadius::same(theme::RADIUS_CONTROL)
+        );
+    }
+
+    #[test]
+    fn active_sessions_and_history_partition_live_and_ended_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = LocalFactoryApp::new_for_test(crate::ui::AppLaunchConfig {
+            initial_factory: None,
+            data_dir: tmp.path().to_path_buf(),
+            socket_path: tmp.path().join("sock"),
+            runtime_dir: tmp.path().to_path_buf(),
+        });
+        let mk_run = |id: &str, factory: &str, status: &str, started_at: &str| RunRecord {
+            id: id.to_string(),
+            factory_id: "f1".to_string(),
+            factory_name: factory.to_string(),
+            task: "task".to_string(),
+            mode: "headless".to_string(),
+            session_id: String::new(),
+            worktree: None,
+            branch: None,
+            status: status.to_string(),
+            current_stage: None,
+            transcript_path: None,
+            last_activity: None,
+            started_at: started_at.to_string(),
+            ended_at: None,
+            cost_usd: 0.0,
+            tokens_in: 0,
+            tokens_out: 0,
+            blueprint: None,
+            repository: None,
+            base_sha: None,
+            profile: None,
+        };
+        app.runs = vec![
+            mk_run("r_old_live", "alpha", "running", "2026-12-14T08:00:00Z"),
+            mk_run("r_new_live", "beta", "blocked", "2026-12-14T09:00:00Z"),
+            mk_run("r_done_a", "alpha", "done", "2026-12-14T07:00:00Z"),
+            mk_run("r_failed_b", "beta", "failed", "2026-12-14T08:30:00Z"),
+        ];
+
+        assert_eq!(active_session_ids(&app), vec!["r_new_live", "r_old_live"]);
+
+        let all_hist: Vec<String> = history_runs(&app).into_iter().map(|r| r.id).collect();
+        assert_eq!(all_hist, vec!["r_failed_b", "r_done_a"]);
+
+        app.selected_factory_name = Some("alpha".to_string());
+        let alpha_hist: Vec<String> = history_runs(&app).into_iter().map(|r| r.id).collect();
+        assert_eq!(alpha_hist, vec!["r_done_a"]);
+    }
+
+    #[test]
+    fn archive_confirmation_requires_matching_name_and_archives_factory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = LocalFactoryApp::new_for_test(crate::ui::AppLaunchConfig {
+            initial_factory: None,
+            data_dir: tmp.path().to_path_buf(),
+            socket_path: tmp.path().join("sock"),
+            runtime_dir: tmp.path().to_path_buf(),
+        });
+        let db = crate::db::Database::open(&app.db_path()).unwrap();
+        db.upsert_factory("qfactory", "/tmp/qfactory", None)
+            .unwrap();
+        app.refresh_from_db();
+        assert_eq!(app.factories.len(), 1);
+
+        app.open_archive_factory("qfactory");
+        assert_eq!(app.archive_confirm_factory.as_deref(), Some("qfactory"));
+        assert!(app.archive_confirm_input.is_empty());
+
+        app.archive_factory("qfactory");
+        assert!(app.archive_confirm_factory.is_none());
+        assert!(app.archive_confirm_input.is_empty());
+        assert!(app.factories.is_empty());
     }
 }

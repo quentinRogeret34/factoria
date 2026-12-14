@@ -625,6 +625,13 @@ fn translate(s: &str, french: bool) -> &str {
         "No run yet" => "Aucun run pour l'instant",
         "The runs of this project show up here." => "Les runs de ce projet apparaissent ici.",
         "Versioning" => "Versionning",
+        "Project actions" => "Actions du projet",
+        "Archive project…" => "Archiver le projet…",
+        "Archive project" => "Archiver le projet",
+        "Archive « {} »?" => "Archiver « {} » ?",
+        "The project disappears from the list, the dashboard and the scheduler. Its files, run history and scores are kept: importing it brings it back." => "Le projet disparaît de la liste, du tableau de bord et du planificateur. Ses fichiers, son historique de runs et ses scores sont conservés : un import le fait revenir.",
+        "To confirm, type the project name: {}" => "Pour confirmer, tapez le nom du projet : {}",
+        "Name matches." => "Le nom correspond.",
         _ => s,
     }
 }

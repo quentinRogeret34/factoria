@@ -370,6 +370,8 @@ pub struct LocalFactoryApp {
     pub history_selected: HashSet<String>,
     pub history_confirm_delete: Option<Vec<String>>,
     pub history_delete_worktrees: bool,
+    pub archive_confirm_factory: Option<String>,
+    pub archive_confirm_input: String,
     /// Blueprint canvas view rect and dragged node offsets, keyed by `factory/blueprint`.
     /// Kept in memory only.
     pub bp_scene: HashMap<String, egui::Rect>,
@@ -381,9 +383,9 @@ pub struct LocalFactoryApp {
 }
 
 impl LocalFactoryApp {
-    pub fn new(cfg: AppLaunchConfig) -> Self {
+    fn empty(cfg: AppLaunchConfig) -> Self {
         let (bg_tx, bg_rx) = mpsc::channel();
-        let mut app = Self {
+        Self {
             cfg,
             terminal_manager: TerminalManager::new(),
             active_terminal_run_id: None,
@@ -484,12 +486,18 @@ impl LocalFactoryApp {
             history_selected: HashSet::new(),
             history_confirm_delete: None,
             history_delete_worktrees: false,
+            archive_confirm_factory: None,
+            archive_confirm_input: String::new(),
             bp_scene: HashMap::new(),
             bp_node_offsets: HashMap::new(),
             poll_selected_run: Arc::new(Mutex::new(None)),
             bg_tx,
             bg_rx,
-        };
+        }
+    }
+
+    pub fn new(cfg: AppLaunchConfig) -> Self {
+        let mut app = Self::empty(cfg);
         app.settings = Settings::load(&app.cfg.data_dir);
         i18n::set_french(app.settings.french);
         theme::set_light(app.settings.light);
@@ -523,6 +531,11 @@ impl LocalFactoryApp {
             app.new_run_factory = first.name.clone();
         }
         app
+    }
+
+    #[cfg(test)]
+    pub fn new_for_test(cfg: AppLaunchConfig) -> Self {
+        Self::empty(cfg)
     }
 
     pub fn db_path(&self) -> PathBuf {
@@ -1751,6 +1764,11 @@ impl LocalFactoryApp {
         self.refresh_from_db();
     }
 
+    pub fn open_archive_factory(&mut self, factory_name: &str) {
+        self.archive_confirm_factory = Some(factory_name.to_string());
+        self.archive_confirm_input.clear();
+    }
+
     pub fn archive_factory(&mut self, factory_name: &str) {
         let rpc_ok = protocol::call_daemon_blocking(
             &self.cfg.socket_path,
@@ -1774,7 +1792,14 @@ impl LocalFactoryApp {
             self.new_run_factory.clear();
             self.new_run_repo.clear();
         }
+        if self.archive_confirm_factory.as_deref() == Some(factory_name) {
+            self.archive_confirm_factory = None;
+            self.archive_confirm_input.clear();
+        }
         self.loaded_factories.remove(factory_name);
+        self.factory_mtimes.remove(factory_name);
+        self.factory_errors.remove(factory_name);
+        self.plan_by_factory.remove(factory_name);
         self.set_status(trf("Archived factory '{}'", &[&factory_name]), false);
         self.refresh_from_db();
     }
