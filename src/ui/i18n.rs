@@ -56,6 +56,7 @@ fn translate(s: &str, french: bool) -> &str {
         "Repository local path" => "Chemin local du dépôt",
         "Default profile" => "Profil par défaut",
         "Template to copy (optional)" => "Template à copier (facultatif)",
+        "Built-in template" => "Template intégré",
         "No factory.yaml in template {}" => "Pas de factory.yaml dans le template {}",
         "Cannot copy template: {}" => "Impossible de copier le template : {}",
         "Group (optional)" => "Groupe (facultatif)",
@@ -70,6 +71,9 @@ fn translate(s: &str, french: bool) -> &str {
             "Vue d'ensemble de vos projets : runs, dépenses, scores et dépôts"
         }
         "No project yet" => "Aucun projet",
+        "Add a first project to see its runs, gates and scores here." => {
+            "Ajoutez un premier projet pour voir ici ses runs, validations et scores."
+        }
         "Create a new project or click Sync to discover existing factories." => {
             "Créez un nouveau projet ou cliquez sur Synchroniser pour détecter vos projets existants."
         }

@@ -617,13 +617,6 @@ impl LocalFactoryApp {
         self.new_project_repo_path.clear();
         self.new_project_profile = self.settings.default_profile.clone();
         self.new_project_template.clear();
-        let root = expand_home_path(&self.new_project_dir).unwrap_or_default();
-        if Path::new(&root)
-            .join("_templates/base/factory.yaml")
-            .is_file()
-        {
-            self.new_project_template = "../_templates/base".to_string();
-        }
         self.new_project_group.clear();
         self.new_project_open = true;
     }
@@ -735,101 +728,46 @@ impl LocalFactoryApp {
             .or_else(|| (!group.is_empty()).then(|| group.to_string()))
             .unwrap_or_else(|| "local".to_string());
 
-        let yaml = if let Some(dir) = &template {
-            // The template is copied rather than referenced with x-extends: a reference breaks as soon as
-            // either folder is moved or renamed in the Finder.
-            let copied = copy_template(dir, &target_dir).and_then(|()| {
-                let raw = std::fs::read_to_string(dir.join("factory.yaml"))?;
-                let mut doc: serde_yaml::Mapping = serde_yaml::from_str(&raw)?;
-                doc.insert("name".into(), slug.clone().into());
-                if !group.is_empty() {
-                    doc.insert("x-client".into(), group.into());
-                }
-                if !profile.is_empty() {
-                    doc.insert("x-profile".into(), profile.into());
-                }
-                if let Some(forge) = &detected_forge {
-                    doc.insert(
-                        "codeForges".into(),
-                        vec![serde_yaml::Value::String(forge.clone())].into(),
-                    );
-                }
-                if let Some(rname) = &repo_name {
-                    let mut repo = serde_yaml::Mapping::new();
-                    repo.insert("owner".into(), repo_owner.clone().into());
-                    repo.insert("name".into(), rname.clone().into());
-                    doc.insert(
-                        "repositories".into(),
-                        vec![serde_yaml::Value::Mapping(repo)].into(),
-                    );
-                }
-                Ok(serde_yaml::to_string(&doc)?)
-            });
-            match copied {
-                Ok(yaml) => yaml,
-                Err(e) => {
-                    self.set_status(trf("Cannot copy template: {}", &[&e]), true);
-                    return;
-                }
-            }
-        } else {
-            let mut yaml = format!("schemaVersion: \"0.1\"\nname: {slug}\n");
+        // The template is copied rather than referenced with x-extends: a reference breaks as soon as
+        // either folder is moved or renamed in the Finder. Without a custom template, the one bundled
+        // with the app is used, so new projects follow the app version.
+        let copied = match &template {
+            Some(dir) => copy_template(dir, &target_dir)
+                .and_then(|()| Ok(std::fs::read_to_string(dir.join("factory.yaml"))?)),
+            None => write_base_template(&target_dir).map(|()| BASE_TEMPLATE[0].1.to_string()),
+        }
+        .and_then(|raw| {
+            let mut doc: serde_yaml::Mapping = serde_yaml::from_str(&raw)?;
+            doc.insert("name".into(), slug.clone().into());
             if !group.is_empty() {
-                yaml.push_str(&format!("x-client: {group}\n"));
+                doc.insert("x-client".into(), group.into());
             }
             if !profile.is_empty() {
-                yaml.push_str(&format!("x-profile: {profile}\n"));
+                doc.insert("x-profile".into(), profile.into());
             }
             if let Some(forge) = &detected_forge {
-                yaml.push_str(&format!("codeForges:\n  - {forge}\n"));
+                doc.insert(
+                    "codeForges".into(),
+                    vec![serde_yaml::Value::String(forge.clone())].into(),
+                );
             }
             if let Some(rname) = &repo_name {
-                yaml.push_str(&format!(
-                    "repositories:\n  - owner: {repo_owner}\n    name: {rname}\n"
-                ));
-            } else {
-                yaml.push_str("repositories: []\n");
+                let mut repo = serde_yaml::Mapping::new();
+                repo.insert("owner".into(), repo_owner.clone().into());
+                repo.insert("name".into(), rname.clone().into());
+                doc.insert(
+                    "repositories".into(),
+                    vec![serde_yaml::Value::Mapping(repo)].into(),
+                );
             }
-            yaml.push_str(
-                "workerDefaults:\n\
-                 \x20 model: claude-sonnet-4-6\n\
-                 blueprint:\n\
-                 \x20 worker: foreman\n\
-                 \x20 start:\n\
-                 \x20   to: plan\n\
-                 \x20 stages:\n\
-                 \x20   plan:\n\
-                 \x20     worker: foreman\n\
-                 \x20     prompt: Analyze the task, inspect relevant files, and outline a concise plan.\n\
-                 \x20     outputs: Implementation plan.\n\
-                 \x20     to: implement\n\
-                 \x20   implement:\n\
-                 \x20     worker: implementer\n\
-                 \x20     inputs: Plan from plan stage.\n\
-                 \x20     prompt: Implement the planned changes and add tests.\n\
-                 \x20     outputs: Changed files and test summary.\n\
-                 \x20     to: verify\n\
-                 \x20   verify:\n\
-                 \x20     worker: implementer\n\
-                 \x20     prompt: Run linters and tests to confirm everything passes.\n\
-                 \x20     outputs: Verification output.\n\
-                 \x20     to:\n\
-                 \x20       - stage: end\n\
-                 \x20         when: All checks pass.\n\
-                 \x20       - stage: implement\n\
-                 \x20         when: Checks fail and need fixes.\n",
-            );
-            let _ = std::fs::create_dir_all(target_dir.join("workers/foreman"));
-            let _ = std::fs::create_dir_all(target_dir.join("workers/implementer"));
-            let _ = std::fs::write(
-                target_dir.join("workers/foreman/worker.md"),
-                "---\nworkerRole: foreman\ndescription: Coordinates blueprint stages\n---\nCoordinate the run, follow stage transitions, and report outputs clearly.\n",
-            );
-            let _ = std::fs::write(
-                target_dir.join("workers/implementer/worker.md"),
-                "---\nworkerRole: implement\ndescription: Implements and verifies code changes\n---\nImplement the requested task cleanly and verify with the repository's test suite.\n",
-            );
-            yaml
+            Ok(serde_yaml::to_string(&doc)?)
+        });
+        let yaml = match copied {
+            Ok(yaml) => yaml,
+            Err(e) => {
+                self.set_status(trf("Cannot copy template: {}", &[&e]), true);
+                return;
+            }
         };
 
         if let Err(e) = std::fs::write(target_dir.join("factory.yaml"), yaml) {
@@ -3139,6 +3077,68 @@ fn finish_run_now(
 }
 
 /// Copies a template factory folder, except the files that belong to the new project.
+const BASE_TEMPLATE: &[(&str, &str)] = &[
+    (
+        "factory.yaml",
+        include_str!("../../templates/base/factory.yaml"),
+    ),
+    (
+        ".gitignore",
+        include_str!("../../templates/base/.gitignore"),
+    ),
+    (
+        "stages/plan.md",
+        include_str!("../../templates/base/stages/plan.md"),
+    ),
+    (
+        "stages/implement.md",
+        include_str!("../../templates/base/stages/implement.md"),
+    ),
+    (
+        "stages/review.md",
+        include_str!("../../templates/base/stages/review.md"),
+    ),
+    (
+        "stages/verify.md",
+        include_str!("../../templates/base/stages/verify.md"),
+    ),
+    (
+        "workers/foreman/worker.md",
+        include_str!("../../templates/base/workers/foreman/worker.md"),
+    ),
+    (
+        "workers/implementer/worker.md",
+        include_str!("../../templates/base/workers/implementer/worker.md"),
+    ),
+    (
+        "workers/reviewer/worker.md",
+        include_str!("../../templates/base/workers/reviewer/worker.md"),
+    ),
+    (
+        "scorers/stage-discipline/scorer.md",
+        include_str!("../../templates/base/scorers/stage-discipline/scorer.md"),
+    ),
+    (
+        "scorers/task-quality/scorer.md",
+        include_str!("../../templates/base/scorers/task-quality/scorer.md"),
+    ),
+    (
+        "skills/house-rules/SKILL.md",
+        include_str!("../../templates/base/skills/house-rules/SKILL.md"),
+    ),
+];
+
+fn write_base_template(dst: &Path) -> Result<()> {
+    for (rel, content) in &BASE_TEMPLATE[1..] {
+        let path = dst.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, content)?;
+    }
+    Ok(())
+}
+
 fn copy_template(src: &Path, dst: &Path) -> Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {

@@ -2255,6 +2255,40 @@ pub fn render_toast(ctx: &egui::Context, app: &mut LocalFactoryApp) {
 // Dashboard
 
 fn render_dashboard(ui: &mut Ui, app: &mut LocalFactoryApp) {
+    if app.factories.is_empty() {
+        empty_state(
+            ui,
+            "No project yet",
+            "Add a first project to see its runs, gates and scores here.",
+        );
+        ui.add_space(GAP);
+        let (mut open_new, mut import, mut do_sync) = (false, false, false);
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                let w = 3.0 * 150.0 + 2.0 * ui.spacing().item_spacing.x;
+                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                open_new = ui
+                    .add_sized([150.0, 32.0], theme::primary_button("+  New project"))
+                    .clicked();
+                import = ui
+                    .add_sized([150.0, 32.0], theme::ghost_button("+  Add factory"))
+                    .clicked();
+                do_sync = ui
+                    .add_sized([150.0, 32.0], theme::ghost_button("Sync"))
+                    .clicked();
+            });
+        });
+        if open_new {
+            app.open_new_project();
+        }
+        if import {
+            app.add_factory_open = true;
+        }
+        if do_sync {
+            app.sync_workspaces();
+        }
+        return;
+    }
     let runs = scoped_runs(app);
     let total_w = ui.available_width();
     let wide = total_w > 980.0;
@@ -7758,7 +7792,7 @@ fn render_new_project_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                         ui,
                         &mut app.new_project_template,
                         half,
-                        "../_templates/base",
+                        tr("Built-in template"),
                     );
                 });
             });

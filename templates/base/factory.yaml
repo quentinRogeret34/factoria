@@ -1,0 +1,60 @@
+schemaVersion: "0.1"
+name: base
+description: Plan, human sign-off, implement, review, verify.
+
+repositories: []
+
+workerDefaults:
+  model: claude-opus-5-5
+
+scorerDefaults:
+  model: claude-sonnet-5-5
+
+blueprint:
+  worker: foreman
+  start:
+    to: plan
+  stages:
+    plan:
+      worker: foreman
+      prompt:
+        file: stages/plan.md
+      outputs: Implementation plan with acceptance criteria and impacted files.
+      gates:
+        plan_signoff:
+          prompt: Review the plan before any code is written.
+          outputs: "'approved' or 'revise' with feedback."
+      to:
+        - stage: implement
+          when: plan_signoff is approved.
+        - stage: plan
+          when: plan_signoff returned 'revise'.
+    implement:
+      worker: implementer
+      inputs: Approved plan from plan.
+      prompt:
+        file: stages/implement.md
+      outputs: Changed files and test run output.
+      to: review
+    review:
+      worker: reviewer
+      inputs: Approved plan and changed files from implement.
+      prompt:
+        file: stages/review.md
+      outputs: Findings list with file:line, or 'no findings'.
+      to:
+        - stage: verify
+          when: No blocking findings.
+        - stage: implement
+          when: At least one blocking finding.
+    verify:
+      worker: implementer
+      inputs: Approved plan and reviewed diff from review.
+      prompt:
+        file: stages/verify.md
+      outputs: Lint, type-check and test summaries.
+      to:
+        - stage: end
+          when: All checks pass.
+        - stage: implement
+          when: A check fails.
