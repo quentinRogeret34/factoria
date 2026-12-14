@@ -377,6 +377,148 @@ fn translate(s: &str, french: bool) -> &str {
         "Cost A" => "Coût A",
         "Cost B" => "Coût B",
         "Δ cost" => "Δ coût",
+        "Benchmark {}/{}" => "Benchmark {}/{}",
+        "Register a project to manage and run benchmarks." => {
+            "Enregistrez un projet pour gérer et lancer des benchmarks."
+        }
+        "Create a new benchmark suite" => "Créer une nouvelle suite de benchmark",
+        "Project suites ({})" => "Suites du projet ({})",
+        "No benchmark suite yet" => "Aucune suite de benchmark",
+        "Create a suite or promote a finished run from Sessions." => {
+            "Créez une suite ou ajoutez un run terminé depuis Sessions."
+        }
+        "Create suite" => "Créer une suite",
+        "{} task(s)" => "{} tâche(s)",
+        "Evaluated" => "Évaluée",
+        "Never run" => "Jamais lancée",
+        "Suite tasks ({})" => "Tâches de la suite ({})",
+        "No task in this suite yet. Click + Task or promote a run from Sessions." => {
+            "Aucune tâche dans cette suite. Cliquez sur + Tâche ou ajoutez un run depuis Sessions."
+        }
+        "Tip: promote any finished run from Sessions as a benchmark task here." => {
+            "Astuce : ajoutez n'importe quel run terminé depuis Sessions comme tâche ici."
+        }
+        "Applied scorers" => "Scorers appliqués",
+        "No benchmark suite selected" => "Aucune suite sélectionnée",
+        "Create a suite on the left or promote a finished run from Sessions to start comparing factory versions and models." => {
+            "Créez une suite à gauche ou ajoutez un run terminé depuis Sessions pour comparer des versions de factory et des modèles."
+        }
+        "Running · {}/{} runs" => "En cours · {}/{} runs",
+        "Last run {}" => "Dernier run {}",
+        "Stopping..." => "Arrêt...",
+        "Stop" => "Arrêter",
+        "Run comparison" => "Lancer la comparaison",
+        "Run evaluation" => "Lancer l'évaluation",
+        "Add at least one task to run this suite." => {
+            "Ajoutez au moins une tâche pour lancer cette suite."
+        }
+        "Select recorded A and B runs" => "Choisir les campagnes A et B enregistrées",
+        "Benchmark run {} is ephemeral (worktree cleaned up after scoring)" => {
+            "Le run de benchmark {} est éphémère (worktree nettoyé après notation)"
+        }
+        "A · REFERENCE" => "A · RÉFÉRENCE",
+        "B · CANDIDATE" => "B · CANDIDAT",
+        "Locked while running" => "Verrouillé pendant le run",
+        "Baseline" => "Référence",
+        "Evaluate A only" => "Évaluer A seul",
+        "Factory version" => "Version factory",
+        "Model / profile" => "Modèle / profil",
+        "Factory default ({})" => "Défaut factory ({})",
+        "Config · {}" => "Config · {}",
+        "Evaluates {} ({}) alone · {} task(s) = {} headless run(s)" => {
+            "Évalue {} ({}) seul · {} tâche(s) = {} run(s) headless"
+        }
+        "Compares 2 factory versions ({} vs {}) with the same model · {} task(s) × 2 = {} headless runs" => {
+            "Compare 2 versions de la factory ({} vs {}) avec le même modèle · {} tâche(s) × 2 = {} runs headless"
+        }
+        "Compares 2 models ({} vs {}) on the same factory ({}) · {} task(s) × 2 = {} headless runs" => {
+            "Compare 2 modèles ({} vs {}) sur la même factory ({}) · {} tâche(s) × 2 = {} runs headless"
+        }
+        "Compares factory version and model ({} / {} vs {} / {}) · {} headless runs" => {
+            "Compare version de factory et modèle ({} / {} vs {} / {}) · {} runs headless"
+        }
+        "A and B are identical ({}) — pick a different factory ref or model to compare" => {
+            "A et B sont identiques ({}) — choisissez une autre version ou un autre modèle pour comparer"
+        }
+        "+ Compare with B" => "+ Comparer avec B",
+        "Refresh git branches" => "Rafraîchir les branches git",
+        "Preparing worktree..." => "Préparation du worktree...",
+        "Task {}/{} · {}" => "Tâche {}/{} · {}",
+        "isolated worktree" => "worktree isolé",
+        "{} done · 1 running · {} queued" => "{} terminés · 1 en cours · {} en attente",
+        "Progress by task" => "Avancement par tâche",
+        "A · running" => "A · en cours",
+        "B · running" => "B · en cours",
+        "running..." => "en cours...",
+        "No benchmark results yet" => "Aucun résultat de benchmark",
+        "Add a task to this suite (or promote a finished run from Sessions) before running a comparison." => {
+            "Ajoutez une tâche à cette suite (ou ajoutez un run terminé depuis Sessions) avant de lancer une comparaison."
+        }
+        "Suite '{}' has {} task(s) ready. Pick A and B above and launch the comparison." => {
+            "La suite '{}' a {} tâche(s) prête(s). Choisissez A et B ci-dessus et lancez la comparaison."
+        }
+        "Verdict" => "Verdict",
+        "Average score" => "Score moyen",
+        "Total cost" => "Coût total",
+        "Pass rate" => "Réussite",
+        "{} regression(s)" => "{} régression(s)",
+        "Improved · 0 regression" => "Amélioration · 0 régression",
+        "Degraded" => "Dégradation",
+        "No significant change" => "Aucun écart significatif",
+        "Single-ref baseline" => "Évaluation seule (A)",
+        "{} task(s) scored" => "{} tâche(s) notée(s)",
+        "Total cost (A)" => "Coût total (A)",
+        "A {}/{} · B {}/{} · {} failed" => "A {}/{} · B {}/{} · {} échec",
+        "{} failed" => "{} échec",
+        "Results by task" => "Résultats par tâche",
+        "done · {} scorer(s)" => "terminé · {} scorer(s)",
+        "not run" => "non exécutée",
+        "No scorer breakdown recorded for this task." => {
+            "Aucun détail de scorer enregistré pour cette tâche."
+        }
+        "SCORER" => "SCORER",
+        "RATIONALE (CANDIDATE B)" => "JUSTIFICATION (CANDIDAT B)",
+        "RATIONALE" => "JUSTIFICATION",
+        "Edit task" => "Modifier la tâche",
+        "View run A" => "Voir run A",
+        "View run B" => "Voir run B",
+        "New benchmark suite" => "Nouvelle suite de benchmark",
+        "Creates benchmarks/<slug>/suite.yaml in the active project." => {
+            "Crée benchmarks/<slug>/suite.yaml dans le projet actif."
+        }
+        "Display name" => "Nom affiché",
+        "Slug (folder name)" => "Identifiant (dossier)",
+        "Description (optional)" => "Description (facultatif)",
+        "Created benchmark suite '{}'" => "Suite de benchmark '{}' créée",
+        "Add this run as a benchmark task" => "Ajouter ce run comme tâche de benchmark",
+        "Edit benchmark task" => "Modifier la tâche de benchmark",
+        "New benchmark task" => "Nouvelle tâche de benchmark",
+        "Saves a reproducible task with its prompt, base commit and success criteria." => {
+            "Enregistre une tâche reproductible avec son prompt, son commit de départ et ses critères de succès."
+        }
+        "Benchmark suite" => "Suite de benchmark",
+        "Existing" => "Existante",
+        "Task ID (slug)" => "Identifiant (slug)",
+        "Starting commit (startingRepoRefs)" => "Commit de départ (startingRepoRefs)",
+        "Captured from run" => "Repris automatiquement du run",
+        "Task prompt" => "Prompt de la tâche",
+        "Describe the coding task to replay..." => "Décrivez la tâche de code à rejouer...",
+        "Success criteria (successCriteria)" => "Critères de succès (successCriteria)",
+        "What scorers check to grade whether the task succeeded..." => {
+            "Ce que les scorers vérifient pour noter la réussite de la tâche..."
+        }
+        "Save task" => "Enregistrer la tâche",
+        "Saved benchmark task '{}' in suite '{}'" => {
+            "Tâche de benchmark '{}' enregistrée dans la suite '{}'"
+        }
+        "Task slug cannot be empty" => "L'identifiant de la tâche est vide",
+        "Stopping benchmark after current task..." => {
+            "Arrêt du benchmark après la tâche en cours..."
+        }
+        "score {:.0}%" => "score {:.0}%",
+        "All tests and linters pass without regressions and the requested behavior is implemented cleanly." => {
+            "Les tests et linters passent sans régression et le comportement demandé est implémenté proprement."
+        }
 
         // Improve
         "Proposals learned from low-scoring runs" => {
@@ -425,6 +567,138 @@ fn translate(s: &str, french: bool) -> &str {
         "CHANGES_REQUESTED" => "modifs demandées",
         "REVIEW_REQUIRED" => "revue requise",
         "updated {}" => "mise à jour {}",
+        "Register a project to manage Git branches, issues and pull/merge requests." => {
+            "Enregistrez un projet pour gérer vos branches Git, issues et PR/MR."
+        }
+        "Repository unavailable" => "Dépôt indisponible",
+        "Configure GitHub or GitLab connection" => "Configurer la connexion GitHub ou GitLab",
+        "Forge connection" => "Connexion Forge",
+        "(no origin)" => "(aucun remote origin)",
+        "API Token" => "Token API",
+        "Not connected" => "Non connecté",
+        "Configure" => "Configurer",
+        "Tracked branches ({})" => "Branches suivies ({})",
+        "Track" => "Suivre",
+        "Branch name to track" => "Nom de branche à suivre",
+        "Local & worktrees ({})" => "Locales & worktrees ({})",
+        "No local feature branch." => "Aucune branche locale.",
+        "local · unpushed" => "locale · non poussée",
+        "pushed" => "poussée",
+        "Open on GitLab" => "Ouvrir sur GitLab",
+        "Open on GitHub" => "Ouvrir sur GitHub",
+        "Issues ({})" => "Issues ({})",
+        "Issues" => "Issues",
+        "Merge requests ({})" => "Merge requests ({})",
+        "Merge requests" => "Merge requests",
+        "Pull requests ({})" => "Pull requests ({})",
+        "Pull requests" => "Pull requests",
+        "Branches ({})" => "Branches ({})",
+        "Configure GitLab" => "Configurer GitLab",
+        "Configure GitHub" => "Configurer GitHub",
+        "New issue" => "Nouvelle issue",
+        "New MR" => "Nouvelle MR",
+        "New PR" => "Nouvelle PR",
+        "{} ({}) not connected" => "{} ({}) non connecté",
+        "Add a Personal Access Token (or authenticate the CLI) to load issues, MRs/PRs and pipelines. Local Git remains available." => {
+            "Ajoutez un Personal Access Token (ou authentifiez le CLI) pour voir les issues, MR/PR et pipelines. La vue Git locale reste active."
+        }
+        "Connect your forge to browse and create issues" => {
+            "Connectez votre forge pour consulter et créer des issues"
+        }
+        "Launching a run from an issue pre-fills the prompt, branch and auto-creates a PR/MR with Closes #id." => {
+            "Lancer un run depuis une issue pré-remplit le prompt, la branche et active la création auto de la MR/PR avec Closes #id."
+        }
+        "Open issues" => "Issues ouvertes",
+        "No open issue." => "Aucune issue ouverte.",
+        "Open in browser" => "Ouvrir dans le navigateur",
+        "Run + {}" => "Lancer run + {}",
+        "{} open" => "{} ouvertes",
+        "{} ready · {} draft" => "{} prêtes · {} brouillon",
+        "CI Pipelines" => "Pipelines CI",
+        "CI Checks" => "Checks CI",
+        "{} failing" => "{} échec",
+        "{} running" => "{} en cours",
+        "{} passing" => "{} vert",
+        "{} passing · {} pending · {} failing" => "{} vert · {} en cours · {} échec",
+        "Local Git & worktrees" => "Git local & worktrees",
+        "{} branch(es)" => "{} branche(s)",
+        "{} worktree(s) · {} unpushed" => "{} worktree(s) · {} non poussée(s)",
+        "CI failing" => "CI en échec",
+        "Fix with run" => "Corriger via un run",
+        "View run" => "Voir le run",
+        "Connect your forge to view pull/merge requests and CI status" => {
+            "Connectez votre forge pour voir les PR/MR et l'état de la CI"
+        }
+        "Push & create MR" => "Pousser & créer MR",
+        "Push & create PR" => "Pousser & créer PR",
+        "{} local branch(es) ready to push" => "{} branche(s) locale(s) prête(s) à pousser",
+        "Push" => "Pousser",
+        "Active branch:" => "Branche active :",
+        "modified" => "modifiée",
+        "clean" => "propre",
+        "Create MR" => "Créer MR",
+        "Create PR" => "Créer PR",
+        "Local branches & Factoria worktrees" => "Branches locales & Worktrees Factoria",
+        "{} branch(es) · {} worktree(s)" => "{} branche(s) · {} worktree(s)",
+        "Only the default branch exists locally. Launch a run to create a feature branch." => {
+            "Seule la branche par défaut existe localement. Lancez un run pour créer une branche."
+        }
+        "↑{} unpushed" => "↑{} non poussés",
+        "local only" => "locale uniquement",
+        "synced" => "synchronisée",
+        "Clean up" => "Nettoyer",
+        "Remove this Factoria worktree" => "Supprimer ce worktree Factoria",
+        "Forge connection · {}" => "Connexion Forge · {}",
+        "Independent of AI agent profiles — bound to the repository's git host." => {
+            "Indépendante des profils d'agents IA · associée à l'hôte git du dépôt."
+        }
+        "Forge type" => "Type de forge",
+        "Host (domain)" => "Hôte (domaine)",
+        "Authentication method" => "Méthode d'authentification",
+        "Local CLI (gh)" => "CLI local (gh)",
+        "Local CLI (glab)" => "CLI local (glab)",
+        "Direct API Token (recommended)" => "Token API direct (recommandé)",
+        "Personal Access Token" => "Personal Access Token",
+        "scope: api · saved locally (0600)" => "scope : api · stocké localement (0600)",
+        "scope: repo · saved locally (0600)" => "scope : repo · stocké localement (0600)",
+        "Hide" => "Masquer",
+        "Show" => "Afficher",
+        "CLI config folder (optional)" => "Dossier config CLI (facultatif)",
+        "Testing..." => "Test en cours...",
+        "Test connection" => "Tester la connexion",
+        "Host cannot be empty" => "L'hôte ne peut pas être vide",
+        "Saved forge connection for {}" => "Connexion Forge enregistrée pour {}",
+        "Create a Merge Request" => "Créer une Merge Request",
+        "Create a Pull Request" => "Créer une Pull Request",
+        "Source branch" => "Branche source",
+        "Target branch" => "Branche cible",
+        "Title" => "Titre",
+        "Description" => "Description",
+        "Summary of changes (e.g. Closes #128)..." => "Résumé des changements (ex. Closes #128)...",
+        "Push source branch to origin before creating" => {
+            "Pousser la branche source sur origin avant création"
+        }
+        "Draft" => "Brouillon",
+        "Creating..." => "Création...",
+        "Created PR/MR: {}" => "PR/MR créée : {}",
+        "Could not create PR/MR: {}" => "Impossible de créer la PR/MR : {}",
+        "Short description of the issue" => "Description courte de l'issue",
+        "Context, steps to reproduce or acceptance criteria..." => {
+            "Contexte, étapes pour reproduire ou critères d'acceptation..."
+        }
+        "Labels (comma-separated)" => "Labels (séparés par des virgules)",
+        "Launch a run with PR/MR right after creation" => {
+            "Lancer un run avec MR/PR juste après création"
+        }
+        "Opens New run pre-filled with the issue, branch and auto-PR/MR (Closes #id)." => {
+            "Ouvre « Nouveau run » pré-rempli avec l'issue, la branche et la fin de run auto (commit + push + MR/PR avec Closes #id)."
+        }
+        "Create & launch run" => "Créer & lancer le run",
+        "Create issue" => "Créer l'issue",
+        "Created issue #{}: {}" => "Issue #{} créée : {}",
+        "Created issue: {}" => "Issue créée : {}",
+        "Could not create issue: {}" => "Impossible de créer l'issue : {}",
+        "Now tracking branch '{}'" => "Branche '{}' désormais suivie",
 
         // Relative time
         "just now" => "à l'instant",

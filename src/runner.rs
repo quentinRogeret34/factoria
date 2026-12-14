@@ -424,18 +424,108 @@ pub fn parse_git_remote_meta(url: &str) -> (Option<String>, Option<String>) {
     (owner, forge)
 }
 
-/// GitLab when `origin`'s host names it or is `GITLAB_HOST`, GitHub otherwise.
-pub fn detect_forge(repo_dir: &Path, env: &[(String, String)]) -> Forge {
-    let url = Command::new("git")
+/// Extract `(host, owner/repo_path)` from a git remote URL (HTTPS, SSH `ssh://`, or SCP `git@host:path`).
+/// Supports nested GitLab subgroups (e.g. `group/sub/project`).
+pub fn parse_remote_host_and_path(url: &str) -> Option<(String, String)> {
+    let trimmed = url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (host, path) = if let Some((_, rest)) = trimmed.split_once("://") {
+        let (authority, p) = rest.split_once('/')?;
+        let host_port = authority.rsplit('@').next().unwrap_or(authority);
+        let host = host_port.split(':').next().unwrap_or(host_port);
+        (host.to_ascii_lowercase(), p)
+    } else if let Some((left, p)) = trimmed.split_once(':') {
+        let host = left.rsplit('@').next().unwrap_or(left);
+        (host.to_ascii_lowercase(), p)
+    } else {
+        return None;
+    };
+    let clean_path = path
+        .trim_start_matches('/')
+        .trim_end_matches('/')
+        .trim_end_matches(".git")
+        .to_string();
+    if host.is_empty() || clean_path.is_empty() {
+        return None;
+    }
+    Some((host, clean_path))
+}
+
+/// Read `git remote get-url origin` for `repo_dir`, if configured.
+pub fn origin_remote_url(repo_dir: &Path) -> Option<String> {
+    Command::new("git")
         .arg("-C")
         .arg(repo_dir)
         .args(["remote", "get-url", "origin"])
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Resolve a CLI binary across `$PATH` and standard macOS/Linux user bin folders
+/// (so `.app` bundles with a minimal `PATH` still find Homebrew `glab`/`gh`).
+pub fn resolve_binary(program: &str) -> PathBuf {
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(program);
+        if cand.is_file() {
+            return cand;
+        }
+    }
+    let mut extras = vec![
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/bin"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        extras.insert(0, PathBuf::from(&home).join(".local/bin"));
+        extras.push(PathBuf::from(&home).join(".cargo/bin"));
+    }
+    for dir in extras {
+        let cand = dir.join(program);
+        if cand.is_file() {
+            return cand;
+        }
+    }
+    PathBuf::from(program)
+}
+
+/// GitLab when explicitly selected via `LFACTORY_FORGE_KIND`, when `origin`'s host names it
+/// or matches `GITLAB_HOST`, GitHub otherwise.
+pub fn detect_forge(repo_dir: &Path, env: &[(String, String)]) -> Forge {
+    detect_forge_with_hints(repo_dir, &[], env)
+}
+
+/// Same as [`detect_forge`], also consulting `factory.yaml -> codeForges` hints.
+pub fn detect_forge_with_hints(
+    repo_dir: &Path,
+    code_forges: &[String],
+    env: &[(String, String)],
+) -> Forge {
+    if let Some((_, kind)) = env.iter().find(|(k, _)| k == "LFACTORY_FORGE_KIND") {
+        if kind.eq_ignore_ascii_case("gitlab") {
+            return Forge::GitLab;
+        }
+        if kind.eq_ignore_ascii_case("github") {
+            return Forge::GitHub;
+        }
+    }
+    let url = origin_remote_url(repo_dir)
+        .map(|s| s.to_lowercase())
         .unwrap_or_default();
-    forge_from_remote(&url, env)
+    let detected = forge_from_remote(&url, env);
+    if detected == Forge::GitLab {
+        return Forge::GitLab;
+    }
+    let host = host_of_url(&url);
+    if !host.contains("github") && code_forges.iter().any(|f| f.eq_ignore_ascii_case("gitlab")) {
+        return Forge::GitLab;
+    }
+    detected
 }
 
 fn host_of_url(raw: &str) -> String {
@@ -531,31 +621,20 @@ pub fn finish_run(
     }
     if policy.pr {
         let forge = detect_forge(worktree, env);
-        let args: Vec<&str> = match forge {
-            Forge::GitHub => vec!["pr", "create", "--fill", "--head", branch],
-            Forge::GitLab => vec!["mr", "create", "--fill", "--yes", "--source-branch", branch],
-        };
-        let mut cmd = Command::new(forge.cli());
-        cmd.args(&args).current_dir(worktree);
-        apply_env_pairs(&mut cmd, env);
-        let out = cmd
-            .output()
-            .with_context(|| format!("failed to run {} (is it installed?)", forge.cli()))?;
-        if !out.status.success() {
-            bail!(
-                "{} {} failed: {}",
-                forge.cli(),
-                args[..2].join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
-        let url = String::from_utf8_lossy(&out.stdout)
+        let title: String = task
             .lines()
-            .rev()
-            .find(|l| l.contains("://"))
-            .unwrap_or_default()
+            .next()
+            .unwrap_or(branch)
             .trim()
-            .to_string();
+            .chars()
+            .take(100)
+            .collect();
+        let closes_line = extract_closes_issue_line(task);
+        let body = match closes_line {
+            Some(ref c) => format!("Automated run from Factoria.\n\n{c}"),
+            None => "Automated run from Factoria.".to_string(),
+        };
+        let url = create_pr_for_finish_run(worktree, forge, branch, &title, &body, env)?;
         done.push(match forge {
             Forge::GitHub => format!("opened pull request {url}"),
             Forge::GitLab => format!("opened merge request {url}"),
@@ -573,6 +652,217 @@ pub fn finish_run(
         done.push("removed the worktree".to_string());
     }
     Ok(done)
+}
+
+/// Detect an explicit `Closes #<N>` reference in a task prompt (e.g. runs launched from an Issue).
+fn extract_closes_issue_line(task: &str) -> Option<String> {
+    for line in task.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("closes #") {
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                return Some(format!("Closes #{digits}"));
+            }
+        }
+    }
+    None
+}
+
+fn create_pr_for_finish_run(
+    worktree: &Path,
+    forge: Forge,
+    branch: &str,
+    title: &str,
+    body: &str,
+    env: &[(String, String)],
+) -> Result<String> {
+    let token = env
+        .iter()
+        .find(|(k, _)| k == "LFACTORY_FORGE_TOKEN")
+        .map(|(_, v)| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+
+    if let Some(tok) = token {
+        if let Some(url) = origin_remote_url(worktree) {
+            if let Some((detected_host, repo_path)) = parse_remote_host_and_path(&url) {
+                let host = env
+                    .iter()
+                    .find(|(k, _)| k == "LFACTORY_FORGE_HOST")
+                    .map(|(_, v)| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(detected_host);
+                let target = default_remote_branch(worktree, env).unwrap_or_else(|| "main".into());
+                return create_pr_via_rest(
+                    forge, &host, &repo_path, &tok, branch, &target, title, body,
+                );
+            }
+        }
+    }
+
+    let args: Vec<String> = match forge {
+        Forge::GitHub => vec![
+            "pr".into(),
+            "create".into(),
+            "--title".into(),
+            title.into(),
+            "--body".into(),
+            body.into(),
+            "--head".into(),
+            branch.into(),
+        ],
+        Forge::GitLab => vec![
+            "mr".into(),
+            "create".into(),
+            "--title".into(),
+            title.into(),
+            "--description".into(),
+            body.into(),
+            "--yes".into(),
+            "--source-branch".into(),
+            branch.into(),
+        ],
+    };
+    let bin = resolve_binary(forge.cli());
+    let mut cmd = Command::new(&bin);
+    cmd.args(&args).current_dir(worktree);
+    apply_env_pairs(&mut cmd, env);
+    let out = cmd
+        .output()
+        .with_context(|| format!("failed to run {} (is it installed?)", forge.cli()))?;
+    if !out.status.success() {
+        bail!(
+            "{} {} failed: {}",
+            forge.cli(),
+            args[..2].join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let url = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .rev()
+        .find(|l| l.contains("://"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    Ok(url)
+}
+
+fn default_remote_branch(repo_dir: &Path, env: &[(String, String)]) -> Option<String> {
+    let out = git_in(repo_dir, &["symbolic-ref", "refs/remotes/origin/HEAD"], env).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let full = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    full.strip_prefix("refs/remotes/origin/")
+        .map(str::to_string)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_pr_via_rest(
+    forge: Forge,
+    host: &str,
+    repo_path: &str,
+    token: &str,
+    head: &str,
+    base: &str,
+    title: &str,
+    body: &str,
+) -> Result<String> {
+    let (api_url, auth_header, payload, url_key) = match forge {
+        Forge::GitLab => {
+            let enc: String = repo_path
+                .bytes()
+                .map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                        (b as char).to_string()
+                    }
+                    _ => format!("%{b:02X}"),
+                })
+                .collect();
+            (
+                format!("https://{host}/api/v4/projects/{enc}/merge_requests"),
+                format!("PRIVATE-TOKEN: {token}"),
+                serde_json::json!({
+                    "source_branch": head,
+                    "target_branch": base,
+                    "title": title,
+                    "description": body,
+                }),
+                "web_url",
+            )
+        }
+        Forge::GitHub => {
+            let api_base = if host.eq_ignore_ascii_case("github.com") {
+                "https://api.github.com".to_string()
+            } else {
+                format!("https://{host}/api/v3")
+            };
+            (
+                format!("{api_base}/repos/{repo_path}/pulls"),
+                format!("Authorization: Bearer {token}"),
+                serde_json::json!({
+                    "title": title,
+                    "body": body,
+                    "head": head,
+                    "base": base,
+                }),
+                "html_url",
+            )
+        }
+    };
+
+    let payload_str = serde_json::to_string(&payload)?;
+    let cfg = format!(
+        "header = \"{}\"\nheader = \"Content-Type: application/json\"\nheader = \"Accept: application/json\"\n",
+        auth_header.replace('"', "\\\"")
+    );
+    let mut child = Command::new("curl")
+        .args([
+            "-sS",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "30",
+            "-X",
+            "POST",
+            "-K",
+            "-",
+            "--data-raw",
+            &payload_str,
+            "-w",
+            "\n%{http_code}",
+            &api_url,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .context("failed to spawn curl")?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(cfg.as_bytes());
+    }
+    let out = child.wait_with_output().context("wait for curl")?;
+    if !out.status.success() {
+        bail!(
+            "curl failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let (body_part, code_str) = raw.rsplit_once('\n').unwrap_or((&raw, "0"));
+    let code: u16 = code_str.trim().parse().unwrap_or(0);
+    let json: serde_json::Value =
+        serde_json::from_str(body_part).unwrap_or(serde_json::Value::Null);
+    if !(200..300).contains(&code) {
+        let msg = json["message"]
+            .as_str()
+            .or_else(|| json["error"].as_str())
+            .unwrap_or(body_part.trim());
+        bail!("HTTP {code} from {host}: {msg}");
+    }
+    Ok(json[url_key].as_str().unwrap_or_default().to_string())
 }
 
 // ---------------------------------------------------------------------------

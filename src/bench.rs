@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,40 @@ use uuid::Uuid;
 use crate::ofs::{self, BenchmarkSuite, BenchmarkTask, Factory, StartingRepoRef};
 use crate::runner::{self, GatePolicy};
 use crate::scorers::{self, ScoreContext, ScoreOutput};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BenchSide {
+    A,
+    B,
+}
+
+#[derive(Debug, Clone)]
+pub enum BenchProgress {
+    TaskStarted {
+        side: BenchSide,
+        task_index: usize,
+        task_total: usize,
+        task: String,
+        branch: String,
+        base_sha: Option<String>,
+    },
+    TaskFinished {
+        side: BenchSide,
+        task_index: usize,
+        task_total: usize,
+        result: BenchTaskResult,
+    },
+}
+
+/// Parameters for creating or updating an OFS v0.1 benchmark task YAML file.
+#[derive(Debug, Clone)]
+pub struct NewBenchmarkTask<'a> {
+    pub slug: &'a str,
+    pub title: &'a str,
+    pub prompt: &'a str,
+    pub success_criteria: &'a str,
+    pub starting_repo_ref: Option<&'a str>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BenchTaskResult {
@@ -303,7 +338,59 @@ pub fn run_benchmark_suite_with_config(
     env: &[(String, String)],
     model_override: Option<&str>,
 ) -> Result<BenchSuiteResult> {
-    let (effective_factory_dir, base_ref_label) = match factory_ref {
+    run_benchmark_suite_detailed(
+        factory_path,
+        suite_name,
+        factory_ref,
+        config_name,
+        None,
+        lfactory_bin,
+        data_root,
+        cache_root,
+        env,
+        model_override,
+        BenchSide::A,
+        None,
+        |_| {},
+    )
+}
+
+/// Format a canonical target label combining factory git ref with an optional OFS configuration or profile label.
+pub fn format_bench_target_ref(
+    git_ref: &str,
+    config_name: Option<&str>,
+    profile_label: Option<&str>,
+) -> String {
+    let base = git_ref.trim();
+    if let Some(cfg) = config_name.map(str::trim).filter(|c| !c.is_empty()) {
+        return format!("{base}@{cfg}");
+    }
+    if let Some(prof) = profile_label.map(str::trim).filter(|p| !p.is_empty()) {
+        return format!("{base} · {prof}");
+    }
+    base.to_string()
+}
+
+/// Run a benchmark suite with live progress callbacks, cancellation support, and optional profile labeling.
+#[allow(clippy::too_many_arguments)]
+pub fn run_benchmark_suite_detailed(
+    factory_path: &Path,
+    suite_name: &str,
+    factory_ref: Option<&str>,
+    config_name: Option<&str>,
+    profile_label: Option<&str>,
+    lfactory_bin: &Path,
+    data_root: &Path,
+    cache_root: &Path,
+    env: &[(String, String)],
+    model_override: Option<&str>,
+    side: BenchSide,
+    cancel: Option<&AtomicBool>,
+    mut on_progress: impl FnMut(BenchProgress),
+) -> Result<BenchSuiteResult> {
+    let trimmed_ref = factory_ref.map(str::trim).filter(|r| !r.is_empty());
+    let (effective_factory_dir, base_ref_label) = match trimmed_ref {
+        Some("working-tree") => (factory_path.to_path_buf(), "working-tree".to_string()),
         Some(git_ref) => {
             let dir = checkout_factory_ref(factory_path, git_ref, cache_root)?;
             (dir, git_ref.to_string())
@@ -345,12 +432,19 @@ pub fn run_benchmark_suite_with_config(
             )
         })?;
 
-    let (factory, resolved_ref) = match config_name.map(str::trim).filter(|c| !c.is_empty()) {
+    let trimmed_config = config_name.map(str::trim).filter(|c| !c.is_empty());
+    let (factory, resolved_ref) = match trimmed_config {
         Some(cname) => {
             let configured = apply_benchmark_configuration(&loaded_factory, &suite, cname)?;
-            (configured, format!("{base_ref_label}@{cname}"))
+            (
+                configured,
+                format_bench_target_ref(&base_ref_label, Some(cname), None),
+            )
         }
-        None => (loaded_factory, base_ref_label),
+        None => (
+            loaded_factory,
+            format_bench_target_ref(&base_ref_label, None, profile_label),
+        ),
     };
 
     let gate_policy = parse_gate_policy(suite.x_gate_policy.as_deref())?;
@@ -359,9 +453,13 @@ pub fn run_benchmark_suite_with_config(
     } else {
         suite.tasks.keys().collect()
     };
-    let mut task_results = Vec::with_capacity(ordered_slugs.len());
+    let task_total = ordered_slugs.len();
+    let mut task_results = Vec::with_capacity(task_total);
 
-    for task_slug in ordered_slugs {
+    for (task_index, task_slug) in ordered_slugs.into_iter().enumerate() {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            bail!("Benchmark stopped by user");
+        }
         let Some(task) = suite.tasks.get(task_slug) else {
             continue;
         };
@@ -384,6 +482,15 @@ pub fn run_benchmark_suite_with_config(
             .join(&factory.name)
             .join(&run_id);
 
+        on_progress(BenchProgress::TaskStarted {
+            side,
+            task_index,
+            task_total,
+            task: task_slug.clone(),
+            branch: branch.clone(),
+            base_sha: base_sha.clone(),
+        });
+
         let wt_info =
             runner::create_worktree(&target_repo, &worktree_dir, &branch, base_sha.as_deref())
                 .with_context(|| {
@@ -400,7 +507,7 @@ pub fn run_benchmark_suite_with_config(
         let mut gen_cfg =
             runner::generate_run_config(&factory, &run_id, &session_id, lfactory_bin, cache_root)?;
         gen_cfg.env = env.to_vec();
-        gen_cfg.model = if config_name.is_some() {
+        gen_cfg.model = if trimmed_config.is_some() {
             None
         } else {
             model_override
@@ -467,7 +574,7 @@ pub fn run_benchmark_suite_with_config(
 
         wt_guard.cleanup();
 
-        task_results.push(BenchTaskResult {
+        let task_res = BenchTaskResult {
             task: task_slug.clone(),
             factory_ref: resolved_ref.clone(),
             run_id,
@@ -478,7 +585,14 @@ pub fn run_benchmark_suite_with_config(
             tokens_in: headless.tokens_in,
             tokens_out: headless.tokens_out,
             scores,
+        };
+        on_progress(BenchProgress::TaskFinished {
+            side,
+            task_index,
+            task_total,
+            result: task_res.clone(),
         });
+        task_results.push(task_res);
     }
 
     Ok(BenchSuiteResult {
@@ -802,6 +916,238 @@ fn detect_git_ref(path: &Path) -> Option<String> {
     }
 }
 
+/// List selectable git refs for a factory repository (`working-tree`, `HEAD`, local branches, recent tags).
+pub fn list_factory_git_refs(factory_path: &Path) -> Vec<String> {
+    let mut refs = Vec::new();
+    let mut push_unique = |item: String| {
+        let t = item.trim().to_string();
+        if !t.is_empty() && !refs.contains(&t) {
+            refs.push(t);
+        }
+    };
+
+    if let Some(cur) = detect_git_ref(factory_path) {
+        if cur != "HEAD" {
+            push_unique(cur);
+        }
+    }
+    push_unique("working-tree".to_string());
+    push_unique("HEAD".to_string());
+
+    if let Ok(out) = Command::new("git")
+        .arg("-C")
+        .arg(factory_path)
+        .args([
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)",
+            "refs/heads",
+        ])
+        .output()
+    {
+        if out.status.success() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                push_unique(line.to_string());
+            }
+        }
+    }
+
+    if let Ok(out) = Command::new("git")
+        .arg("-C")
+        .arg(factory_path)
+        .args([
+            "for-each-ref",
+            "--sort=-creatordate",
+            "--count=10",
+            "--format=%(refname:short)",
+            "refs/tags",
+        ])
+        .output()
+    {
+        if out.status.success() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                push_unique(line.to_string());
+            }
+        }
+    }
+
+    refs
+}
+
+/// Build an OFS v0.1 shorthand `startingRepoRef` (`<host>:<owner>/<repo>@<40-hex-sha>`) when possible.
+pub fn build_starting_repo_ref(
+    factory: &Factory,
+    repo_name: Option<&str>,
+    base_sha: Option<&str>,
+) -> Option<String> {
+    let repo = match repo_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => factory
+            .repositories
+            .iter()
+            .find(|r| r.name == name)
+            .or_else(|| factory.repositories.first()),
+        None => factory.repositories.first(),
+    }?;
+
+    let sha = base_sha
+        .map(str::trim)
+        .filter(|s| is_sha40(s))
+        .map(str::to_string)
+        .or_else(|| {
+            let local_repo = factory.targets.as_ref()?.repositories.get(&repo.name)?;
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(local_repo)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            is_sha40(&s).then_some(s)
+        })?;
+
+    let host = factory
+        .code_forges
+        .first()
+        .map(|f| {
+            let lower = f.to_ascii_lowercase();
+            match lower.as_str() {
+                "gitlab" => "gitlab.com".to_string(),
+                "bitbucket" => "bitbucket.org".to_string(),
+                _ if lower.contains('.') => lower,
+                _ => "github.com".to_string(),
+            }
+        })
+        .unwrap_or_else(|| "github.com".to_string());
+
+    Some(format!("{host}:{}/{}@{sha}", repo.owner, repo.name))
+}
+
+/// Create a new OFS v0.1 benchmark suite under `benchmarks/<slug>/suite.yaml`.
+pub fn create_benchmark_suite(
+    factory_path: &Path,
+    raw_slug: &str,
+    raw_name: &str,
+    description: Option<&str>,
+) -> Result<PathBuf> {
+    let slug = runner::slugify_branch(raw_slug);
+    if slug.is_empty() || slug == "task" && raw_slug.trim().is_empty() {
+        bail!("Benchmark suite slug cannot be empty");
+    }
+    let name = if raw_name.trim().is_empty() {
+        slug.clone()
+    } else {
+        raw_name.trim().to_string()
+    };
+    let suite_dir = factory_path.join("benchmarks").join(&slug);
+    let suite_file = suite_dir.join("suite.yaml");
+    if suite_file.exists() {
+        bail!("Benchmark suite '{}' already exists", slug);
+    }
+    fs::create_dir_all(suite_dir.join("tasks"))
+        .with_context(|| format!("failed to create {}", suite_dir.display()))?;
+
+    let mut doc = serde_yaml::Mapping::new();
+    doc.insert("name".into(), name.into());
+    if let Some(desc) = description.map(str::trim).filter(|d| !d.is_empty()) {
+        doc.insert("description".into(), desc.into());
+    }
+    doc.insert("scopeMode".into(), "task".into());
+    doc.insert("x-gate-policy".into(), "approve".into());
+    doc.insert("tasks".into(), serde_yaml::Value::Sequence(Vec::new()));
+
+    let yaml = serde_yaml::to_string(&doc).context("serialize suite.yaml")?;
+    fs::write(&suite_file, yaml)
+        .with_context(|| format!("failed to write {}", suite_file.display()))?;
+    Ok(suite_file)
+}
+
+/// Create or update an OFS v0.1 benchmark task under `benchmarks/<suite>/tasks/<slug>.yaml`
+/// and ensure the task slug is listed in `suite.yaml`.
+pub fn upsert_benchmark_task(
+    factory_path: &Path,
+    suite_slug: &str,
+    task: &NewBenchmarkTask<'_>,
+) -> Result<PathBuf> {
+    let suite_slug = suite_slug.trim();
+    if suite_slug.is_empty() {
+        bail!("Benchmark suite cannot be empty");
+    }
+    let task_slug = runner::slugify_branch(task.slug);
+    if task.slug.trim().is_empty() || task_slug.is_empty() {
+        bail!("Benchmark task slug cannot be empty");
+    }
+    if task.title.trim().is_empty() {
+        bail!("Benchmark task title cannot be empty");
+    }
+    if task.prompt.trim().is_empty() {
+        bail!("Benchmark task prompt cannot be empty");
+    }
+    if task.success_criteria.trim().is_empty() {
+        bail!("Benchmark task successCriteria cannot be empty");
+    }
+
+    let suite_dir = factory_path.join("benchmarks").join(suite_slug);
+    let suite_file = suite_dir.join("suite.yaml");
+    if !suite_file.is_file() {
+        create_benchmark_suite(factory_path, suite_slug, suite_slug, None)?;
+    }
+
+    let tasks_dir = suite_dir.join("tasks");
+    fs::create_dir_all(&tasks_dir)
+        .with_context(|| format!("failed to create {}", tasks_dir.display()))?;
+
+    let mut task_doc = serde_yaml::Mapping::new();
+    task_doc.insert("title".into(), task.title.trim().into());
+    task_doc.insert("prompt".into(), task.prompt.trim().into());
+    task_doc.insert(
+        "successCriteria".into(),
+        task.success_criteria.trim().into(),
+    );
+    if let Some(sref) = task
+        .starting_repo_ref
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        task_doc.insert(
+            "startingRepoRefs".into(),
+            serde_yaml::Value::Sequence(vec![serde_yaml::Value::String(sref.to_string())]),
+        );
+    }
+
+    let task_file = tasks_dir.join(format!("{task_slug}.yaml"));
+    let task_yaml = serde_yaml::to_string(&task_doc).context("serialize task yaml")?;
+    fs::write(&task_file, task_yaml)
+        .with_context(|| format!("failed to write {}", task_file.display()))?;
+
+    // Register task slug in suite.yaml `tasks` if not already present.
+    let raw_suite = fs::read_to_string(&suite_file)
+        .with_context(|| format!("failed to read {}", suite_file.display()))?;
+    let mut suite_doc: serde_yaml::Mapping =
+        serde_yaml::from_str(&raw_suite).context("parse suite.yaml")?;
+    let key = serde_yaml::Value::String("tasks".to_string());
+    let tasks_entry = suite_doc
+        .entry(key)
+        .or_insert_with(|| serde_yaml::Value::Sequence(Vec::new()));
+    if let Some(seq) = tasks_entry.as_sequence_mut() {
+        let already = seq.iter().any(|v| v.as_str() == Some(task_slug.as_str()));
+        if !already {
+            seq.push(serde_yaml::Value::String(task_slug));
+        }
+    }
+    let updated_suite = serde_yaml::to_string(&suite_doc).context("serialize suite.yaml")?;
+    fs::write(&suite_file, updated_suite)
+        .with_context(|| format!("failed to write {}", suite_file.display()))?;
+
+    Ok(task_file)
+}
+
+fn is_sha40(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn sanitize_path_component(input: &str) -> String {
     let mut out = String::new();
     for ch in input.chars() {
@@ -893,5 +1239,59 @@ mod tests {
         assert!(table.contains("TOTAL"));
         assert!(table.contains("+1.25"));
         assert!(table.contains("+$0.0300"));
+    }
+
+    #[test]
+    fn format_target_ref_handles_config_and_profile() {
+        assert_eq!(format_bench_target_ref("main", None, None), "main");
+        assert_eq!(
+            format_bench_target_ref("main", Some("sonnet"), Some("Claude")),
+            "main@sonnet"
+        );
+        assert_eq!(
+            format_bench_target_ref("main", None, Some("Claude · sonnet")),
+            "main · Claude · sonnet"
+        );
+    }
+
+    #[test]
+    fn create_suite_and_upsert_task_produces_valid_ofs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::write(
+            root.join("factory.yaml"),
+            "schemaVersion: \"0.1\"\nname: demo\ncodeForges:\n  - github\nrepositories:\n  - owner: acme\n    name: app\nworkerDefaults:\n  model: claude-sonnet-4-6\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("workers/dev")).unwrap();
+        fs::write(
+            root.join("workers/dev/worker.md"),
+            "---\nworkerRole: foreman\n---\nImplement the requested change cleanly.\n",
+        )
+        .unwrap();
+
+        create_benchmark_suite(root, "sql-refacto", "SQL Refacto", Some("DBAL to ORM")).unwrap();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let sref = format!("github.com:acme/app@{sha}");
+        upsert_benchmark_task(
+            root,
+            "sql-refacto",
+            &NewBenchmarkTask {
+                slug: "billing-repo",
+                title: "Migrate BillingRepository",
+                prompt: "Migrate BillingRepository from DBAL to ORM.",
+                success_criteria: "Tests stay green and PHPStan passes.",
+                starting_repo_ref: Some(&sref),
+            },
+        )
+        .unwrap();
+
+        let loaded = ofs::load_factory(root).expect("generated benchmark must validate under OFS");
+        let suite = loaded.benchmarks.get("sql-refacto").unwrap();
+        assert_eq!(suite.name, "SQL Refacto");
+        assert_eq!(suite.task_order, vec!["billing-repo"]);
+        let task = suite.tasks.get("billing-repo").unwrap();
+        assert_eq!(task.title, "Migrate BillingRepository");
+        assert_eq!(task.starting_repo_refs.len(), 1);
     }
 }

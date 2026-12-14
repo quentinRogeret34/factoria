@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,7 +25,7 @@ use crate::pty::TerminalManager;
 use crate::runner::{self, GatePolicy};
 use crate::scorers::{self, ScoreOutput, Violation};
 use crate::ui::i18n::{tr, trf};
-use crate::ui::settings::{Profile, Settings};
+use crate::ui::settings::{ForgeAuthMode, ForgeConnection, ForgeKind, Profile, Settings};
 use crate::ui::{desktop, github, i18n, theme, views, AppLaunchConfig};
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(300);
@@ -90,13 +91,118 @@ pub enum RunMode {
     Headless,
 }
 
+#[derive(Debug, Clone)]
+pub struct BenchLiveState {
+    pub suite: String,
+    pub label_a: String,
+    pub label_b: Option<String>,
+    pub started_at: Instant,
+    pub total_runs: usize,
+    pub done_runs: usize,
+    pub current_side: bench::BenchSide,
+    pub current_task_index: usize,
+    pub current_task_total: usize,
+    pub current_task: String,
+    pub current_branch: String,
+    pub current_base_sha: Option<String>,
+    pub live_cost_usd: f64,
+    pub results_a: HashMap<String, bench::BenchTaskResult>,
+    pub results_b: HashMap<String, bench::BenchTaskResult>,
+    pub cancel: Arc<AtomicBool>,
+    pub stopping: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct BenchSourceRunSummary {
+    pub run_id: String,
+    pub title: String,
+    pub meta: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct BenchTaskDraft {
+    pub factory_name: String,
+    pub suite_slug: String,
+    pub creating_new_suite: bool,
+    pub new_suite_slug: String,
+    pub slug: String,
+    pub title: String,
+    pub prompt: String,
+    pub success_criteria: String,
+    pub starting_repo_ref: String,
+    pub source_run: Option<BenchSourceRunSummary>,
+    pub editing_existing: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersioningTab {
+    Issues,
+    PullRequests,
+    Branches,
+}
+
+#[derive(Debug, Clone)]
+pub struct ForgeConnectDraft {
+    pub factory_name: String,
+    pub repo_name: Option<String>,
+    pub repo_dir: PathBuf,
+    pub origin_url: String,
+    pub kind: ForgeKind,
+    pub host: String,
+    pub auth: ForgeAuthMode,
+    pub token: String,
+    pub config_dir: String,
+    pub show_token: bool,
+    pub testing: bool,
+    pub test_result: Option<Result<String, String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewPrDraft {
+    pub factory_name: String,
+    pub repo_name: Option<String>,
+    pub repo_dir: PathBuf,
+    pub forge: github::Forge,
+    pub host: String,
+    pub repo_path: String,
+    pub source_branch: String,
+    pub target_branch: String,
+    pub title: String,
+    pub body: String,
+    pub push_first: bool,
+    pub draft: bool,
+    pub submitting: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewIssueDraft {
+    pub factory_name: String,
+    pub repo_name: Option<String>,
+    pub repo_dir: PathBuf,
+    pub forge: github::Forge,
+    pub host: String,
+    pub repo_path: String,
+    pub title: String,
+    pub body: String,
+    pub labels: String,
+    pub launch_run_after: bool,
+    pub submitting: bool,
+}
+
 pub enum BgEvent {
     RescoreDone {
         run_id: String,
         result: Result<usize, String>,
     },
+    BenchProgress {
+        factory: String,
+        progress: bench::BenchProgress,
+    },
     BenchDone {
         factory: String,
+        suite: String,
+        ref_a: Option<String>,
+        ref_b: Option<String>,
         result: Result<String, String>,
     },
     ImproveDone {
@@ -117,7 +223,26 @@ pub enum BgEvent {
     DaemonHealth(bool),
     GitHub {
         key: String,
-        result: Result<github::Snapshot, String>,
+        result: Result<Box<github::Snapshot>, String>,
+    },
+    ForgeTestDone {
+        result: Result<String, String>,
+    },
+    GitActionDone {
+        factory_name: String,
+        repo_name: Option<String>,
+        result: Result<String, String>,
+    },
+    PrCreated {
+        factory_name: String,
+        repo_name: Option<String>,
+        result: Result<String, String>,
+    },
+    IssueCreated {
+        factory_name: String,
+        repo_name: Option<String>,
+        launch_run: bool,
+        result: Result<github::Issue, String>,
     },
     Harnesses(Vec<harness::Detected>),
     Models {
@@ -325,6 +450,12 @@ pub struct LocalFactoryApp {
     pub github_loading: HashSet<String>,
     pub github_fetched: HashMap<String, Instant>,
     pub github_repo: HashMap<String, String>,
+    pub versioning_tab: VersioningTab,
+    pub forge_connect_modal: Option<ForgeConnectDraft>,
+    pub new_pr_modal: Option<NewPrDraft>,
+    pub new_issue_modal: Option<NewIssueDraft>,
+    pub track_branch_input: String,
+    pub git_action_busy: HashSet<String>,
 
     /// Agent CLIs found on this machine; `None` until the first detection ends.
     pub harnesses: Option<Vec<harness::Detected>>,
@@ -337,7 +468,18 @@ pub struct LocalFactoryApp {
     pub bench_suite: String,
     pub bench_ref_a: String,
     pub bench_ref_b: String,
+    pub bench_enable_b: bool,
+    pub bench_profile_a: String,
+    pub bench_profile_b: String,
     pub bench_running: HashSet<String>,
+    pub bench_live: HashMap<String, BenchLiveState>,
+    pub bench_expanded_task: Option<String>,
+    pub bench_git_refs: HashMap<String, Vec<String>>,
+    pub bench_new_suite_open: bool,
+    pub bench_new_suite_slug: String,
+    pub bench_new_suite_name: String,
+    pub bench_new_suite_desc: String,
+    pub bench_task_modal: Option<BenchTaskDraft>,
     pub bench_compare_suite: String,
     pub bench_compare_ref_a: String,
     pub bench_compare_ref_b: String,
@@ -451,6 +593,12 @@ impl LocalFactoryApp {
             github_loading: HashSet::new(),
             github_fetched: HashMap::new(),
             github_repo: HashMap::new(),
+            versioning_tab: VersioningTab::PullRequests,
+            forge_connect_modal: None,
+            new_pr_modal: None,
+            new_issue_modal: None,
+            track_branch_input: String::new(),
+            git_action_busy: HashSet::new(),
             harnesses: None,
             models: HashMap::new(),
             models_loading: HashSet::new(),
@@ -458,7 +606,18 @@ impl LocalFactoryApp {
             bench_suite: String::new(),
             bench_ref_a: "HEAD".to_string(),
             bench_ref_b: String::new(),
+            bench_enable_b: true,
+            bench_profile_a: String::new(),
+            bench_profile_b: String::new(),
             bench_running: HashSet::new(),
+            bench_live: HashMap::new(),
+            bench_expanded_task: None,
+            bench_git_refs: HashMap::new(),
+            bench_new_suite_open: false,
+            bench_new_suite_slug: String::new(),
+            bench_new_suite_name: String::new(),
+            bench_new_suite_desc: String::new(),
+            bench_task_modal: None,
             bench_compare_suite: String::new(),
             bench_compare_ref_a: String::new(),
             bench_compare_ref_b: String::new(),
@@ -596,6 +755,359 @@ impl LocalFactoryApp {
 
     pub fn get_loaded_factory(&self, factory_name: &str) -> Option<&Factory> {
         self.loaded_factories.get(factory_name)
+    }
+
+    pub fn reload_factory_now(&mut self, factory_name: &str) {
+        let path = self
+            .factories
+            .iter()
+            .find(|f| f.name == factory_name)
+            .map(|f| PathBuf::from(&f.path));
+        if let Some(root) = path {
+            match ofs::load_factory(&root) {
+                Ok(parsed) => {
+                    self.loaded_factories
+                        .insert(factory_name.to_string(), parsed);
+                    self.factory_errors.remove(factory_name);
+                }
+                Err(errs) => {
+                    let msg = errs
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    self.factory_errors.insert(factory_name.to_string(), msg);
+                }
+            }
+        }
+    }
+
+    pub fn bench_refs_for(&mut self, factory_name: &str) -> Vec<String> {
+        if let Some(cached) = self.bench_git_refs.get(factory_name) {
+            return cached.clone();
+        }
+        self.refresh_bench_refs(factory_name);
+        self.bench_git_refs
+            .get(factory_name)
+            .cloned()
+            .unwrap_or_else(|| vec!["working-tree".to_string(), "HEAD".to_string()])
+    }
+
+    pub fn refresh_bench_refs(&mut self, factory_name: &str) {
+        let Some(frec) = self.factories.iter().find(|f| f.name == factory_name) else {
+            return;
+        };
+        let refs = bench::list_factory_git_refs(Path::new(&frec.path));
+        self.bench_git_refs.insert(factory_name.to_string(), refs);
+    }
+
+    /// Unified model/profile/configuration options for A and B benchmark selectors.
+    /// Key encoding:
+    /// - `""` -> factory default profile/model
+    /// - `"profile:<name>"` -> configured agent profile
+    /// - `"config:<name>"` -> OFS `suite.yaml -> configurations` variant
+    pub fn bench_target_options(
+        &self,
+        factory: &Factory,
+        suite: Option<&ofs::BenchmarkSuite>,
+    ) -> Vec<(String, String)> {
+        let default_label = factory
+            .default_profile()
+            .map(|p| trf("Factory default ({})", &[&p]))
+            .unwrap_or_else(|| tr("Factory default").to_string());
+        let mut opts = vec![(String::new(), default_label)];
+        for prof in &self.settings.profiles {
+            let key = format!("profile:{}", prof.name);
+            let label = if prof.model.trim().is_empty() {
+                prof.name.clone()
+            } else {
+                format!("{} · {}", prof.name, prof.model.trim())
+            };
+            opts.push((key, label));
+        }
+        if let Some(s) = suite {
+            for cfg in &s.configurations {
+                opts.push((
+                    format!("config:{}", cfg.name),
+                    trf("Config · {}", &[&cfg.name]),
+                ));
+            }
+        }
+        opts
+    }
+
+    pub fn bench_target_display(&self, factory: &Factory, target_key: &str) -> String {
+        if let Some(name) = target_key.strip_prefix("profile:") {
+            if let Some(p) = self.settings.profiles.iter().find(|p| p.name == name) {
+                return if p.model.trim().is_empty() {
+                    p.name.clone()
+                } else {
+                    format!("{} · {}", p.name, p.model.trim())
+                };
+            }
+            return name.to_string();
+        }
+        if let Some(name) = target_key.strip_prefix("config:") {
+            return trf("Config · {}", &[&name]);
+        }
+        factory
+            .default_profile()
+            .and_then(|p| {
+                self.settings
+                    .profiles
+                    .iter()
+                    .find(|prof| prof.name == p)
+                    .map(|prof| {
+                        if prof.model.trim().is_empty() {
+                            prof.name.clone()
+                        } else {
+                            format!("{} · {}", prof.name, prof.model.trim())
+                        }
+                    })
+            })
+            .unwrap_or_else(|| tr("Factory default").to_string())
+    }
+
+    pub fn open_new_bench_suite(&mut self) {
+        self.bench_new_suite_slug.clear();
+        self.bench_new_suite_name.clear();
+        self.bench_new_suite_desc.clear();
+        self.bench_new_suite_open = true;
+    }
+
+    pub fn save_new_bench_suite(&mut self, factory_name: &str) {
+        let Some(frec) = self
+            .factories
+            .iter()
+            .find(|f| f.name == factory_name)
+            .cloned()
+        else {
+            self.set_status(trf("Unknown factory '{}'", &[&factory_name]), true);
+            return;
+        };
+        let raw_slug = if self.bench_new_suite_slug.trim().is_empty() {
+            self.bench_new_suite_name.clone()
+        } else {
+            self.bench_new_suite_slug.clone()
+        };
+        let slug = runner::slugify_branch(&raw_slug);
+        if raw_slug.trim().is_empty() || slug.is_empty() {
+            self.set_status(tr("Benchmark suite name cannot be empty"), true);
+            return;
+        }
+        let name = if self.bench_new_suite_name.trim().is_empty() {
+            slug.clone()
+        } else {
+            self.bench_new_suite_name.trim().to_string()
+        };
+        let desc = (!self.bench_new_suite_desc.trim().is_empty())
+            .then_some(self.bench_new_suite_desc.trim());
+        match bench::create_benchmark_suite(Path::new(&frec.path), &slug, &name, desc) {
+            Ok(_) => {
+                self.bench_new_suite_open = false;
+                self.reload_factory_now(factory_name);
+                self.bench_suite = slug.clone();
+                self.bench_compare_suite = slug.clone();
+                self.set_status(trf("Created benchmark suite '{}'", &[&slug]), false);
+            }
+            Err(e) => self.set_status(e.to_string(), true),
+        }
+    }
+
+    pub fn open_new_bench_task(&mut self, factory_name: &str, suite_slug: &str) {
+        let sref = self
+            .load_factory_on_demand(factory_name)
+            .and_then(|f| bench::build_starting_repo_ref(f, None, None))
+            .unwrap_or_default();
+        self.bench_task_modal = Some(BenchTaskDraft {
+            factory_name: factory_name.to_string(),
+            suite_slug: suite_slug.to_string(),
+            creating_new_suite: suite_slug.is_empty(),
+            new_suite_slug: String::new(),
+            slug: String::new(),
+            title: String::new(),
+            prompt: String::new(),
+            success_criteria: String::new(),
+            starting_repo_ref: sref,
+            source_run: None,
+            editing_existing: false,
+        });
+    }
+
+    pub fn open_edit_bench_task(
+        &mut self,
+        factory_name: &str,
+        suite_slug: &str,
+        task: &ofs::BenchmarkTask,
+    ) {
+        let sref = task
+            .starting_repo_refs
+            .first()
+            .map(|r| match r {
+                ofs::StartingRepoRef::Shorthand(s) => s.clone(),
+                ofs::StartingRepoRef::Object {
+                    code_forge,
+                    owner,
+                    repo,
+                    git_ref,
+                } => format!("{code_forge}:{owner}/{repo}@{git_ref}"),
+            })
+            .unwrap_or_default();
+        self.bench_task_modal = Some(BenchTaskDraft {
+            factory_name: factory_name.to_string(),
+            suite_slug: suite_slug.to_string(),
+            creating_new_suite: false,
+            new_suite_slug: String::new(),
+            slug: task.slug.clone(),
+            title: task.title.clone(),
+            prompt: task.prompt.clone(),
+            success_criteria: task.success_criteria.clone(),
+            starting_repo_ref: sref,
+            source_run: None,
+            editing_existing: true,
+        });
+    }
+
+    pub fn open_promote_run_to_benchmark(&mut self, run: &RunRecord) {
+        let factory = self.load_factory_on_demand(&run.factory_name).cloned();
+        let existing_suites: Vec<String> = factory
+            .as_ref()
+            .map(|f| f.benchmarks.keys().cloned().collect())
+            .unwrap_or_default();
+        let suite_slug = existing_suites.first().cloned().unwrap_or_default();
+        let creating_new_suite = suite_slug.is_empty();
+        let sref = factory
+            .as_ref()
+            .and_then(|f| {
+                bench::build_starting_repo_ref(
+                    f,
+                    run.repository.as_deref(),
+                    run.base_sha.as_deref(),
+                )
+            })
+            .unwrap_or_default();
+
+        let first_line = run.task.lines().next().unwrap_or(&run.task).trim();
+        let slug_src = run
+            .branch
+            .as_deref()
+            .and_then(|b| b.rsplit('/').next())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(first_line);
+        let slug = runner::slugify_branch(slug_src);
+        let title: String = first_line.chars().take(80).collect();
+
+        let mut meta_parts = vec![
+            tr(&run.status).to_string(),
+            theme::time_ago(&run.started_at),
+        ];
+        if let Some((s, m)) = self.latest_score_for_run(&run.id) {
+            if m > 0.0 {
+                meta_parts.push(trf("score {:.0}%", &[&(s / m * 100.0)]));
+            }
+        }
+        meta_parts.push(theme::format_run_cost(run));
+        if let Some(p) = &run.profile {
+            meta_parts.push(p.clone());
+        }
+
+        self.bench_task_modal = Some(BenchTaskDraft {
+            factory_name: run.factory_name.clone(),
+            suite_slug,
+            creating_new_suite,
+            new_suite_slug: if creating_new_suite {
+                "regression".to_string()
+            } else {
+                String::new()
+            },
+            slug,
+            title: title.clone(),
+            prompt: run.task.clone(),
+            success_criteria: tr(
+                "All tests and linters pass without regressions and the requested behavior is implemented cleanly.",
+            )
+            .to_string(),
+            starting_repo_ref: sref,
+            source_run: Some(BenchSourceRunSummary {
+                run_id: run.id.clone(),
+                title: format!("{} · {}", run.factory_name, title),
+                meta: meta_parts.join(" · "),
+            }),
+            editing_existing: false,
+        });
+    }
+
+    pub fn save_bench_task(&mut self) {
+        let Some(draft) = self.bench_task_modal.clone() else {
+            return;
+        };
+        let Some(frec) = self
+            .factories
+            .iter()
+            .find(|f| f.name == draft.factory_name)
+            .cloned()
+        else {
+            self.set_status(trf("Unknown factory '{}'", &[&draft.factory_name]), true);
+            return;
+        };
+        let suite_slug = if draft.creating_new_suite {
+            runner::slugify_branch(&draft.new_suite_slug)
+        } else {
+            draft.suite_slug.trim().to_string()
+        };
+        if suite_slug.is_empty()
+            || (draft.creating_new_suite && draft.new_suite_slug.trim().is_empty())
+        {
+            self.set_status(tr("Benchmark suite name cannot be empty"), true);
+            return;
+        }
+        let task_slug = runner::slugify_branch(&draft.slug);
+        if draft.slug.trim().is_empty() || task_slug.is_empty() {
+            self.set_status(tr("Task slug cannot be empty"), true);
+            return;
+        }
+        let title = if draft.title.trim().is_empty() {
+            draft
+                .prompt
+                .lines()
+                .next()
+                .unwrap_or(&task_slug)
+                .trim()
+                .chars()
+                .take(80)
+                .collect::<String>()
+        } else {
+            draft.title.trim().to_string()
+        };
+        let sref =
+            (!draft.starting_repo_ref.trim().is_empty()).then_some(draft.starting_repo_ref.trim());
+        match bench::upsert_benchmark_task(
+            Path::new(&frec.path),
+            &suite_slug,
+            &bench::NewBenchmarkTask {
+                slug: &task_slug,
+                title: &title,
+                prompt: &draft.prompt,
+                success_criteria: &draft.success_criteria,
+                starting_repo_ref: sref,
+            },
+        ) {
+            Ok(_) => {
+                self.bench_task_modal = None;
+                self.reload_factory_now(&draft.factory_name);
+                self.selected_factory_name = Some(draft.factory_name.clone());
+                self.bench_suite = suite_slug.clone();
+                self.bench_compare_suite = suite_slug.clone();
+                self.set_status(
+                    trf(
+                        "Saved benchmark task '{}' in suite '{}'",
+                        &[&task_slug, &suite_slug],
+                    ),
+                    false,
+                );
+            }
+            Err(e) => self.set_status(e.to_string(), true),
+        }
     }
 
     pub fn run_by_id(&self, run_id: &str) -> Option<&RunRecord> {
@@ -1035,13 +1547,502 @@ impl LocalFactoryApp {
                     .resolve_profile(None, factory.default_profile())
                     .map(|p| p.gh_env())
                     .unwrap_or_default();
-                github::fetch_with_env(&repo, &github::tracked_branches(&factory), &gh_env)
+                let local_host = runner::origin_remote_url(&repo)
+                    .and_then(|u| runner::parse_remote_host_and_path(&u))
+                    .map(|(h, _)| h)
+                    .unwrap_or_default();
+                let conn = settings.forge_connection_for_host(&local_host);
+                github::fetch_full(
+                    &repo,
+                    &github::tracked_branches(&factory),
+                    &factory.code_forges,
+                    conn,
+                    &gh_env,
+                )
             })();
             let _ = tx.send(BgEvent::GitHub {
                 key,
-                result: result.map_err(|e| e.to_string()),
+                result: result.map(Box::new).map_err(|e| e.to_string()),
             });
         });
+    }
+
+    pub fn open_forge_connect(
+        &mut self,
+        factory_name: &str,
+        repo_name: Option<&str>,
+        snap: Option<&github::Snapshot>,
+    ) {
+        let Some(frec) = self
+            .factories
+            .iter()
+            .find(|f| f.name == factory_name)
+            .cloned()
+        else {
+            return;
+        };
+        let factory = self.load_factory_on_demand(factory_name).cloned();
+        let repo_dir = snap
+            .map(|s| s.local.repo_dir.clone())
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| {
+                factory
+                    .as_ref()
+                    .and_then(|f| f.resolve_repo_path(repo_name).ok().map(|(_, p)| p))
+                    .unwrap_or_else(|| PathBuf::from(&frec.path))
+            });
+        let local = snap
+            .map(|s| s.local.clone())
+            .unwrap_or_else(|| github::inspect_local_git(&repo_dir));
+        let existing = self
+            .settings
+            .forge_connection_for_host(&local.host)
+            .cloned();
+        let detected_kind = match existing.as_ref().map(|c| c.kind) {
+            Some(k) => k,
+            None => {
+                let forges = factory
+                    .as_ref()
+                    .map(|f| f.code_forges.as_slice())
+                    .unwrap_or(&[]);
+                match runner::detect_forge_with_hints(&repo_dir, forges, &[]) {
+                    github::Forge::GitLab => ForgeKind::GitLab,
+                    github::Forge::GitHub => ForgeKind::GitHub,
+                }
+            }
+        };
+        let host = existing
+            .as_ref()
+            .map(|c| c.host.clone())
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| {
+                if !local.host.is_empty() {
+                    local.host.clone()
+                } else {
+                    match detected_kind {
+                        ForgeKind::GitLab => "gitlab.com".to_string(),
+                        ForgeKind::GitHub => "github.com".to_string(),
+                    }
+                }
+            });
+        self.forge_connect_modal = Some(ForgeConnectDraft {
+            factory_name: factory_name.to_string(),
+            repo_name: repo_name.map(str::to_string),
+            repo_dir,
+            origin_url: local.origin_url,
+            kind: detected_kind,
+            host,
+            auth: existing
+                .as_ref()
+                .map(|c| c.auth)
+                .unwrap_or(ForgeAuthMode::ApiToken),
+            token: existing
+                .as_ref()
+                .map(|c| c.token.clone())
+                .unwrap_or_default(),
+            config_dir: existing
+                .as_ref()
+                .map(|c| c.config_dir.clone())
+                .unwrap_or_default(),
+            show_token: false,
+            testing: false,
+            test_result: None,
+        });
+    }
+
+    pub fn test_forge_connection(&mut self) {
+        let Some(draft) = self.forge_connect_modal.as_mut() else {
+            return;
+        };
+        if draft.testing {
+            return;
+        }
+        draft.testing = true;
+        draft.test_result = None;
+        let conn = ForgeConnection {
+            host: draft.host.clone(),
+            kind: draft.kind,
+            auth: draft.auth,
+            token: draft.token.clone(),
+            config_dir: draft.config_dir.clone(),
+        };
+        let repo_dir = draft.repo_dir.clone();
+        let factory_profile = self
+            .loaded_factories
+            .get(&draft.factory_name)
+            .and_then(|f| f.default_profile())
+            .map(str::to_string);
+        let gh_env = self
+            .settings
+            .resolve_profile(None, factory_profile.as_deref())
+            .map(|p| p.gh_env())
+            .unwrap_or_default();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let res = github::test_connection(&conn, &repo_dir, &gh_env).map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::ForgeTestDone { result: res });
+        });
+    }
+
+    pub fn save_forge_connection(&mut self) {
+        let Some(draft) = self.forge_connect_modal.take() else {
+            return;
+        };
+        let host = ForgeConnection::normalized_host(&draft.host);
+        if host.is_empty() {
+            self.set_status(tr("Host cannot be empty"), true);
+            self.forge_connect_modal = Some(draft);
+            return;
+        }
+        let conn = ForgeConnection {
+            host: host.clone(),
+            kind: draft.kind,
+            auth: draft.auth,
+            token: draft.token.trim().to_string(),
+            config_dir: draft.config_dir.trim().to_string(),
+        };
+        self.settings.upsert_forge_connection(conn);
+        if let Err(e) = self.settings.save(&self.cfg.data_dir) {
+            self.set_status(trf("Could not save settings: {}", &[&e]), true);
+            return;
+        }
+        self.set_status(trf("Saved forge connection for {}", &[&host]), false);
+        self.refresh_github(&draft.factory_name, draft.repo_name.as_deref());
+    }
+
+    pub fn open_new_pr_modal(
+        &mut self,
+        factory_name: &str,
+        repo_name: Option<&str>,
+        snap: &github::Snapshot,
+        source_branch: Option<&str>,
+        push_first: bool,
+    ) {
+        let target = if !snap.local.default_branch.is_empty() {
+            snap.local.default_branch.clone()
+        } else {
+            "main".to_string()
+        };
+        let chosen_branch = source_branch
+            .map(str::to_string)
+            .or_else(|| {
+                snap.local
+                    .branches
+                    .iter()
+                    .find(|b| b.name != target && (!b.has_upstream || b.ahead > 0))
+                    .or_else(|| snap.local.branches.iter().find(|b| b.name != target))
+                    .map(|b| b.name.clone())
+            })
+            .unwrap_or_else(|| snap.local.current_branch.clone());
+
+        let branch_info = snap.local.branches.iter().find(|b| b.name == chosen_branch);
+        let default_title = branch_info
+            .map(|b| b.message.clone())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| chosen_branch.clone());
+        let need_push = push_first || branch_info.is_some_and(|b| !b.has_upstream || b.ahead > 0);
+
+        self.new_pr_modal = Some(NewPrDraft {
+            factory_name: factory_name.to_string(),
+            repo_name: repo_name.map(str::to_string),
+            repo_dir: snap.local.repo_dir.clone(),
+            forge: snap.forge,
+            host: snap.host.clone(),
+            repo_path: snap.repo.clone(),
+            source_branch: chosen_branch,
+            target_branch: target,
+            title: default_title,
+            body: String::new(),
+            push_first: need_push,
+            draft: false,
+            submitting: false,
+        });
+    }
+
+    pub fn submit_new_pr(&mut self) {
+        let Some(draft) = self.new_pr_modal.as_mut() else {
+            return;
+        };
+        if draft.submitting {
+            return;
+        }
+        draft.submitting = true;
+        let d = draft.clone();
+        let factory = self.loaded_factories.get(&d.factory_name).cloned();
+        let code_forges = factory
+            .as_ref()
+            .map(|f| f.code_forges.clone())
+            .unwrap_or_default();
+        let gh_env = self
+            .settings
+            .resolve_profile(None, factory.as_ref().and_then(|f| f.default_profile()))
+            .map(|p| p.gh_env())
+            .unwrap_or_default();
+        let conn = self.settings.forge_connection_for_host(&d.host).cloned();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let res = github::create_pull_request(
+                &d.repo_dir,
+                &code_forges,
+                conn.as_ref(),
+                &gh_env,
+                &d.source_branch,
+                &d.target_branch,
+                &d.title,
+                &d.body,
+                d.draft,
+                d.push_first,
+            )
+            .map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::PrCreated {
+                factory_name: d.factory_name,
+                repo_name: d.repo_name,
+                result: res,
+            });
+        });
+    }
+
+    pub fn open_new_issue_modal(
+        &mut self,
+        factory_name: &str,
+        repo_name: Option<&str>,
+        snap: &github::Snapshot,
+    ) {
+        self.new_issue_modal = Some(NewIssueDraft {
+            factory_name: factory_name.to_string(),
+            repo_name: repo_name.map(str::to_string),
+            repo_dir: snap.local.repo_dir.clone(),
+            forge: snap.forge,
+            host: snap.host.clone(),
+            repo_path: snap.repo.clone(),
+            title: String::new(),
+            body: String::new(),
+            labels: String::new(),
+            launch_run_after: true,
+            submitting: false,
+        });
+    }
+
+    pub fn submit_new_issue(&mut self) {
+        let Some(draft) = self.new_issue_modal.as_mut() else {
+            return;
+        };
+        if draft.submitting {
+            return;
+        }
+        draft.submitting = true;
+        let d = draft.clone();
+        let labels: Vec<String> = d
+            .labels
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let factory = self.loaded_factories.get(&d.factory_name).cloned();
+        let code_forges = factory
+            .as_ref()
+            .map(|f| f.code_forges.clone())
+            .unwrap_or_default();
+        let gh_env = self
+            .settings
+            .resolve_profile(None, factory.as_ref().and_then(|f| f.default_profile()))
+            .map(|p| p.gh_env())
+            .unwrap_or_default();
+        let conn = self.settings.forge_connection_for_host(&d.host).cloned();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let res = github::create_issue(
+                &d.repo_dir,
+                &code_forges,
+                conn.as_ref(),
+                &gh_env,
+                &d.title,
+                &d.body,
+                &labels,
+            )
+            .map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::IssueCreated {
+                factory_name: d.factory_name,
+                repo_name: d.repo_name,
+                launch_run: d.launch_run_after,
+                result: res,
+            });
+        });
+    }
+
+    pub fn push_local_branch(
+        &mut self,
+        factory_name: String,
+        repo_name: Option<String>,
+        repo_dir: PathBuf,
+        branch: String,
+    ) {
+        let busy_key = format!("push:{branch}");
+        if !self.git_action_busy.insert(busy_key) {
+            return;
+        }
+        let factory_profile = self
+            .loaded_factories
+            .get(&factory_name)
+            .and_then(|f| f.default_profile())
+            .map(str::to_string);
+        let gh_env = self
+            .settings
+            .resolve_profile(None, factory_profile.as_deref())
+            .map(|p| p.gh_env())
+            .unwrap_or_default();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let res = github::push_branch(&repo_dir, &branch, &gh_env).map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::GitActionDone {
+                factory_name,
+                repo_name,
+                result: res,
+            });
+        });
+    }
+
+    pub fn cleanup_local_worktree(
+        &mut self,
+        factory_name: String,
+        repo_name: Option<String>,
+        repo_dir: PathBuf,
+        worktree: PathBuf,
+    ) {
+        let busy_key = format!("wt:{}", worktree.display());
+        if !self.git_action_busy.insert(busy_key) {
+            return;
+        }
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let res = github::cleanup_worktree(&repo_dir, &worktree).map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::GitActionDone {
+                factory_name,
+                repo_name,
+                result: res,
+            });
+        });
+    }
+
+    pub fn add_tracked_branch_for(&mut self, factory_name: &str, branch: &str) {
+        let Some(frec) = self
+            .factories
+            .iter()
+            .find(|f| f.name == factory_name)
+            .cloned()
+        else {
+            return;
+        };
+        match github::add_tracked_branch(Path::new(&frec.path), branch) {
+            Ok(()) => {
+                self.track_branch_input.clear();
+                self.reload_factory_now(factory_name);
+                let repo = self.github_repo.get(factory_name).cloned();
+                self.refresh_github(factory_name, repo.as_deref());
+                self.set_status(trf("Now tracking branch '{}'", &[&branch.trim()]), false);
+            }
+            Err(e) => self.set_status(e.to_string(), true),
+        }
+    }
+
+    /// Pre-fill the New Run dialog from a GitHub/GitLab issue, enabling commit + push + PR/MR with `Closes #<id>`.
+    pub fn open_new_run_from_issue(
+        &mut self,
+        factory_name: &str,
+        repo_name: Option<&str>,
+        issue: &github::Issue,
+    ) {
+        let is_bug = issue
+            .labels
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case("bug") || l.eq_ignore_ascii_case("fix"));
+        let is_chore = issue
+            .labels
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case("chore") || l.eq_ignore_ascii_case("deps"));
+        let kind = if is_bug {
+            "fix"
+        } else if is_chore {
+            "chore"
+        } else {
+            "feat"
+        };
+        let slug = runner::slugify_branch(&issue.title);
+        let branch_suffix = if issue.number > 0 {
+            format!("{}-{slug}", issue.number)
+        } else {
+            slug
+        };
+        let mut prompt = if issue.number > 0 {
+            format!("Resolve issue #{}: {}", issue.number, issue.title)
+        } else {
+            issue.title.clone()
+        };
+        if !issue.body.trim().is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(issue.body.trim());
+        }
+        if issue.number > 0 {
+            prompt.push_str(&format!("\n\nCloses #{}", issue.number));
+        }
+
+        self.new_run_factory = factory_name.to_string();
+        self.new_run_repo = repo_name.unwrap_or_default().to_string();
+        self.new_run_task = prompt;
+        self.new_run_kind = kind.to_string();
+        self.new_run_branch = branch_suffix;
+        self.new_run_branch_edited = true;
+        self.new_run_mode = RunMode::Headless;
+        self.new_run_end = RunEndPolicy {
+            commit: true,
+            push: true,
+            pr: true,
+            cleanup: crate::ofs::WorktreeCleanup::Keep,
+        };
+        if let Some(p) = self
+            .get_loaded_factory(factory_name)
+            .and_then(|f| f.default_profile())
+            .map(str::to_string)
+        {
+            if self.settings.profile(&p).is_some() {
+                self.new_run_profile = p;
+            }
+        }
+        self.new_run_open = true;
+    }
+
+    /// Pre-fill the New Run dialog to fix failing CI or review feedback on an open PR/MR.
+    pub fn open_new_run_for_pr_fix(
+        &mut self,
+        factory_name: &str,
+        repo_name: Option<&str>,
+        pr: &github::PullRequest,
+    ) {
+        let prompt = format!(
+            "Fix CI failures and review feedback on {} ({}): {}\n\nInvestigate failing checks/tests on branch '{}' and push a clean fix.",
+            if pr.url.contains("merge_requests") {
+                format!("MR !{}", pr.number)
+            } else {
+                format!("PR #{}", pr.number)
+            },
+            pr.head,
+            pr.title,
+            pr.head
+        );
+        self.new_run_factory = factory_name.to_string();
+        self.new_run_repo = repo_name.unwrap_or_default().to_string();
+        self.new_run_task = prompt;
+        self.new_run_kind = "fix".to_string();
+        self.new_run_branch = format!("pr-{}-fix", pr.number);
+        self.new_run_branch_edited = true;
+        self.new_run_base = pr.head.clone();
+        self.new_run_end = RunEndPolicy {
+            commit: true,
+            push: true,
+            pr: false,
+            cleanup: crate::ofs::WorktreeCleanup::Keep,
+        };
+        self.new_run_open = true;
     }
 
     /// Close or kill an interactive PTY session and sync the run's terminal status to DB.
@@ -1633,8 +2634,75 @@ impl LocalFactoryApp {
                 BgEvent::GitHub { key, result } => {
                     self.github_loading.remove(&key);
                     self.github_fetched.insert(key.clone(), Instant::now());
-                    self.github.insert(key, result);
+                    self.github.insert(key, result.map(|s| *s));
                 }
+                BgEvent::ForgeTestDone { result } => {
+                    if let Some(draft) = self.forge_connect_modal.as_mut() {
+                        draft.testing = false;
+                        draft.test_result = Some(result);
+                    }
+                }
+                BgEvent::GitActionDone {
+                    factory_name,
+                    repo_name,
+                    result,
+                } => {
+                    self.git_action_busy.clear();
+                    match result {
+                        Ok(msg) => {
+                            self.set_status(msg, false);
+                            self.refresh_github(&factory_name, repo_name.as_deref());
+                        }
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+                BgEvent::PrCreated {
+                    factory_name,
+                    repo_name,
+                    result,
+                } => match result {
+                    Ok(url) => {
+                        self.new_pr_modal = None;
+                        self.set_status(trf("Created PR/MR: {}", &[&url]), false);
+                        self.refresh_github(&factory_name, repo_name.as_deref());
+                    }
+                    Err(e) => {
+                        if let Some(d) = self.new_pr_modal.as_mut() {
+                            d.submitting = false;
+                        }
+                        self.set_status(trf("Could not create PR/MR: {}", &[&e]), true);
+                    }
+                },
+                BgEvent::IssueCreated {
+                    factory_name,
+                    repo_name,
+                    launch_run,
+                    result,
+                } => match result {
+                    Ok(issue) => {
+                        self.new_issue_modal = None;
+                        let msg = if issue.number > 0 {
+                            trf("Created issue #{}: {}", &[&issue.number, &issue.title])
+                        } else {
+                            trf("Created issue: {}", &[&issue.title])
+                        };
+                        self.set_status(msg, false);
+                        self.refresh_github(&factory_name, repo_name.as_deref());
+                        if launch_run {
+                            self.open_new_run_from_issue(
+                                &factory_name,
+                                repo_name.as_deref(),
+                                &issue,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(d) = self.new_issue_modal.as_mut() {
+                            d.submitting = false;
+                        }
+                        self.set_status(trf("Could not create issue: {}", &[&e]), true);
+                    }
+                },
                 BgEvent::Harnesses(found) => {
                     self.harnesses = Some(found);
                 }
@@ -1656,9 +2724,57 @@ impl LocalFactoryApp {
                         Err(e) => self.set_status(trf("Re-score failed: {}", &[&e]), true),
                     }
                 }
-                BgEvent::BenchDone { factory, result } => {
+                BgEvent::BenchProgress { factory, progress } => {
+                    if let Some(live) = self.bench_live.get_mut(&factory) {
+                        match progress {
+                            bench::BenchProgress::TaskStarted {
+                                side,
+                                task_index,
+                                task_total,
+                                task,
+                                branch,
+                                base_sha,
+                            } => {
+                                live.current_side = side;
+                                live.current_task_index = task_index;
+                                live.current_task_total = task_total;
+                                live.current_task = task;
+                                live.current_branch = branch;
+                                live.current_base_sha = base_sha;
+                            }
+                            bench::BenchProgress::TaskFinished { side, result, .. } => {
+                                need_refresh = true;
+                                live.done_runs += 1;
+                                live.live_cost_usd += result.cost_usd;
+                                match side {
+                                    bench::BenchSide::A => {
+                                        live.results_a.insert(result.task.clone(), result);
+                                    }
+                                    bench::BenchSide::B => {
+                                        live.results_b.insert(result.task.clone(), result);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                BgEvent::BenchDone {
+                    factory,
+                    suite,
+                    ref_a,
+                    ref_b,
+                    result,
+                } => {
                     need_refresh = true;
                     self.bench_running.remove(&factory);
+                    self.bench_live.remove(&factory);
+                    if let Some(ra) = ref_a {
+                        self.bench_compare_suite = suite;
+                        self.bench_compare_ref_a = ra;
+                        if let Some(rb) = ref_b {
+                            self.bench_compare_ref_b = rb;
+                        }
+                    }
                     match result {
                         Ok(msg) => self.set_status(msg, false),
                         Err(e) => self.set_status(trf("Benchmark failed: {}", &[&e]), true),
@@ -2720,12 +3836,21 @@ impl LocalFactoryApp {
         });
     }
 
-    pub fn start_benchmark(
+    pub fn stop_benchmark(&mut self, factory_name: &str) {
+        if let Some(live) = self.bench_live.get_mut(factory_name) {
+            live.cancel.store(true, Ordering::Relaxed);
+            live.stopping = true;
+            self.set_status(tr("Stopping benchmark after current task..."), false);
+        }
+    }
+
+    pub fn start_benchmark_v2(
         &mut self,
         factory_name: String,
         suite: String,
         ref_a: String,
-        ref_b: String,
+        target_a: String,
+        side_b: Option<(String, String)>,
     ) {
         if self.bench_running.contains(&factory_name) {
             return;
@@ -2745,56 +3870,211 @@ impl LocalFactoryApp {
             return;
         }
 
-        self.bench_running.insert(factory_name.clone());
-        let socket_path = self.cfg.socket_path.clone();
-        let data_dir = self.cfg.data_dir.clone();
-        let db_path = self.db_path();
-        let cache_root = default_cache_dir();
-        let lfactory_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lfactory"));
-        let settings = self.settings.clone();
+        let task_count = self
+            .loaded_factories
+            .get(&factory_name)
+            .and_then(|f| f.benchmarks.get(&suite))
+            .map(|s| {
+                if !s.task_order.is_empty() {
+                    s.task_order.len()
+                } else {
+                    s.tasks.len()
+                }
+            })
+            .unwrap_or(1)
+            .max(1);
+        let total_runs = task_count * if side_b.is_some() { 2 } else { 1 };
+
         let factory_profile = self
             .loaded_factories
             .get(&factory_name)
             .and_then(|f| f.default_profile())
             .map(str::to_string);
+
+        struct ResolvedBenchTarget {
+            ref_opt: Option<String>,
+            config_name: Option<String>,
+            profile_label: Option<String>,
+            env: Vec<(String, String)>,
+            model: Option<String>,
+            label: String,
+        }
+
+        let resolve_target = |settings: &Settings,
+                              raw_ref: &str,
+                              raw_target: &str,
+                              include_profile_label: bool|
+         -> ResolvedBenchTarget {
+            let trimmed_ref = raw_ref.trim();
+            let ref_opt = (!trimmed_ref.is_empty()).then(|| trimmed_ref.to_string());
+            let base_ref = if trimmed_ref.is_empty() {
+                "working-tree"
+            } else {
+                trimmed_ref
+            };
+            if let Some(cfg_name) = raw_target.strip_prefix("config:") {
+                let resolved = settings.resolve_profile(None, factory_profile.as_deref());
+                let env = resolved.map(|p| p.env()).unwrap_or_default();
+                let label = bench::format_bench_target_ref(base_ref, Some(cfg_name), None);
+                return ResolvedBenchTarget {
+                    ref_opt,
+                    config_name: Some(cfg_name.to_string()),
+                    profile_label: None,
+                    env,
+                    model: None,
+                    label,
+                };
+            }
+            let explicit_profile = raw_target.strip_prefix("profile:");
+            let resolved = settings.resolve_profile(explicit_profile, factory_profile.as_deref());
+            let env = resolved.map(|p| p.env()).unwrap_or_default();
+            let model = resolved.and_then(|p| p.model());
+            let prof_label = explicit_profile.map(|name| {
+                if let Some(m) = model.as_deref().filter(|m| !m.is_empty()) {
+                    format!("{name} · {m}")
+                } else {
+                    name.to_string()
+                }
+            });
+            let effective_prof_label = if include_profile_label {
+                prof_label.clone().or_else(|| {
+                    resolved.map(|p| {
+                        if !p.model.trim().is_empty() {
+                            format!("{} · {}", p.name, p.model.trim())
+                        } else {
+                            p.name.clone()
+                        }
+                    })
+                })
+            } else {
+                prof_label
+            };
+            let label =
+                bench::format_bench_target_ref(base_ref, None, effective_prof_label.as_deref());
+            ResolvedBenchTarget {
+                ref_opt,
+                config_name: None,
+                profile_label: effective_prof_label,
+                env,
+                model,
+                label,
+            }
+        };
+
+        // Always disambiguate profile labels when A and B share the same git ref so SQLite keeps them distinct.
+        let same_ref = side_b
+            .as_ref()
+            .is_some_and(|(rb, _)| rb.trim() == ref_a.trim());
+        let resolved_a = resolve_target(&self.settings, &ref_a, &target_a, same_ref);
+        let resolved_b = side_b
+            .as_ref()
+            .map(|(rb, tb)| resolve_target(&self.settings, rb, tb, same_ref));
+        let label_a = resolved_a.label.clone();
+        let label_b = resolved_b.as_ref().map(|r| r.label.clone());
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.bench_running.insert(factory_name.clone());
+        self.bench_live.insert(
+            factory_name.clone(),
+            BenchLiveState {
+                suite: suite.clone(),
+                label_a: label_a.clone(),
+                label_b: label_b.clone(),
+                started_at: Instant::now(),
+                total_runs,
+                done_runs: 0,
+                current_side: bench::BenchSide::A,
+                current_task_index: 0,
+                current_task_total: task_count,
+                current_task: String::new(),
+                current_branch: String::new(),
+                current_base_sha: None,
+                live_cost_usd: 0.0,
+                results_a: HashMap::new(),
+                results_b: HashMap::new(),
+                cancel: cancel.clone(),
+                stopping: false,
+            },
+        );
+
+        let socket_path = self.cfg.socket_path.clone();
+        let data_dir = self.cfg.data_dir.clone();
+        let db_path = self.db_path();
+        let cache_root = default_cache_dir();
+        let lfactory_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lfactory"));
         let tx = self.bg_tx.clone();
 
         std::thread::spawn(move || {
+            let mut finished_ref_a: Option<String> = None;
+            let mut finished_ref_b: Option<String> = None;
             let res: Result<String> = (|| {
                 let factory_path = PathBuf::from(&frec.path);
-                let resolved = settings.resolve_profile(None, factory_profile.as_deref());
-                let prof_env = resolved.map(|p| p.env()).unwrap_or_default();
-                let prof_model = resolved.and_then(|p| p.model());
-                let ref_a_opt = (!ref_a.trim().is_empty()).then_some(ref_a.trim());
-                let res_a = bench::run_benchmark_suite_with_profile(
+                let tx_a = tx.clone();
+                let fname_a = factory_name.clone();
+                let sock_a = socket_path.clone();
+                let db_a = db_path.clone();
+                let suite_a = suite.clone();
+                let res_a = bench::run_benchmark_suite_detailed(
                     &factory_path,
                     &suite,
-                    ref_a_opt,
+                    resolved_a.ref_opt.as_deref(),
+                    resolved_a.config_name.as_deref(),
+                    resolved_a.profile_label.as_deref(),
                     &lfactory_bin,
                     &data_dir,
                     &cache_root,
-                    &prof_env,
-                    prof_model.as_deref(),
+                    &resolved_a.env,
+                    resolved_a.model.as_deref(),
+                    bench::BenchSide::A,
+                    Some(&cancel),
+                    |progress| {
+                        if let bench::BenchProgress::TaskFinished { ref result, .. } = progress {
+                            persist_bench_task(&sock_a, &db_a, &fname_a, &suite_a, result);
+                        }
+                        let _ = tx_a.send(BgEvent::BenchProgress {
+                            factory: fname_a.clone(),
+                            progress,
+                        });
+                    },
                 )?;
-                persist_bench_suite(&socket_path, &db_path, &res_a);
+                finished_ref_a = Some(res_a.factory_ref.clone());
 
                 let mut summary = trf(
                     "Benchmark '{}' completed for {} ({} task(s))",
                     &[&suite, &res_a.factory_ref, &res_a.tasks.len()],
                 );
 
-                if !ref_b.trim().is_empty() {
-                    let res_b = bench::run_benchmark_suite_with_profile(
+                if let Some(rb) = resolved_b {
+                    let tx_b = tx.clone();
+                    let fname_b = factory_name.clone();
+                    let sock_b = socket_path.clone();
+                    let db_b = db_path.clone();
+                    let suite_b = suite.clone();
+                    let res_b = bench::run_benchmark_suite_detailed(
                         &factory_path,
                         &suite,
-                        Some(ref_b.trim()),
+                        rb.ref_opt.as_deref(),
+                        rb.config_name.as_deref(),
+                        rb.profile_label.as_deref(),
                         &lfactory_bin,
                         &data_dir,
                         &cache_root,
-                        &prof_env,
-                        prof_model.as_deref(),
+                        &rb.env,
+                        rb.model.as_deref(),
+                        bench::BenchSide::B,
+                        Some(&cancel),
+                        |progress| {
+                            if let bench::BenchProgress::TaskFinished { ref result, .. } = progress
+                            {
+                                persist_bench_task(&sock_b, &db_b, &fname_b, &suite_b, result);
+                            }
+                            let _ = tx_b.send(BgEvent::BenchProgress {
+                                factory: fname_b.clone(),
+                                progress,
+                            });
+                        },
                     )?;
-                    persist_bench_suite(&socket_path, &db_path, &res_b);
+                    finished_ref_b = Some(res_b.factory_ref.clone());
                     summary.push_str(&trf(" and {}", &[&res_b.factory_ref]));
                 }
                 Ok(summary)
@@ -2802,6 +4082,9 @@ impl LocalFactoryApp {
 
             let _ = tx.send(BgEvent::BenchDone {
                 factory: factory_name,
+                suite,
+                ref_a: finished_ref_a,
+                ref_b: finished_ref_b,
                 result: res.map_err(|e| e.to_string()),
             });
         });
@@ -3092,7 +4375,17 @@ fn finish_run_now(
     if policy.is_noop() {
         return;
     }
-    let payload = match runner::finish_run(worktree, branch, task, policy, env) {
+    let merged_env = if let Some(data_dir) = db_path.parent() {
+        let settings = Settings::load(data_dir);
+        let host = runner::origin_remote_url(worktree)
+            .and_then(|u| runner::parse_remote_host_and_path(&u))
+            .map(|(h, _)| h)
+            .unwrap_or_default();
+        github::merge_forge_env(settings.forge_connection_for_host(&host), env)
+    } else {
+        env.to_vec()
+    };
+    let payload = match runner::finish_run(worktree, branch, task, policy, &merged_env) {
         Ok(done) => json!({ "done": done }),
         Err(e) => json!({ "error": e.to_string() }),
     };
@@ -3331,44 +4624,48 @@ fn persist_scores(socket_path: &Path, db_path: &Path, run_id: &str, outputs: &[S
     }
 }
 
-fn persist_bench_suite(socket_path: &Path, db_path: &Path, suite_res: &bench::BenchSuiteResult) {
-    for task in &suite_res.tasks {
-        let scorers_val = serde_json::to_value(&task.scores).unwrap_or_else(|_| json!([]));
-        let rpc_ok = protocol::call_daemon_blocking(
-            socket_path,
-            "bench.record",
-            json!({
-                "factory_name": suite_res.factory_name,
-                "suite": suite_res.suite,
-                "task": task.task,
-                "factory_ref": task.factory_ref,
-                "run_id": task.run_id,
-                "status": task.status,
-                "score": task.score,
-                "max": task.max,
-                "cost_usd": task.cost_usd,
-                "scorers": scorers_val,
-            }),
-            Some(Duration::from_secs(3)),
-        )
-        .map(|r| r.ok)
-        .unwrap_or(false);
+fn persist_bench_task(
+    socket_path: &Path,
+    db_path: &Path,
+    factory_name: &str,
+    suite: &str,
+    task: &bench::BenchTaskResult,
+) {
+    let scorers_val = serde_json::to_value(&task.scores).unwrap_or_else(|_| json!([]));
+    let rpc_ok = protocol::call_daemon_blocking(
+        socket_path,
+        "bench.record",
+        json!({
+            "factory_name": factory_name,
+            "suite": suite,
+            "task": task.task,
+            "factory_ref": task.factory_ref,
+            "run_id": task.run_id,
+            "status": task.status,
+            "score": task.score,
+            "max": task.max,
+            "cost_usd": task.cost_usd,
+            "scorers": scorers_val,
+        }),
+        Some(Duration::from_secs(3)),
+    )
+    .map(|r| r.ok)
+    .unwrap_or(false);
 
-        if !rpc_ok {
-            if let Ok(db) = Database::open(db_path) {
-                let _ = db.add_bench_result(
-                    &suite_res.factory_name,
-                    &suite_res.suite,
-                    &task.task,
-                    &task.factory_ref,
-                    &task.run_id,
-                    &task.status,
-                    task.score,
-                    task.max,
-                    task.cost_usd,
-                    &scorers_val,
-                );
-            }
+    if !rpc_ok {
+        if let Ok(db) = Database::open(db_path) {
+            let _ = db.add_bench_result(
+                factory_name,
+                suite,
+                &task.task,
+                &task.factory_ref,
+                &task.run_id,
+                &task.status,
+                task.score,
+                task.max,
+                task.cost_usd,
+                &scorers_val,
+            );
         }
     }
 }

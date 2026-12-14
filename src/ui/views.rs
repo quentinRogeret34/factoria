@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use egui::{
@@ -6,21 +6,25 @@ use egui::{
     RichText, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2, WidgetInfo,
 };
 
+use crate::bench::BenchSide;
 use crate::db::LocalScheduleRecord;
 use crate::db::{BenchResultRecord, GateRecord, ImproveProposalRecord, RunRecord, ScoreRecord};
 use crate::harness;
 use crate::improve::{ChangedFileStat, TaskDelta};
-use crate::ofs::CronExpr;
-use crate::ofs::{BlueprintConfig, Factory, StageConfig, WorktreeCleanup, DEFAULT_BLUEPRINT};
+use crate::ofs::{
+    BenchmarkSuite, BenchmarkTask, BlueprintConfig, CronExpr, Factory, StageConfig,
+    StartingRepoRef, WorktreeCleanup, DEFAULT_BLUEPRINT,
+};
 use crate::runner;
-use crate::scorers::Violation;
+use crate::scorers::{ScoreOutput, Violation};
 use crate::ui::app::{
-    aggregate_run_score, ordered_blueprint_stages, short_id, Completion, FolderPickerTarget,
-    LocalFactoryApp, NavTab, RunHubTab, RunMode, TreeEdit, UpdateState,
+    aggregate_run_score, ordered_blueprint_stages, short_id, BenchLiveState, Completion,
+    FolderPickerTarget, LocalFactoryApp, NavTab, RunHubTab, RunMode, TreeEdit, UpdateState,
+    VersioningTab,
 };
 use crate::ui::editor;
 use crate::ui::i18n::{tr, trf};
-use crate::ui::settings::Profile;
+use crate::ui::settings::{ForgeAuthMode, ForgeKind, Profile};
 use crate::ui::{fx, github, terminal_widget, theme};
 
 const SIDEBAR_WIDTH: f32 = 240.0;
@@ -1426,22 +1430,49 @@ fn open_run_hub(app: &mut LocalFactoryApp, run_id: &str) {
 
 /// Logo that turns while runs are live, amber with a dot when a gate waits for a decision.
 fn activity_indicator(ui: &mut Ui, app: &mut LocalFactoryApp) {
+    let bench_active = app.bench_live.values().next().cloned();
     let first_live = app
         .runs
         .iter()
         .find(|r| theme::is_live_status(&r.status))
         .map(|r| r.id.clone());
-    let (live, pending, text) = app.activity();
-    let tint = if pending > 0 {
-        theme::amber()
+    let (live, pending, base_text) = app.activity();
+    let (text, tint, stroke_color, label_color, spinning) = if let Some(b) = &bench_active {
+        (
+            trf("Benchmark {}/{}", &[&b.done_runs, &b.total_runs]),
+            theme::status_working(),
+            theme::status_working(),
+            theme::status_working(),
+            true,
+        )
+    } else if pending > 0 {
+        (
+            base_text,
+            theme::amber(),
+            theme::border(),
+            theme::amber(),
+            live > 0,
+        )
     } else if live > 0 {
-        theme::text_primary()
+        (
+            base_text,
+            theme::text_primary(),
+            theme::border(),
+            theme::text_secondary(),
+            true,
+        )
     } else {
-        theme::text_muted()
+        (
+            base_text,
+            theme::text_muted(),
+            theme::border(),
+            theme::text_secondary(),
+            false,
+        )
     };
     let resp = Frame::new()
         .fill(theme::bg_elevated())
-        .stroke(Stroke::new(1.0_f32, theme::border()))
+        .stroke(Stroke::new(1.0_f32, stroke_color))
         .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
         .inner_margin(Margin::symmetric(10, 0))
         .show(ui, |ui| {
@@ -1449,13 +1480,9 @@ fn activity_indicator(ui: &mut Ui, app: &mut LocalFactoryApp) {
             ui.horizontal(|ui| {
                 ui.set_min_height(34.0);
                 ui.spacing_mut().item_spacing.x = 7.0;
-                ui.label(RichText::new(&text).size(12.0).color(if pending > 0 {
-                    theme::amber()
-                } else {
-                    theme::text_secondary()
-                }));
+                ui.label(RichText::new(&text).size(12.0).color(label_color));
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                let angle = if live > 0 && !fx::reduced_motion() {
+                let angle = if spinning && !fx::reduced_motion() {
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(33));
                     fx::time(ui.ctx()) * std::f32::consts::TAU / 2.4
@@ -1466,7 +1493,7 @@ fn activity_indicator(ui: &mut Ui, app: &mut LocalFactoryApp) {
                     .tint(tint)
                     .rotate(angle, Vec2::splat(0.5))
                     .paint_at(ui, rect);
-                if pending > 0 {
+                if pending > 0 && bench_active.is_none() {
                     ui.painter().circle(
                         rect.right_top() + Vec2::new(1.0, -1.0),
                         3.5,
@@ -1481,7 +1508,9 @@ fn activity_indicator(ui: &mut Ui, app: &mut LocalFactoryApp) {
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &text));
     if resp.clicked() {
-        if pending > 0 {
+        if bench_active.is_some() {
+            app.selected_tab = NavTab::Bench;
+        } else if pending > 0 {
             app.selected_tab = NavTab::Gates;
         } else if let Some(id) = first_live {
             open_run_hub(app, &id);
@@ -1765,7 +1794,10 @@ pub fn render_central_panel(root: &mut Ui, app: &mut LocalFactoryApp) {
     let ctx = &root.ctx().clone();
     egui::CentralPanel::default()
         .frame(Frame::new().fill(theme::bg_base()).inner_margin(
-            if app.selected_tab == NavTab::Blueprint {
+            if matches!(
+                app.selected_tab,
+                NavTab::Blueprint | NavTab::Bench | NavTab::GitHub
+            ) {
                 Margin::ZERO
             } else {
                 Margin {
@@ -1824,6 +1856,21 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     }
     if app.archive_confirm_factory.is_some() {
         render_archive_factory_modal(ctx, app);
+    }
+    if app.bench_new_suite_open {
+        render_bench_new_suite_modal(ctx, app);
+    }
+    if app.bench_task_modal.is_some() {
+        render_bench_task_modal(ctx, app);
+    }
+    if app.forge_connect_modal.is_some() {
+        render_forge_connect_modal(ctx, app);
+    }
+    if app.new_pr_modal.is_some() {
+        render_new_pr_modal(ctx, app);
+    }
+    if app.new_issue_modal.is_some() {
+        render_new_issue_modal(ctx, app);
     }
     if app.add_factory_open {
         let mut register = false;
@@ -3910,6 +3957,7 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
 
     let mut open = None;
     let mut resume = None;
+    let mut promote: Option<RunRecord> = None;
     ScrollArea::vertical()
         .id_salt("session_history")
         .auto_shrink([false, false])
@@ -3965,6 +4013,13 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                 if ui.add(theme::ghost_button("Open")).clicked() {
                                     open = Some(run.id.clone());
                                 }
+                                if ui
+                                    .add(icon_button("flag", "Benchmark", false))
+                                    .on_hover_text(tr("Add this run as a benchmark task"))
+                                    .clicked()
+                                {
+                                    promote = Some(run.clone());
+                                }
                                 let resumable = run.mode == "interactive"
                                     && run
                                         .worktree
@@ -3989,6 +4044,9 @@ fn render_session_history(ui: &mut Ui, app: &mut LocalFactoryApp) {
     }
     if let Some(id) = resume {
         app.resume_interactive_run(&id);
+    }
+    if let Some(run) = promote {
+        app.open_promote_run_to_benchmark(&run);
     }
 
     let Some(ids) = app.history_confirm_delete.clone() else {
@@ -4977,6 +5035,54 @@ fn mono_badge(ui: &mut Ui, text: &str, color: Color32) {
         egui::StrokeKind::Inside,
     );
     p.galley(rect.min + Vec2::new(6.0, 3.0), galley, color);
+}
+
+/// N-option segmented control laid out left to right; returns the index clicked, if any.
+fn segment_n(ui: &mut Ui, labels: &[&str], active: usize) -> Option<usize> {
+    let mut clicked = None;
+    let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            let mut render = |ui: &mut Ui, order: Vec<usize>| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().interact_size.y = 28.0;
+                ui.spacing_mut().button_padding = Vec2::new(11.0, 0.0);
+                ui.set_height(28.0);
+                for i in order {
+                    let on = i == active;
+                    let b = egui::Button::new(RichText::new(labels[i]).size(12.0).color(if on {
+                        theme::text_primary()
+                    } else {
+                        theme::text_secondary()
+                    }))
+                    .fill(if on {
+                        theme::bg_elevated()
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .stroke(if on {
+                        Stroke::new(1.0_f32, theme::border_control())
+                    } else {
+                        Stroke::NONE
+                    })
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                    .min_size(Vec2::new(0.0, 28.0));
+                    if ui.add(b).clicked() && !on {
+                        clicked = Some(i);
+                    }
+                }
+            };
+            if rtl {
+                render(ui, (0..labels.len()).rev().collect());
+            } else {
+                ui.horizontal(|ui| render(ui, (0..labels.len()).collect()));
+            }
+        });
+    clicked
 }
 
 /// Two-option segmented control laid out left to right; returns the index clicked, if any.
@@ -6439,7 +6545,8 @@ fn render_run_hub(ui: &mut Ui, app: &mut LocalFactoryApp) {
             .iter()
             .filter(|(k, _)| k.starts_with(&run.factory_name))
             .filter_map(|(_, s)| s.as_ref().ok())
-            .flat_map(|s| s.prs.iter())
+            .filter_map(|s| s.remote.as_ref().ok())
+            .flat_map(|r| r.prs.iter())
             .find(|p| p.head == b)
             .map(|p| p.number)
     });
@@ -7107,327 +7214,2676 @@ fn scorer_card(ui: &mut Ui, sc: &ScoreRecord) {
 
 // Benchmarks
 
+const BENCH_LEFT_W: f32 = 304.0;
+
+fn task_short_sha(task: &BenchmarkTask) -> Option<String> {
+    let raw = match task.starting_repo_refs.first()? {
+        StartingRepoRef::Object { git_ref, .. } => git_ref.as_str(),
+        StartingRepoRef::Shorthand(s) => s.rsplit_once('@').map(|(_, r)| r)?,
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(format!("@{}", &trimmed[..trimmed.len().min(7)]))
+    }
+}
+
+fn task_starting_ref_display(task: &BenchmarkTask) -> Option<String> {
+    match task.starting_repo_refs.first()? {
+        StartingRepoRef::Shorthand(s) => Some(s.clone()),
+        StartingRepoRef::Object {
+            code_forge,
+            owner,
+            repo,
+            git_ref,
+        } => Some(format!(
+            "{code_forge}:{owner}/{repo}@{}",
+            &git_ref[..git_ref.len().min(12)]
+        )),
+    }
+}
+
+fn suite_task_slugs(suite: &BenchmarkSuite) -> Vec<String> {
+    if !suite.task_order.is_empty() {
+        suite.task_order.clone()
+    } else {
+        suite.tasks.keys().cloned().collect()
+    }
+}
+
+fn suite_applied_scorers(factory: &Factory, suite: &BenchmarkSuite) -> Vec<String> {
+    if let Some(slugs) = &suite.x_scorers {
+        if !slugs.is_empty() {
+            return slugs.clone();
+        }
+    }
+    let mut names: Vec<String> = factory.scorers.keys().cloned().collect();
+    if suite.correctness_scorer.is_some() || names.is_empty() {
+        names.push("correctness".to_string());
+    }
+    names
+}
+
+/// Latest benchmark record per task for a given `(factory, suite, ref)` (ordered by newest `id`).
+fn latest_bench_by_task<'a>(
+    rows: &'a [&'a BenchResultRecord],
+    factory_ref: &str,
+) -> BTreeMap<String, &'a BenchResultRecord> {
+    let mut map = BTreeMap::new();
+    for r in rows {
+        if r.factory_ref == factory_ref {
+            // `list_bench_results` is sorted `id ASC`, so inserting overwrites older runs with newer ones.
+            map.insert(r.task.clone(), *r);
+        }
+    }
+    map
+}
+
+/// Refs present in `suite_rows`, ordered newest-first by latest recorded `id`.
+fn bench_refs_newest_first(suite_rows: &[&BenchResultRecord]) -> Vec<(String, i64, String)> {
+    let mut latest: HashMap<&str, (i64, &str)> = HashMap::new();
+    for r in suite_rows {
+        let entry = latest
+            .entry(r.factory_ref.as_str())
+            .or_insert((r.id, r.at.as_str()));
+        if r.id >= entry.0 {
+            *entry = (r.id, r.at.as_str());
+        }
+    }
+    let mut list: Vec<(String, i64, String)> = latest
+        .into_iter()
+        .map(|(k, (id, at))| (k.to_string(), id, at.to_string()))
+        .collect();
+    list.sort_by_key(|a| std::cmp::Reverse(a.1));
+    list
+}
+
+/// Summary badge for a suite card in the left column: `(delta_pts_opt, latest_at_opt)`.
+fn suite_sidebar_summary(
+    all_rows: &[BenchResultRecord],
+    factory_name: &str,
+    suite_slug: &str,
+) -> (Option<f64>, Option<String>) {
+    let suite_rows: Vec<&BenchResultRecord> = all_rows
+        .iter()
+        .filter(|r| r.factory_name == factory_name && r.suite == suite_slug)
+        .collect();
+    if suite_rows.is_empty() {
+        return (None, None);
+    }
+    let refs = bench_refs_newest_first(&suite_rows);
+    let latest_at = refs.first().map(|r| r.2.clone());
+    if refs.len() < 2 {
+        return (None, latest_at);
+    }
+    let map_b = latest_bench_by_task(&suite_rows, &refs[0].0);
+    let map_a = latest_bench_by_task(&suite_rows, &refs[1].0);
+    let mut sum_a = 0.0;
+    let mut sum_b = 0.0;
+    let mut n = 0usize;
+    for (task, rb) in &map_b {
+        if let Some(ra) = map_a.get(task) {
+            sum_a += ratio_of(ra.score, ra.max) as f64;
+            sum_b += ratio_of(rb.score, rb.max) as f64;
+            n += 1;
+        }
+    }
+    let delta = (n > 0).then(|| (sum_b - sum_a) / n as f64 * 100.0);
+    (delta, latest_at)
+}
+
 fn render_bench_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
-    page_title(
-        ui,
-        "Benchmarks",
-        "Replay real tasks to compare factory versions",
-    );
-    let factory_name = app
-        .active_factory_record()
-        .map(|f| f.name.clone())
-        .unwrap_or_default();
-    let suites_available: Vec<String> = app
-        .get_loaded_factory(&factory_name)
-        .map(|f| f.benchmarks.keys().cloned().collect())
-        .unwrap_or_default();
+    let Some(factory_name) = app.active_factory_record().map(|f| f.name.clone()) else {
+        padded(ui, |ui| {
+            empty_state(
+                ui,
+                "No project",
+                "Register a project to manage and run benchmarks.",
+            );
+        });
+        return;
+    };
+    let Some(factory) = app.load_factory_on_demand(&factory_name).cloned() else {
+        padded(ui, |ui| {
+            empty_state(
+                ui,
+                "Project not loaded",
+                &trf("Could not load '{}'.", &[&factory_name]),
+            );
+        });
+        return;
+    };
+
+    let suites_available: Vec<String> = factory.benchmarks.keys().cloned().collect();
     if app.bench_suite.is_empty()
         || (!suites_available.is_empty() && !suites_available.contains(&app.bench_suite))
     {
         app.bench_suite = suites_available.first().cloned().unwrap_or_default();
     }
+    if app.bench_compare_suite != app.bench_suite && !app.bench_suite.is_empty() {
+        app.bench_compare_suite = app.bench_suite.clone();
+    }
 
-    let mut start: Option<(String, String, String, String)> = None;
-    theme::section_card(ui, Some("Run a suite"), |ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 0.0),
-            Layout::left_to_right(Align::Max),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                labeled(ui, "Factory", |ui| {
-                    Frame::new()
-                        .fill(theme::bg_elevated())
-                        .stroke(Stroke::new(1.0_f32, theme::border()))
-                        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
-                        .inner_margin(Margin::symmetric(12, 6))
-                        .show(ui, |ui| {
-                            ui.set_min_height(CONTROL_H - 12.0);
-                            ui.label(
-                                RichText::new(if factory_name.is_empty() {
-                                    tr("(none)")
-                                } else {
-                                    &factory_name
-                                })
-                                .size(13.0)
-                                .color(theme::text_primary()),
-                            );
-                        });
-                });
-                labeled(ui, "Suite", |ui| {
-                    ComboBox::from_id_salt("bench_suite_pick")
-                        .icon(combo_chevron)
-                        .selected_text(if app.bench_suite.is_empty() {
-                            "-"
-                        } else {
-                            &app.bench_suite
-                        })
-                        .width(190.0)
-                        .height(220.0)
-                        .show_ui(ui, |ui| {
-                            for s in &suites_available {
-                                ui.selectable_value(&mut app.bench_suite, s.clone(), s);
-                            }
-                        });
-                });
-                labeled(ui, "Ref A", |ui| {
-                    styled_input(ui, &mut app.bench_ref_a, 140.0, "HEAD");
-                });
-                labeled(ui, "Ref B (optional)", |ui| {
-                    styled_input(ui, &mut app.bench_ref_b, 160.0, "improve/...");
-                });
-                ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
-                    let running = app.bench_running.contains(&factory_name);
-                    let can =
-                        !running && !factory_name.is_empty() && !app.bench_suite.trim().is_empty();
-                    let label = if running {
-                        trf(
-                            "Running{}",
-                            &[&".".repeat(1 + (fx::time(ui.ctx()) * 3.0) as usize % 3)],
-                        )
-                    } else {
-                        "▶  Run suite".to_string()
-                    };
-                    if ui
-                        .add_enabled(
-                            can,
-                            theme::primary_button(&label).min_size(Vec2::new(0.0, CONTROL_H)),
-                        )
-                        .clicked()
-                    {
-                        start = Some((
-                            factory_name.clone(),
-                            app.bench_suite.clone(),
-                            app.bench_ref_a.clone(),
-                            app.bench_ref_b.clone(),
-                        ));
-                    }
-                });
-            },
-        );
+    let git_refs = app.bench_refs_for(&factory_name);
+    if app.bench_ref_a.trim().is_empty() {
+        app.bench_ref_a = git_refs
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "HEAD".to_string());
+    }
+    if app.bench_ref_b.trim().is_empty() {
+        app.bench_ref_b = git_refs
+            .iter()
+            .find(|r| r.starts_with("improve/"))
+            .or_else(|| git_refs.iter().find(|r| **r != app.bench_ref_a))
+            .or_else(|| git_refs.first())
+            .cloned()
+            .unwrap_or_else(|| app.bench_ref_a.clone());
+    }
+
+    let full = ui.available_rect_before_wrap();
+    ui.allocate_rect(full, Sense::hover());
+    let left_w = BENCH_LEFT_W.min((full.width() * 0.34).max(240.0));
+    let left = Rect::from_min_size(full.min, Vec2::new(left_w, full.height()));
+    let right = Rect::from_min_max(Pos2::new(left.right(), full.top()), full.max);
+    ui.painter().vline(
+        left.right() - 0.5,
+        full.y_range(),
+        Stroke::new(1.0_f32, theme::border_subtle()),
+    );
+
+    let active_suite = factory.benchmarks.get(&app.bench_suite).cloned();
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+        bench_left_column(ui, app, &factory, &suites_available, active_suite.as_ref());
     });
-    if let Some((f, s, a, b)) = start {
-        app.start_benchmark(f, s, a, b);
-    }
-    ui.add_space(GAP);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+        bench_right_column(ui, app, &factory, active_suite.as_ref(), &git_refs);
+    });
+}
 
-    let rows: Vec<BenchResultRecord> = app
-        .bench_results
-        .iter()
-        .filter(|b| {
-            app.selected_factory_name
-                .as_ref()
-                .is_none_or(|n| &b.factory_name == n)
-        })
-        .cloned()
-        .collect();
-    if rows.is_empty() {
-        empty_state(
-            ui,
-            "No benchmark results",
-            "Run a suite to compare two factory refs.",
-        );
-        return;
-    }
-    let suites: Vec<String> = rows
-        .iter()
-        .map(|b| b.suite.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if !suites.contains(&app.bench_compare_suite) {
-        app.bench_compare_suite = suites[0].clone();
-    }
-    let suite_rows: Vec<&BenchResultRecord> = rows
-        .iter()
-        .filter(|b| b.suite == app.bench_compare_suite)
-        .collect();
-    let refs: Vec<String> = suite_rows
-        .iter()
-        .map(|b| b.factory_ref.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if !refs.contains(&app.bench_compare_ref_a) {
-        app.bench_compare_ref_a = refs
-            .iter()
-            .find(|r| matches!(r.as_str(), "main" | "master" | "HEAD"))
-            .or(refs.first())
-            .cloned()
-            .unwrap_or_default();
-    }
-    if !refs.contains(&app.bench_compare_ref_b)
-        || app.bench_compare_ref_b == app.bench_compare_ref_a
-    {
-        app.bench_compare_ref_b = refs
-            .iter()
-            .find(|r| **r != app.bench_compare_ref_a)
-            .or(refs.first())
-            .cloned()
-            .unwrap_or_default();
-    }
-
-    let mut map_a: BTreeMap<String, &BenchResultRecord> = BTreeMap::new();
-    let mut map_b: BTreeMap<String, &BenchResultRecord> = BTreeMap::new();
-    let mut tasks = BTreeSet::new();
-    for r in &suite_rows {
-        tasks.insert(r.task.clone());
-        if r.factory_ref == app.bench_compare_ref_a {
-            map_a.entry(r.task.clone()).or_insert(r);
+fn bench_left_column(
+    ui: &mut Ui,
+    app: &mut LocalFactoryApp,
+    factory: &Factory,
+    suites_available: &[String],
+    active_suite: Option<&BenchmarkSuite>,
+) {
+    let mut new_suite = false;
+    column_header(ui, |ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+        avatar(ui.painter(), rect.center(), 10.0, &factory.name);
+        let all: Vec<String> = app.factories.iter().map(|f| f.name.clone()).collect();
+        let mut pick: Option<String> = None;
+        let trigger = ui
+            .add(
+                egui::Button::new((
+                    RichText::new(&factory.name)
+                        .font(theme::semibold(13.0))
+                        .color(theme::text_primary()),
+                    icon_image("chevron-down", 14.0, theme::text_muted()),
+                ))
+                .frame(false)
+                .min_size(Vec2::new(0.0, 26.0)),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        trigger.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr("Switch project")));
+        egui::Popup::menu(&trigger).show(|ui| {
+            for n in &all {
+                if ui.selectable_label(*n == factory.name, n).clicked() {
+                    pick = Some(n.clone());
+                }
+            }
+        });
+        if let Some(n) = pick {
+            select_project(app, &n);
+            app.bench_expanded_task = None;
         }
-        if r.factory_ref == app.bench_compare_ref_b {
-            map_b.entry(r.task.clone()).or_insert(r);
-        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let b = ui
+                .add(icon_button("plus", "Suite", false).min_size(Vec2::new(0.0, 26.0)))
+                .on_hover_text(tr("Create a new benchmark suite"));
+            new_suite = b.clicked();
+        });
+    });
+    if new_suite {
+        app.open_new_bench_suite();
     }
 
-    ScrollArea::vertical()
-        .auto_shrink([false; 2])
-        .show(ui, |ui| {
-            theme::card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(theme::card_title("Comparison"));
-                    ui.add_space(10.0);
-                    for (id, value, options) in [
-                        ("cmp_suite", &mut app.bench_compare_suite, &suites),
-                        ("cmp_a", &mut app.bench_compare_ref_a, &refs),
-                        ("cmp_b", &mut app.bench_compare_ref_b, &refs),
-                    ] {
-                        ComboBox::from_id_salt(id)
-                            .icon(combo_chevron)
-                            .selected_text(value.as_str())
-                            .show_ui(ui, |ui| {
-                                for o in options {
-                                    ui.selectable_value(value, o.clone(), o);
+    let footer_h = if active_suite.is_some() { 112.0 } else { 0.0 };
+    let body = Rect::from_min_max(
+        ui.cursor().min,
+        Pos2::new(ui.max_rect().right(), ui.max_rect().bottom() - footer_h),
+    );
+    let mut open_new_task = false;
+    let mut clicked_suite: Option<String> = None;
+    let mut clicked_task: Option<String> = None;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+        ScrollArea::vertical()
+            .id_salt("bench_left_scroll")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(14, 14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 8.0;
+
+                        section_label(
+                            ui,
+                            &trf("Project suites ({})", &[&suites_available.len()]),
+                        );
+
+                        if suites_available.is_empty() {
+                            Frame::new()
+                                .fill(theme::bg_card())
+                                .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                .inner_margin(Margin::same(12))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new(tr("No benchmark suite yet"))
+                                            .font(theme::semibold(12.5))
+                                            .color(theme::text_primary()),
+                                    );
+                                    ui.label(theme::muted(
+                                        "Create a suite or promote a finished run from Sessions.",
+                                    ));
+                                    ui.add_space(6.0);
+                                    if ui
+                                        .add(
+                                            icon_button("plus", "Create suite", true)
+                                                .min_size(Vec2::new(ui.available_width(), 30.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        app.open_new_bench_suite();
+                                    }
+                                });
+                        } else {
+                            for slug in suites_available {
+                                let Some(s) = factory.benchmarks.get(slug) else {
+                                    continue;
+                                };
+                                let selected = app.bench_suite == *slug;
+                                let task_count = suite_task_slugs(s).len();
+                                let (delta_pts, latest_at) = suite_sidebar_summary(
+                                    &app.bench_results,
+                                    &factory.name,
+                                    slug,
+                                );
+                                let fill = if selected {
+                                    theme::bg_elevated()
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let stroke = if selected {
+                                    Stroke::new(1.0_f32, theme::border_control())
+                                } else {
+                                    Stroke::NONE
+                                };
+                                let resp = Frame::new()
+                                    .fill(fill)
+                                    .stroke(stroke)
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.spacing_mut().item_spacing.y = 4.0;
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(slug)
+                                                    .font(if selected {
+                                                        theme::semibold(13.0)
+                                                    } else {
+                                                        FontId::proportional(13.0)
+                                                    })
+                                                    .color(if selected {
+                                                        theme::text_primary()
+                                                    } else {
+                                                        theme::text_secondary()
+                                                    }),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    Frame::new()
+                                                        .fill(theme::bg_card())
+                                                        .stroke(Stroke::new(
+                                                            1.0_f32,
+                                                            theme::border(),
+                                                        ))
+                                                        .corner_radius(CornerRadius::same(
+                                                            theme::RADIUS_CONTROL,
+                                                        ))
+                                                        .inner_margin(Margin::symmetric(6, 1))
+                                                        .show(ui, |ui| {
+                                                            ui.label(
+                                                                RichText::new(trf(
+                                                                    "{} task(s)",
+                                                                    &[&task_count],
+                                                                ))
+                                                                .font(FontId::monospace(10.0))
+                                                                .color(theme::text_secondary()),
+                                                            );
+                                                        });
+                                                },
+                                            );
+                                        });
+                                        if let Some(desc) = s.description.as_deref() {
+                                            if !desc.trim().is_empty() {
+                                                ui.label(
+                                                    RichText::new(truncate(desc.trim(), 52))
+                                                        .size(11.5)
+                                                        .color(if selected {
+                                                            theme::text_secondary()
+                                                        } else {
+                                                            theme::text_muted()
+                                                        }),
+                                                );
+                                            }
+                                        }
+                                        ui.horizontal(|ui| {
+                                            if let Some(d) = delta_pts {
+                                                let col = delta_color(d, true);
+                                                let (dr, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(8.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().circle_filled(dr.center(), 3.0, col);
+                                                ui.label(
+                                                    RichText::new(format!("{d:+.0} pts"))
+                                                        .font(FontId::monospace(10.5))
+                                                        .color(col),
+                                                );
+                                            } else if latest_at.is_some() {
+                                                ui.label(
+                                                    RichText::new(tr("Evaluated"))
+                                                        .size(10.5)
+                                                        .color(theme::text_muted()),
+                                                );
+                                            } else {
+                                                ui.label(
+                                                    RichText::new(tr("Never run"))
+                                                        .size(10.5)
+                                                        .color(theme::text_muted()),
+                                                );
+                                            }
+                                            if let Some(at) = &latest_at {
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(theme::time_ago(at))
+                                                                .size(10.5)
+                                                                .color(theme::text_muted()),
+                                                        );
+                                                    },
+                                                );
+                                            }
+                                        });
+                                    })
+                                    .response
+                                    .interact(Sense::click())
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if resp.clicked() {
+                                    clicked_suite = Some(slug.clone());
                                 }
+                            }
+                        }
+
+                        if let Some(suite) = active_suite {
+                            ui.add_space(4.0);
+                            divider(ui);
+                            ui.add_space(4.0);
+                            let slugs = suite_task_slugs(suite);
+                            ui.horizontal(|ui| {
+                                section_label(ui, &trf("Suite tasks ({})", &[&slugs.len()]));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(
+                                            icon_button("plus", "Task", false)
+                                                .min_size(Vec2::new(0.0, 24.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        open_new_task = true;
+                                    }
+                                });
+                            });
+
+                            if slugs.is_empty() {
+                                ui.label(theme::muted(
+                                    "No task in this suite yet. Click + Task or promote a run from Sessions.",
+                                ));
+                            } else {
+                                for slug in &slugs {
+                                    let Some(task) = suite.tasks.get(slug) else {
+                                        continue;
+                                    };
+                                    let selected =
+                                        app.bench_expanded_task.as_deref() == Some(slug.as_str());
+                                    let resp = Frame::new()
+                                        .fill(if selected {
+                                            theme::bg_card()
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        })
+                                        .stroke(if selected {
+                                            Stroke::new(1.0_f32, theme::border())
+                                        } else {
+                                            Stroke::NONE
+                                        })
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                        .inner_margin(Margin::symmetric(10, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(slug)
+                                                        .font(if selected {
+                                                            theme::semibold(12.5)
+                                                        } else {
+                                                            FontId::proportional(12.5)
+                                                        })
+                                                        .color(if selected {
+                                                            theme::text_primary()
+                                                        } else {
+                                                            theme::text_secondary()
+                                                        }),
+                                                );
+                                                if let Some(sha) = task_short_sha(task) {
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            ui.label(
+                                                                RichText::new(sha)
+                                                                    .font(FontId::monospace(10.5))
+                                                                    .color(theme::text_muted()),
+                                                            );
+                                                        },
+                                                    );
+                                                }
+                                            });
+                                            ui.label(
+                                                RichText::new(truncate(&task.title, 48))
+                                                    .size(11.0)
+                                                    .color(theme::text_muted()),
+                                            );
+                                        })
+                                        .response
+                                        .interact(Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if resp.clicked() {
+                                        clicked_task = Some(slug.clone());
+                                    }
+                                }
+                            }
+
+                            ui.add_space(4.0);
+                            Frame::new()
+                                .fill(theme::bg_card())
+                                .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                .inner_margin(Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal_top(|ui| {
+                                        icon(ui, "sparkles", 13.0, theme::text_muted());
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(tr(
+                                                    "Tip: promote any finished run from Sessions as a benchmark task here.",
+                                                ))
+                                                .size(11.0)
+                                                .color(theme::text_muted()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                });
+                        }
+                    });
+            });
+    });
+
+    if let Some(s) = clicked_suite {
+        app.bench_suite = s.clone();
+        app.bench_compare_suite = s;
+        app.bench_expanded_task = None;
+    }
+    if let Some(t) = clicked_task {
+        if app.bench_expanded_task.as_deref() == Some(t.as_str()) {
+            app.bench_expanded_task = None;
+        } else {
+            app.bench_expanded_task = Some(t);
+        }
+    }
+    if open_new_task {
+        app.open_new_bench_task(&factory.name, &app.bench_suite.clone());
+    }
+
+    if let Some(suite) = active_suite {
+        let footer = Rect::from_min_max(
+            Pos2::new(ui.max_rect().left(), ui.max_rect().bottom() - footer_h),
+            ui.max_rect().max,
+        );
+        ui.painter().hline(
+            footer.x_range(),
+            footer.top() + 0.5,
+            Stroke::new(1.0_f32, theme::border_subtle()),
+        );
+        let mut open_suite_yaml = false;
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(footer.shrink2(Vec2::new(14.0, 10.0))),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 7.0;
+                let scorers = suite_applied_scorers(factory, suite);
+                ui.horizontal(|ui| {
+                    ui.label(theme::muted("Applied scorers"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(trf("{} active", &[&scorers.len()]))
+                                .font(FontId::monospace(10.5))
+                                .color(theme::text_secondary()),
+                        );
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                    for s in scorers.iter().take(4) {
+                        Frame::new()
+                            .fill(theme::bg_elevated())
+                            .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                            .inner_margin(Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(s)
+                                        .font(FontId::monospace(10.5))
+                                        .color(theme::text_secondary()),
+                                );
                             });
                     }
                 });
-                ui.add_space(12.0);
-
-                let ref_a = app.bench_compare_ref_a.clone();
-                let ref_b = app.bench_compare_ref_b.clone();
-                ui.horizontal(|ui| {
-                    legend_dot(ui, theme::accent(), &ref_a);
-                    ui.add_space(10.0);
-                    legend_dot(ui, theme::sky(), &ref_b);
-                });
-                ui.add_space(8.0);
-
-                let label_w = 180.0;
-                for task in &tasks {
-                    let a = map_a
-                        .get(task)
-                        .map(|r| ratio_of(r.score, r.max))
-                        .unwrap_or(0.0);
-                    let b = map_b
-                        .get(task)
-                        .map(|r| ratio_of(r.score, r.max))
-                        .unwrap_or(0.0);
-                    let (rect, _) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
-                    let painter = ui.painter();
-                    painter.text(
-                        Pos2::new(rect.left(), rect.center().y),
-                        Align2::LEFT_CENTER,
-                        truncate(task, 24),
-                        FontId::proportional(12.5),
-                        theme::text_primary(),
-                    );
-                    let bar_w = rect.width() - label_w - 60.0;
-                    let a_shown =
-                        fx::tween(ui.ctx(), Id::unique(("bench_a", task, &ref_a)), a, 1.0);
-                    let b_shown =
-                        fx::tween(ui.ctx(), Id::unique(("bench_b", task, &ref_b)), b, 1.2);
-                    fx::bar(
-                        painter,
-                        Rect::from_min_size(
-                            Pos2::new(rect.left() + label_w, rect.top() + 9.0),
-                            Vec2::new(bar_w, 9.0),
-                        ),
-                        a_shown,
-                        theme::accent(),
-                    );
-                    fx::bar(
-                        painter,
-                        Rect::from_min_size(
-                            Pos2::new(rect.left() + label_w, rect.top() + 22.0),
-                            Vec2::new(bar_w, 9.0),
-                        ),
-                        b_shown,
-                        theme::sky(),
-                    );
-                    let d = (b - a) as f64 * 100.0;
-                    painter.text(
-                        Pos2::new(rect.right(), rect.center().y),
-                        Align2::RIGHT_CENTER,
-                        format!("{d:+.0}"),
-                        FontId::proportional(13.0),
-                        delta_color(d, true),
-                    );
-                }
-
-                ui.add_space(12.0);
-                divider(ui);
-                ui.add_space(8.0);
-                egui::Grid::new("bench_table")
-                    .num_columns(7)
-                    .spacing(Vec2::new(22.0, 10.0))
+                let rel_display = format!("benchmarks/{}/suite.yaml", suite.slug);
+                let resp = Frame::new()
+                    .fill(theme::bg_card())
+                    .stroke(Stroke::new(1.0_f32, theme::border()))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                    .inner_margin(Margin::symmetric(9, 6))
                     .show(ui, |ui| {
-                        for h in [
-                            "Task", "Score A", "Score B", "Δ score", "Cost A", "Cost B", "Δ cost",
-                        ] {
-                            ui.label(theme::muted(h));
-                        }
-                        ui.end_row();
-                        let (mut sa, mut sb, mut ca, mut cb, mut ma, mut mb) =
-                            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-                        for task in &tasks {
-                            let (s1, m1, c1) = map_a
-                                .get(task)
-                                .map(|r| (r.score, r.max, r.cost_usd))
-                                .unwrap_or_default();
-                            let (s2, m2, c2) = map_b
-                                .get(task)
-                                .map(|r| (r.score, r.max, r.cost_usd))
-                                .unwrap_or_default();
-                            sa += s1;
-                            ma += m1;
-                            ca += c1;
-                            sb += s2;
-                            mb += m2;
-                            cb += c2;
-                            ui.label(task);
-                            ui.label(format!("{s1:.2}/{m1:.2}"));
-                            ui.label(format!("{s2:.2}/{m2:.2}"));
-                            ui.label(
-                                RichText::new(format!("{:+.2}", s2 - s1))
-                                    .color(delta_color(s2 - s1, true)),
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            icon(ui, "file-text", 12.0, theme::text_muted());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(truncate(&rel_display, 30))
+                                        .font(FontId::monospace(11.0))
+                                        .color(theme::text_secondary()),
+                                )
+                                .truncate(),
                             );
-                            ui.label(theme::format_cost(c1));
-                            ui.label(theme::format_cost(c2));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                icon(ui, "arrow-up-right", 12.0, theme::text_muted());
+                            });
+                        });
+                    })
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                open_suite_yaml = resp.clicked();
+            },
+        );
+        if open_suite_yaml {
+            open_factory_file(app, factory, &suite.source_file);
+        }
+    }
+}
+
+fn bench_right_column(
+    ui: &mut Ui,
+    app: &mut LocalFactoryApp,
+    factory: &Factory,
+    active_suite: Option<&BenchmarkSuite>,
+    git_refs: &[String],
+) {
+    let Some(suite) = active_suite else {
+        padded(ui, |ui| {
+            empty_state(
+                ui,
+                "No benchmark suite selected",
+                "Create a suite on the left or promote a finished run from Sessions to start comparing factory versions and models.",
+            );
+        });
+        return;
+    };
+
+    let task_slugs = suite_task_slugs(suite);
+    let live = app.bench_live.get(&factory.name).cloned();
+    let running = live.is_some() || app.bench_running.contains(&factory.name);
+
+    let suite_rows_owned: Vec<BenchResultRecord> = app
+        .bench_results
+        .iter()
+        .filter(|b| b.factory_name == factory.name && b.suite == suite.slug)
+        .cloned()
+        .collect();
+    let suite_rows: Vec<&BenchResultRecord> = suite_rows_owned.iter().collect();
+    let recorded_refs = bench_refs_newest_first(&suite_rows);
+    let latest_campaign_at = recorded_refs.first().map(|r| r.2.clone());
+
+    // Keep comparison ref selection valid against recorded refs.
+    let ref_names: Vec<String> = recorded_refs.iter().map(|r| r.0.clone()).collect();
+    if !ref_names.is_empty() {
+        if !ref_names.contains(&app.bench_compare_ref_b) {
+            app.bench_compare_ref_b = ref_names[0].clone();
+        }
+        if !ref_names.contains(&app.bench_compare_ref_a)
+            || (ref_names.len() > 1 && app.bench_compare_ref_a == app.bench_compare_ref_b)
+        {
+            app.bench_compare_ref_a = ref_names
+                .iter()
+                .find(|r| matches!(r.as_str(), "main" | "master" | "HEAD"))
+                .filter(|r| **r != app.bench_compare_ref_b || ref_names.len() == 1)
+                .or_else(|| ref_names.iter().find(|r| **r != app.bench_compare_ref_b))
+                .or_else(|| ref_names.first())
+                .cloned()
+                .unwrap_or_default();
+        }
+    }
+
+    let mut launch_req = false;
+    let mut stop_req = false;
+
+    // Sub-header bar
+    column_header(ui, |ui| {
+        ui.label(
+            RichText::new(&suite.slug)
+                .font(theme::semibold(15.0))
+                .color(theme::text_primary()),
+        );
+        Frame::new()
+            .fill(theme::bg_elevated())
+            .stroke(Stroke::new(1.0_f32, theme::border()))
+            .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+            .inner_margin(Margin::symmetric(7, 2))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(trf("{} task(s)", &[&task_slugs.len()]))
+                        .font(FontId::monospace(11.0))
+                        .color(theme::text_secondary()),
+                );
+            });
+        if let Some(l) = &live {
+            let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+            fx::status_dot(
+                ui.ctx(),
+                ui.painter(),
+                dr.center(),
+                theme::status_working(),
+                true,
+            );
+            ui.label(
+                RichText::new(trf("Running · {}/{} runs", &[&l.done_runs, &l.total_runs]))
+                    .size(12.0)
+                    .color(theme::status_working()),
+            );
+        } else if let Some(at) = &latest_campaign_at {
+            ui.label(theme::muted(&trf("Last run {}", &[&theme::time_ago(at)])));
+        }
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if running {
+                let stopping = live.as_ref().is_some_and(|l| l.stopping);
+                let label = if stopping {
+                    tr("Stopping...")
+                } else {
+                    tr("Stop")
+                };
+                if ui
+                    .add_enabled(
+                        !stopping,
+                        theme::tinted_button(label, theme::rose()).min_size(Vec2::new(0.0, 30.0)),
+                    )
+                    .clicked()
+                {
+                    stop_req = true;
+                }
+            } else {
+                let can_run = !task_slugs.is_empty();
+                let cta_label = if app.bench_enable_b {
+                    "Run comparison"
+                } else {
+                    "Run evaluation"
+                };
+                let btn = ui.add_enabled(
+                    can_run,
+                    icon_button("play", cta_label, true).min_size(Vec2::new(0.0, 30.0)),
+                );
+                if !can_run {
+                    btn.on_disabled_hover_text(tr("Add at least one task to run this suite."));
+                } else if btn.clicked() {
+                    launch_req = true;
+                }
+            }
+
+            if !recorded_refs.is_empty() {
+                let hist_label = trf("History ({})", &[&recorded_refs.len()]);
+                let trigger = ui.add(
+                    icon_button("rotate-ccw", &hist_label, false).min_size(Vec2::new(0.0, 30.0)),
+                );
+                egui::Popup::menu(&trigger).show(|ui| {
+                    ui.set_min_width(280.0);
+                    ui.label(theme::muted("Select recorded A and B runs"));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("A:")
+                                .font(theme::semibold(11.5))
+                                .color(theme::accent()),
+                        );
+                        ComboBox::from_id_salt("bench_hist_a")
+                            .icon(combo_chevron)
+                            .width(220.0)
+                            .selected_text(truncate(&app.bench_compare_ref_a, 28))
+                            .show_ui(ui, |ui| {
+                                for (r, _, at) in &recorded_refs {
+                                    ui.selectable_value(
+                                        &mut app.bench_compare_ref_a,
+                                        r.clone(),
+                                        format!("{} ({})", r, theme::time_ago(at)),
+                                    );
+                                }
+                            });
+                    });
+                    if recorded_refs.len() > 1 {
+                        ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(format_signed_cost(c2 - c1))
-                                    .color(delta_color(c2 - c1, false)),
+                                RichText::new("B:")
+                                    .font(theme::semibold(11.5))
+                                    .color(theme::teal()),
                             );
-                            ui.end_row();
+                            ComboBox::from_id_salt("bench_hist_b")
+                                .icon(combo_chevron)
+                                .width(220.0)
+                                .selected_text(truncate(&app.bench_compare_ref_b, 28))
+                                .show_ui(ui, |ui| {
+                                    for (r, _, at) in &recorded_refs {
+                                        ui.selectable_value(
+                                            &mut app.bench_compare_ref_b,
+                                            r.clone(),
+                                            format!("{} ({})", r, theme::time_ago(at)),
+                                        );
+                                    }
+                                });
+                        });
+                    }
+                });
+            }
+        });
+    });
+
+    if stop_req {
+        app.stop_benchmark(&factory.name);
+    }
+    if launch_req {
+        let side_b = app
+            .bench_enable_b
+            .then(|| (app.bench_ref_b.clone(), app.bench_profile_b.clone()));
+        app.start_benchmark_v2(
+            factory.name.clone(),
+            suite.slug.clone(),
+            app.bench_ref_a.clone(),
+            app.bench_profile_a.clone(),
+            side_b,
+        );
+    }
+
+    let body = Rect::from_min_max(ui.cursor().min, ui.max_rect().max);
+    let mut edit_task_req: Option<BenchmarkTask> = None;
+    let mut open_run_req: Option<String> = None;
+    let mut refresh_refs_req = false;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+        ScrollArea::vertical()
+            .id_salt("bench_right_scroll")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(20, 16))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 14.0;
+
+                        // 1. Unified A vs B selector card
+                        refresh_refs_req = bench_unified_selector(
+                            ui,
+                            app,
+                            factory,
+                            suite,
+                            git_refs,
+                            task_slugs.len(),
+                            running,
+                        );
+
+                        // 2. Live execution view OR comparison verdict + task results
+                        if let Some(live_state) = &live {
+                            bench_live_section(ui, live_state, &task_slugs, &mut open_run_req);
+                        } else if suite_rows.is_empty() {
+                            bench_no_results_card(ui, suite, &task_slugs, &mut launch_req);
+                        } else {
+                            let has_two_refs = recorded_refs.len() > 1
+                                && app.bench_compare_ref_a != app.bench_compare_ref_b;
+                            let ref_a = app.bench_compare_ref_a.clone();
+                            let ref_b = if has_two_refs {
+                                Some(app.bench_compare_ref_b.clone())
+                            } else {
+                                None
+                            };
+                            let map_a = latest_bench_by_task(&suite_rows, &ref_a);
+                            let map_b = ref_b
+                                .as_deref()
+                                .map(|rb| latest_bench_by_task(&suite_rows, rb))
+                                .unwrap_or_default();
+
+                            let mut display_tasks: Vec<String> = task_slugs.clone();
+                            for t in map_a.keys().chain(map_b.keys()) {
+                                if !display_tasks.contains(t) {
+                                    display_tasks.push(t.clone());
+                                }
+                            }
+
+                            bench_verdict_kpis(
+                                ui,
+                                &display_tasks,
+                                &map_a,
+                                ref_b.is_some().then_some(&map_b),
+                            );
+
+                            bench_results_card(
+                                ui,
+                                app,
+                                suite,
+                                &display_tasks,
+                                &ref_a,
+                                ref_b.as_deref(),
+                                &map_a,
+                                &map_b,
+                                &mut open_run_req,
+                                &mut edit_task_req,
+                            );
                         }
-                        ui.label(RichText::new("Total").color(theme::accent()));
-                        ui.label(format!("{sa:.2}/{ma:.2}"));
-                        ui.label(format!("{sb:.2}/{mb:.2}"));
-                        ui.label(
-                            RichText::new(format!("{:+.2}", sb - sa))
-                                .color(delta_color(sb - sa, true)),
-                        );
-                        ui.label(theme::format_cost(ca));
-                        ui.label(theme::format_cost(cb));
-                        ui.label(
-                            RichText::new(format_signed_cost(cb - ca))
-                                .color(delta_color(cb - ca, false)),
-                        );
-                        ui.end_row();
                     });
             });
+    });
+
+    if refresh_refs_req {
+        app.refresh_bench_refs(&factory.name);
+    }
+    if launch_req && !running {
+        let side_b = app
+            .bench_enable_b
+            .then(|| (app.bench_ref_b.clone(), app.bench_profile_b.clone()));
+        app.start_benchmark_v2(
+            factory.name.clone(),
+            suite.slug.clone(),
+            app.bench_ref_a.clone(),
+            app.bench_profile_a.clone(),
+            side_b,
+        );
+    }
+    if let Some(run_id) = open_run_req {
+        if app.run_by_id(&run_id).is_some() {
+            open_run_hub(app, &run_id);
+        } else {
+            app.set_status(
+                trf(
+                    "Benchmark run {} is ephemeral (worktree cleaned up after scoring)",
+                    &[&short_id(&run_id)],
+                ),
+                false,
+            );
+        }
+    }
+    if let Some(task) = edit_task_req {
+        app.open_edit_bench_task(&factory.name, &suite.slug, &task);
+    }
+}
+
+fn bench_unified_selector(
+    ui: &mut Ui,
+    app: &mut LocalFactoryApp,
+    factory: &Factory,
+    suite: &BenchmarkSuite,
+    git_refs: &[String],
+    task_count: usize,
+    running: bool,
+) -> bool {
+    let mut refresh_refs = false;
+    let target_options = app.bench_target_options(factory, Some(suite));
+    let display_a = app.bench_target_display(factory, &app.bench_profile_a);
+    let display_b = app.bench_target_display(factory, &app.bench_profile_b);
+
+    theme::card_frame()
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 10.0;
+
+            let avail = ui.available_width();
+            let vs_w = 34.0;
+            let side_w = if app.bench_enable_b {
+                ((avail - vs_w - 16.0) / 2.0).floor().max(200.0)
+            } else {
+                avail
+            };
+
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+
+                // Side A
+                ui.allocate_ui_with_layout(
+                    Vec2::new(side_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        bench_target_side_card(
+                            ui,
+                            "bench_side_a",
+                            "A · REFERENCE",
+                            theme::accent(),
+                            if running {
+                                tr("Locked while running")
+                            } else {
+                                tr("Baseline")
+                            },
+                            None,
+                            &mut app.bench_ref_a,
+                            &mut app.bench_profile_a,
+                            &display_a,
+                            git_refs,
+                            &target_options,
+                            running,
+                        );
+                    },
+                );
+
+                if app.bench_enable_b {
+                    // VS badge centered vertically
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(vs_w, 88.0),
+                        Layout::centered_and_justified(egui::Direction::TopDown),
+                        |ui| {
+                            Frame::new()
+                                .fill(theme::bg_elevated())
+                                .stroke(Stroke::new(1.0_f32, theme::border()))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                                .inner_margin(Margin::symmetric(7, 5))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("vs")
+                                            .font(FontId::monospace(11.0))
+                                            .color(theme::text_muted()),
+                                    );
+                                });
+                        },
+                    );
+
+                    // Side B
+                    let mut disable_b = false;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(side_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            bench_target_side_card(
+                                ui,
+                                "bench_side_b",
+                                "B · CANDIDATE",
+                                theme::teal(),
+                                if running {
+                                    tr("Locked while running")
+                                } else {
+                                    tr("Evaluate A only")
+                                },
+                                (!running).then_some(&mut disable_b),
+                                &mut app.bench_ref_b,
+                                &mut app.bench_profile_b,
+                                &display_b,
+                                git_refs,
+                                &target_options,
+                                running,
+                            );
+                        },
+                    );
+                    if disable_b {
+                        app.bench_enable_b = false;
+                    }
+                }
+            });
+
+            // Auto-explainer line
+            let explainer = if !app.bench_enable_b {
+                trf(
+                    "Evaluates {} ({}) alone · {} task(s) = {} headless run(s)",
+                    &[&app.bench_ref_a, &display_a, &task_count, &task_count],
+                )
+            } else {
+                let same_ref = app.bench_ref_a.trim() == app.bench_ref_b.trim();
+                let same_model = app.bench_profile_a == app.bench_profile_b;
+                let total = task_count * 2;
+                if !same_ref && same_model {
+                    trf(
+                        "Compares 2 factory versions ({} vs {}) with the same model · {} task(s) × 2 = {} headless runs",
+                        &[&app.bench_ref_a, &app.bench_ref_b, &task_count, &total],
+                    )
+                } else if same_ref && !same_model {
+                    trf(
+                        "Compares 2 models ({} vs {}) on the same factory ({}) · {} task(s) × 2 = {} headless runs",
+                        &[&display_a, &display_b, &app.bench_ref_a, &task_count, &total],
+                    )
+                } else if !same_ref && !same_model {
+                    trf(
+                        "Compares factory version and model ({} / {} vs {} / {}) · {} headless runs",
+                        &[&app.bench_ref_a, &display_a, &app.bench_ref_b, &display_b, &total],
+                    )
+                } else {
+                    trf(
+                        "A and B are identical ({}) — pick a different factory ref or model to compare",
+                        &[&app.bench_ref_a],
+                    )
+                }
+            };
+
+            ui.horizontal(|ui| {
+                icon(ui, "git-compare", 13.0, theme::text_muted());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(explainer)
+                            .size(11.5)
+                            .color(theme::text_secondary()),
+                    )
+                    .wrap(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !app.bench_enable_b
+                        && !running
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(tr("+ Compare with B"))
+                                        .size(11.0)
+                                        .color(theme::teal()),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                    {
+                        app.bench_enable_b = true;
+                    }
+                    if !running
+                        && ui
+                            .add(
+                                egui::Button::image(icon_image(
+                                    "refresh-cw",
+                                    12.0,
+                                    theme::text_muted(),
+                                ))
+                                .frame(false),
+                            )
+                            .on_hover_text(tr("Refresh git branches"))
+                            .clicked()
+                    {
+                        refresh_refs = true;
+                    }
+                });
+            });
         });
+
+    refresh_refs
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bench_target_side_card(
+    ui: &mut Ui,
+    id_prefix: &str,
+    title: &str,
+    dot_color: Color32,
+    right_label: &str,
+    right_click: Option<&mut bool>,
+    git_ref: &mut String,
+    target_key: &mut String,
+    target_display: &str,
+    git_refs: &[String],
+    target_options: &[(String, String)],
+    disabled: bool,
+) {
+    Frame::new()
+        .fill(theme::bg_elevated())
+        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 7.0;
+
+            ui.horizontal(|ui| {
+                let (dr, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                ui.painter().circle_filled(dr.center(), 4.0, dot_color);
+                ui.label(
+                    RichText::new(tr(title))
+                        .font(theme::semibold(10.5))
+                        .color(theme::text_primary()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(flag) = right_click {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(right_label)
+                                        .size(10.5)
+                                        .color(theme::text_muted()),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            *flag = true;
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new(right_label)
+                                .size(10.5)
+                                .color(theme::text_muted()),
+                        );
+                    }
+                });
+            });
+
+            let inner_w = ui.available_width();
+            let col_w = ((inner_w - 8.0) / 2.0).floor().max(90.0);
+            ui.add_enabled_ui(!disabled, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(col_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.label(
+                                RichText::new(tr("Factory version"))
+                                    .size(10.5)
+                                    .color(theme::text_muted()),
+                            );
+                            ComboBox::from_id_salt((id_prefix, "ref"))
+                                .icon(combo_chevron)
+                                .width(col_w)
+                                .selected_text(truncate(git_ref, 18))
+                                .show_ui(ui, |ui| {
+                                    for r in git_refs {
+                                        ui.selectable_value(git_ref, r.clone(), r);
+                                    }
+                                });
+                        },
+                    );
+
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(col_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.label(
+                                RichText::new(tr("Model / profile"))
+                                    .size(10.5)
+                                    .color(theme::text_muted()),
+                            );
+                            ComboBox::from_id_salt((id_prefix, "target"))
+                                .icon(combo_chevron)
+                                .width(col_w)
+                                .selected_text(truncate(target_display, 18))
+                                .show_ui(ui, |ui| {
+                                    for (k, lbl) in target_options {
+                                        ui.selectable_value(target_key, k.clone(), lbl);
+                                    }
+                                });
+                        },
+                    );
+                });
+            });
+        });
+}
+
+fn bench_live_section(
+    ui: &mut Ui,
+    live: &BenchLiveState,
+    task_slugs: &[String],
+    open_run_req: &mut Option<String>,
+) {
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(250));
+
+    let pct = if live.total_runs > 0 {
+        (live.done_runs as f32 / live.total_runs as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let elapsed = format_duration(live.started_at.elapsed().as_secs() as i64);
+    let side_badge = match live.current_side {
+        BenchSide::A => format!("A · {}", live.label_a),
+        BenchSide::B => format!("B · {}", live.label_b.as_deref().unwrap_or("")),
+    };
+    let side_color = match live.current_side {
+        BenchSide::A => theme::accent(),
+        BenchSide::B => theme::teal(),
+    };
+
+    // Live progress banner
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::status_working()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 10.0;
+
+            ui.horizontal(|ui| {
+                let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                fx::status_dot(
+                    ui.ctx(),
+                    ui.painter(),
+                    dr.center(),
+                    theme::status_working(),
+                    true,
+                );
+                let task_label = if live.current_task.is_empty() {
+                    tr("Preparing worktree...").to_string()
+                } else {
+                    trf(
+                        "Task {}/{} · {}",
+                        &[
+                            &(live.current_task_index + 1),
+                            &live.current_task_total.max(1),
+                            &live.current_task,
+                        ],
+                    )
+                };
+                ui.label(
+                    RichText::new(task_label)
+                        .font(theme::semibold(13.0))
+                        .color(theme::text_primary()),
+                );
+                Frame::new()
+                    .fill(theme::bg_elevated())
+                    .stroke(Stroke::new(1.0_f32, theme::border()))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                    .inner_margin(Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(truncate(&side_badge, 26))
+                                .font(FontId::monospace(10.5))
+                                .color(side_color),
+                        );
+                    });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{:.0}%", pct * 100.0))
+                            .font(FontId::monospace(11.5))
+                            .color(theme::status_working()),
+                    );
+                    ui.label(
+                        RichText::new(theme::format_cost(live.live_cost_usd))
+                            .font(FontId::monospace(11.5))
+                            .color(theme::text_secondary()),
+                    );
+                    ui.label(
+                        RichText::new(&elapsed)
+                            .font(FontId::monospace(11.5))
+                            .color(theme::text_secondary()),
+                    );
+                });
+            });
+
+            let (bar_rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
+            fx::bar(ui.painter(), bar_rect, pct, theme::status_working());
+
+            ui.horizontal(|ui| {
+                let mut left_meta = Vec::new();
+                if !live.current_branch.is_empty() {
+                    left_meta.push(live.current_branch.clone());
+                }
+                if let Some(sha) = &live.current_base_sha {
+                    left_meta.push(format!("@{}", &sha[..sha.len().min(7)]));
+                }
+                left_meta.push(tr("isolated worktree").to_string());
+                ui.label(
+                    RichText::new(left_meta.join(" · "))
+                        .font(FontId::monospace(11.0))
+                        .color(theme::text_muted()),
+                );
+                let pending = live.total_runs.saturating_sub(live.done_runs + 1);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(trf(
+                            "{} done · 1 running · {} queued",
+                            &[&live.done_runs, &pending],
+                        ))
+                        .size(11.0)
+                        .color(theme::text_secondary()),
+                    );
+                });
+            });
+        });
+
+    // Live per-task table
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            Frame::new()
+                .inner_margin(Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(tr("Progress by task"))
+                                .font(theme::semibold(13.5))
+                                .color(theme::text_primary()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if let Some(lb) = &live.label_b {
+                                legend_dot(ui, theme::teal(), &format!("B · {lb}"));
+                                ui.add_space(10.0);
+                            }
+                            legend_dot(ui, theme::accent(), &format!("A · {}", live.label_a));
+                        });
+                    });
+                });
+
+            for task in task_slugs {
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0_f32, theme::border_subtle()),
+                );
+                let ra = live.results_a.get(task);
+                let rb = live.results_b.get(task);
+                let is_current = live.current_task == *task;
+                let has_b = live.label_b.is_some();
+                let is_done = ra.is_some() && (!has_b || rb.is_some());
+
+                let row_bg = if is_current {
+                    theme::bg_card_hover()
+                } else {
+                    Color32::TRANSPARENT
+                };
+                Frame::new()
+                    .fill(row_bg)
+                    .inner_margin(Margin::symmetric(16, 11))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(150.0, 32.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.label(
+                                        RichText::new(truncate(task, 20))
+                                            .font(if is_current || is_done {
+                                                theme::semibold(12.5)
+                                            } else {
+                                                FontId::proportional(12.5)
+                                            })
+                                            .color(if is_current || is_done {
+                                                theme::text_primary()
+                                            } else {
+                                                theme::text_secondary()
+                                            }),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        let (col, st) = if is_done {
+                                            (theme::status_done(), tr("done").to_string())
+                                        } else if is_current {
+                                            (
+                                                theme::status_working(),
+                                                match live.current_side {
+                                                    BenchSide::A => tr("A · running").to_string(),
+                                                    BenchSide::B => tr("B · running").to_string(),
+                                                },
+                                            )
+                                        } else {
+                                            (theme::status_idle(), tr("queued").to_string())
+                                        };
+                                        let (dr, _) = ui
+                                            .allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                        fx::status_dot(
+                                            ui.ctx(),
+                                            ui.painter(),
+                                            dr.center(),
+                                            col,
+                                            is_current,
+                                        );
+                                        ui.label(RichText::new(st).size(10.5).color(col));
+                                    });
+                                },
+                            );
+
+                            let bars_w = (ui.available_width() - 196.0).max(120.0);
+                            bench_dual_bars(
+                                ui,
+                                bars_w,
+                                ra.map(|r| ratio_of(r.score, r.max)),
+                                if has_b {
+                                    rb.map(|r| ratio_of(r.score, r.max))
+                                } else {
+                                    None
+                                },
+                                has_b,
+                                is_current && live.current_side == BenchSide::A,
+                                is_current && live.current_side == BenchSide::B,
+                            );
+
+                            let delta_str = match (ra, rb) {
+                                (Some(a), Some(b)) => {
+                                    let d = (ratio_of(b.score, b.max) - ratio_of(a.score, a.max))
+                                        as f64
+                                        * 100.0;
+                                    (format!("{d:+.0} pts"), delta_color(d, true))
+                                }
+                                _ => ("--".to_string(), theme::text_muted()),
+                            };
+                            ui.add_sized(
+                                Vec2::new(58.0, 28.0),
+                                egui::Label::new(
+                                    RichText::new(delta_str.0)
+                                        .font(FontId::monospace(12.0))
+                                        .color(delta_str.1),
+                                ),
+                            );
+
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(114.0, 32.0),
+                                Layout::top_down(Align::Max),
+                                |ui| match (ra, rb) {
+                                    (Some(a), Some(b)) => {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} → {}",
+                                                theme::format_cost(a.cost_usd),
+                                                theme::format_cost(b.cost_usd)
+                                            ))
+                                            .font(FontId::monospace(11.0))
+                                            .color(theme::text_secondary()),
+                                        );
+                                        let dc = b.cost_usd - a.cost_usd;
+                                        ui.label(
+                                            RichText::new(format_signed_cost(dc))
+                                                .font(FontId::monospace(10.5))
+                                                .color(delta_color(dc, false)),
+                                        );
+                                    }
+                                    (Some(a), None) if !has_b => {
+                                        ui.label(
+                                            RichText::new(theme::format_cost(a.cost_usd))
+                                                .font(FontId::monospace(11.0))
+                                                .color(theme::text_secondary()),
+                                        );
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(tr("Open run"))
+                                                        .size(10.5)
+                                                        .color(theme::text_muted()),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                        {
+                                            *open_run_req = Some(a.run_id.clone());
+                                        }
+                                    }
+                                    _ => {
+                                        ui.label(theme::muted(if is_current {
+                                            "running..."
+                                        } else {
+                                            "queued"
+                                        }));
+                                    }
+                                },
+                            );
+                        });
+                    });
+            }
+        });
+}
+
+fn bench_no_results_card(
+    ui: &mut Ui,
+    suite: &BenchmarkSuite,
+    task_slugs: &[String],
+    launch_req: &mut bool,
+) {
+    theme::card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.vertical_centered(|ui| {
+            ui.add_space(12.0);
+            icon(ui, "flag", 24.0, theme::text_muted());
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(tr("No benchmark results yet"))
+                    .font(theme::semibold(15.0))
+                    .color(theme::text_primary()),
+            );
+            let sub = if task_slugs.is_empty() {
+                tr("Add a task to this suite (or promote a finished run from Sessions) before running a comparison.").to_string()
+            } else {
+                trf(
+                    "Suite '{}' has {} task(s) ready. Pick A and B above and launch the comparison.",
+                    &[&suite.slug, &task_slugs.len()],
+                )
+            };
+            ui.label(theme::caption(&sub));
+            if !task_slugs.is_empty() {
+                ui.add_space(10.0);
+                if ui
+                    .add(icon_button("play", "Run comparison", true))
+                    .clicked()
+                {
+                    *launch_req = true;
+                }
+            }
+            ui.add_space(12.0);
+        });
+    });
+}
+
+fn bench_verdict_kpis(
+    ui: &mut Ui,
+    tasks: &[String],
+    map_a: &BTreeMap<String, &BenchResultRecord>,
+    map_b: Option<&BTreeMap<String, &BenchResultRecord>>,
+) {
+    let mut sum_a = 0.0;
+    let mut cnt_a = 0usize;
+    let mut cost_a = 0.0;
+    let mut pass_a = 0usize;
+
+    let mut sum_b = 0.0;
+    let mut cnt_b = 0usize;
+    let mut cost_b = 0.0;
+    let mut pass_b = 0usize;
+
+    let mut regressions = 0usize;
+    let mut failures = 0usize;
+
+    for t in tasks {
+        if let Some(ra) = map_a.get(t) {
+            sum_a += ratio_of(ra.score, ra.max) as f64;
+            cnt_a += 1;
+            cost_a += ra.cost_usd;
+            if ra.status == "done" {
+                pass_a += 1;
+            } else {
+                failures += 1;
+            }
+        }
+        if let Some(mb) = map_b {
+            if let Some(rb) = mb.get(t) {
+                sum_b += ratio_of(rb.score, rb.max) as f64;
+                cnt_b += 1;
+                cost_b += rb.cost_usd;
+                if rb.status == "done" {
+                    pass_b += 1;
+                } else {
+                    failures += 1;
+                }
+                if let Some(ra) = map_a.get(t) {
+                    if ratio_of(rb.score, rb.max) + 0.005 < ratio_of(ra.score, ra.max) {
+                        regressions += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let avg_a = if cnt_a > 0 {
+        sum_a / cnt_a as f64 * 100.0
+    } else {
+        0.0
+    };
+    let avg_b = if cnt_b > 0 {
+        sum_b / cnt_b as f64 * 100.0
+    } else {
+        0.0
+    };
+
+    let (verdict_val, verdict_col, verdict_sub) = if map_b.is_some() {
+        let delta = avg_b - avg_a;
+        let label = if regressions > 0 {
+            trf("{} regression(s)", &[&regressions])
+        } else if delta > 0.5 {
+            tr("Improved · 0 regression").to_string()
+        } else if delta < -0.5 {
+            tr("Degraded").to_string()
+        } else {
+            tr("No significant change").to_string()
+        };
+        let col = if regressions > 0 {
+            theme::rose()
+        } else {
+            delta_color(delta, true)
+        };
+        (format!("{delta:+.0} pts"), col, label)
+    } else {
+        (
+            format!("{avg_a:.0}%"),
+            theme::score_color(avg_a, 100.0),
+            tr("Single-ref baseline").to_string(),
+        )
+    };
+
+    let (score_val, score_sub) = if map_b.is_some() {
+        (
+            format!("{avg_a:.0}% → {avg_b:.0}%"),
+            format!("A {avg_a:.0}% · B {avg_b:.0}%"),
+        )
+    } else {
+        (format!("{avg_a:.0}%"), trf("{} task(s) scored", &[&cnt_a]))
+    };
+
+    let (cost_val, cost_col, cost_sub) = if map_b.is_some() {
+        let dc = cost_b - cost_a;
+        let pct_str = if cost_a > 0.0001 {
+            format!(" ({:+.0}%)", dc / cost_a * 100.0)
+        } else {
+            String::new()
+        };
+        (
+            format_signed_cost(dc),
+            delta_color(dc, false),
+            format!(
+                "{} → {}{}",
+                theme::format_cost(cost_a),
+                theme::format_cost(cost_b),
+                pct_str
+            ),
+        )
+    } else {
+        (
+            theme::format_cost(cost_a),
+            theme::text_primary(),
+            tr("Total cost (A)").to_string(),
+        )
+    };
+
+    let total_t = tasks.len();
+    let (pass_val, pass_col, pass_sub) = if map_b.is_some() {
+        (
+            format!("{pass_b} / {total_t}"),
+            if failures > 0 {
+                theme::rose()
+            } else {
+                theme::text_primary()
+            },
+            trf(
+                "A {}/{} · B {}/{} · {} failed",
+                &[&pass_a, &total_t, &pass_b, &total_t, &failures],
+            ),
+        )
+    } else {
+        (
+            format!("{pass_a} / {total_t}"),
+            if failures > 0 {
+                theme::rose()
+            } else {
+                theme::text_primary()
+            },
+            trf("{} failed", &[&failures]),
+        )
+    };
+
+    render_kpi_cards(
+        ui,
+        &[
+            ("Verdict", verdict_val, verdict_col, verdict_sub),
+            ("Average score", score_val, theme::text_primary(), score_sub),
+            ("Total cost", cost_val, cost_col, cost_sub),
+            ("Pass rate", pass_val, pass_col, pass_sub),
+        ],
+    );
+}
+
+fn render_kpi_cards(ui: &mut Ui, cards: &[(&str, String, Color32, String)]) -> Vec<Rect> {
+    if cards.is_empty() {
+        return Vec::new();
+    }
+    let gap = 10.0;
+    let count = cards.len() as f32;
+    let card_w = ((ui.available_width() - gap * (count - 1.0)) / count)
+        .floor()
+        .max(120.0);
+    let mut rects = Vec::with_capacity(cards.len());
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (title, val, col, sub) in cards {
+            let resp = ui.allocate_ui_with_layout(
+                Vec2::new(card_w, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    Frame::new()
+                        .fill(theme::bg_card())
+                        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                        .inner_margin(Margin::symmetric(14, 11))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.set_min_height(52.0);
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(tr(title).to_uppercase())
+                                        .font(theme::semibold(10.0))
+                                        .color(theme::text_muted()),
+                                )
+                                .truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(val).font(theme::semibold(19.0)).color(*col),
+                                )
+                                .truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(sub).size(11.0).color(theme::text_secondary()),
+                                )
+                                .truncate(),
+                            );
+                        })
+                        .response
+                        .rect
+                },
+            );
+            rects.push(resp.inner);
+        }
+    });
+    rects
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bench_results_card(
+    ui: &mut Ui,
+    app: &mut LocalFactoryApp,
+    suite: &BenchmarkSuite,
+    tasks: &[String],
+    ref_a: &str,
+    ref_b: Option<&str>,
+    map_a: &BTreeMap<String, &BenchResultRecord>,
+    map_b: &BTreeMap<String, &BenchResultRecord>,
+    open_run_req: &mut Option<String>,
+    edit_task_req: &mut Option<BenchmarkTask>,
+) {
+    let has_b = ref_b.is_some();
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            Frame::new()
+                .inner_margin(Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(tr("Results by task"))
+                                .font(theme::semibold(13.5))
+                                .color(theme::text_primary()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if let Some(rb) = ref_b {
+                                legend_dot(ui, theme::teal(), &format!("B · {}", truncate(rb, 22)));
+                                ui.add_space(10.0);
+                            }
+                            legend_dot(
+                                ui,
+                                theme::accent(),
+                                &format!("A · {}", truncate(ref_a, 22)),
+                            );
+                        });
+                    });
+                });
+
+            let mut toggle_task: Option<String> = None;
+
+            for task in tasks {
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0_f32, theme::border_subtle()),
+                );
+
+                let ra = map_a.get(task).copied();
+                let rb = has_b.then(|| map_b.get(task).copied()).flatten();
+                let expanded = app.bench_expanded_task.as_deref() == Some(task.as_str());
+
+                let scorers_a: Vec<ScoreOutput> = ra
+                    .and_then(|r| serde_json::from_str(&r.scorers_json).ok())
+                    .unwrap_or_default();
+                let scorers_b: Vec<ScoreOutput> = rb
+                    .and_then(|r| serde_json::from_str(&r.scorers_json).ok())
+                    .unwrap_or_default();
+                let scorer_count = scorers_b.len().max(scorers_a.len());
+
+                let failed = ra.is_some_and(|r| r.status != "done")
+                    || rb.is_some_and(|r| r.status != "done");
+
+                let row_resp = Frame::new()
+                    .fill(if expanded {
+                        theme::bg_card_hover()
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .inner_margin(Margin::symmetric(16, 11))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            icon(
+                                ui,
+                                if expanded {
+                                    "chevron-down"
+                                } else {
+                                    "chevron-right"
+                                },
+                                14.0,
+                                if expanded {
+                                    theme::text_secondary()
+                                } else {
+                                    theme::text_muted()
+                                },
+                            );
+
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(146.0, 32.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.label(
+                                        RichText::new(truncate(task, 20))
+                                            .font(if expanded {
+                                                theme::semibold(12.5)
+                                            } else {
+                                                FontId::proportional(12.5)
+                                            })
+                                            .color(theme::text_primary()),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        let (col, st) = if failed {
+                                            (theme::status_failed(), tr("failed").to_string())
+                                        } else if ra.is_some() || rb.is_some() {
+                                            (
+                                                theme::status_done(),
+                                                if scorer_count > 0 {
+                                                    trf("done · {} scorer(s)", &[&scorer_count])
+                                                } else {
+                                                    tr("done").to_string()
+                                                },
+                                            )
+                                        } else {
+                                            (theme::status_idle(), tr("not run").to_string())
+                                        };
+                                        let (dr, _) = ui
+                                            .allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                        ui.painter().circle_filled(dr.center(), 3.0, col);
+                                        ui.label(RichText::new(st).size(10.5).color(if failed {
+                                            theme::status_failed()
+                                        } else {
+                                            theme::text_muted()
+                                        }));
+                                    });
+                                },
+                            );
+
+                            let bars_w = (ui.available_width() - 196.0).max(120.0);
+                            bench_dual_bars(
+                                ui,
+                                bars_w,
+                                ra.map(|r| ratio_of(r.score, r.max)),
+                                rb.map(|r| ratio_of(r.score, r.max)),
+                                has_b,
+                                false,
+                                false,
+                            );
+
+                            let (delta_text, delta_col) = match (ra, rb) {
+                                (Some(a), Some(b)) => {
+                                    let d = (ratio_of(b.score, b.max) - ratio_of(a.score, a.max))
+                                        as f64
+                                        * 100.0;
+                                    (format!("{d:+.0} pts"), delta_color(d, true))
+                                }
+                                (Some(a), None) if !has_b => {
+                                    let pct = ratio_of(a.score, a.max) as f64 * 100.0;
+                                    (format!("{pct:.0}%"), theme::score_color(a.score, a.max))
+                                }
+                                _ => ("--".to_string(), theme::text_muted()),
+                            };
+                            ui.add_sized(
+                                Vec2::new(58.0, 28.0),
+                                egui::Label::new(
+                                    RichText::new(delta_text)
+                                        .font(FontId::monospace(12.0))
+                                        .color(delta_col),
+                                ),
+                            );
+
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(116.0, 32.0),
+                                Layout::top_down(Align::Max),
+                                |ui| match (ra, rb) {
+                                    (Some(a), Some(b)) => {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} → {}",
+                                                theme::format_cost(a.cost_usd),
+                                                theme::format_cost(b.cost_usd)
+                                            ))
+                                            .font(FontId::monospace(11.0))
+                                            .color(theme::text_secondary()),
+                                        );
+                                        let dc = b.cost_usd - a.cost_usd;
+                                        ui.label(
+                                            RichText::new(format_signed_cost(dc))
+                                                .font(FontId::monospace(10.5))
+                                                .color(delta_color(dc, false)),
+                                        );
+                                    }
+                                    (Some(a), None) => {
+                                        ui.label(
+                                            RichText::new(theme::format_cost(a.cost_usd))
+                                                .font(FontId::monospace(11.0))
+                                                .color(theme::text_secondary()),
+                                        );
+                                    }
+                                    (None, Some(b)) => {
+                                        ui.label(
+                                            RichText::new(theme::format_cost(b.cost_usd))
+                                                .font(FontId::monospace(11.0))
+                                                .color(theme::text_secondary()),
+                                        );
+                                    }
+                                    (None, None) => {
+                                        ui.label(theme::muted("--"));
+                                    }
+                                },
+                            );
+                        });
+                    })
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                if row_resp.clicked() {
+                    toggle_task = Some(task.clone());
+                }
+
+                if expanded {
+                    bench_scorer_drawer(
+                        ui,
+                        suite.tasks.get(task),
+                        ra,
+                        rb,
+                        &scorers_a,
+                        &scorers_b,
+                        has_b,
+                        open_run_req,
+                        edit_task_req,
+                    );
+                }
+            }
+
+            if let Some(t) = toggle_task {
+                if app.bench_expanded_task.as_deref() == Some(t.as_str()) {
+                    app.bench_expanded_task = None;
+                } else {
+                    app.bench_expanded_task = Some(t);
+                }
+            }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bench_scorer_drawer(
+    ui: &mut Ui,
+    task_def: Option<&BenchmarkTask>,
+    ra: Option<&BenchResultRecord>,
+    rb: Option<&BenchResultRecord>,
+    scorers_a: &[ScoreOutput],
+    scorers_b: &[ScoreOutput],
+    has_b: bool,
+    open_run_req: &mut Option<String>,
+    edit_task_req: &mut Option<BenchmarkTask>,
+) {
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        ui.cursor().top(),
+        Stroke::new(1.0_f32, theme::border_subtle()),
+    );
+    Frame::new()
+        .fill(theme::bg_terminal())
+        .inner_margin(Margin {
+            left: 42,
+            right: 16,
+            top: 10,
+            bottom: 12,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 7.0;
+
+            let mut names: Vec<String> = Vec::new();
+            for s in scorers_a.iter().chain(scorers_b.iter()) {
+                if !names.contains(&s.scorer) {
+                    names.push(s.scorer.clone());
+                }
+            }
+
+            if names.is_empty() {
+                ui.label(theme::muted("No scorer breakdown recorded for this task."));
+            } else {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        Vec2::new(132.0, 14.0),
+                        egui::Label::new(
+                            RichText::new(tr("SCORER"))
+                                .font(theme::semibold(10.0))
+                                .color(theme::text_muted()),
+                        ),
+                    );
+                    ui.add_sized(
+                        Vec2::new(108.0, 14.0),
+                        egui::Label::new(
+                            RichText::new(if has_b { "A → B" } else { "SCORE" })
+                                .font(theme::semibold(10.0))
+                                .color(theme::text_muted()),
+                        ),
+                    );
+                    if has_b {
+                        ui.add_sized(
+                            Vec2::new(58.0, 14.0),
+                            egui::Label::new(
+                                RichText::new("Δ")
+                                    .font(theme::semibold(10.0))
+                                    .color(theme::text_muted()),
+                            ),
+                        );
+                    }
+                    ui.label(
+                        RichText::new(if has_b {
+                            tr("RATIONALE (CANDIDATE B)")
+                        } else {
+                            tr("RATIONALE")
+                        })
+                        .font(theme::semibold(10.0))
+                        .color(theme::text_muted()),
+                    );
+                });
+
+                for name in &names {
+                    let sa = scorers_a.iter().find(|s| &s.scorer == name);
+                    let sb = scorers_b.iter().find(|s| &s.scorer == name);
+                    let note = sb
+                        .or(sa)
+                        .map(|s| s.rationale.trim())
+                        .filter(|r| !r.is_empty())
+                        .unwrap_or("-");
+
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            Vec2::new(132.0, 18.0),
+                            egui::Label::new(
+                                RichText::new(truncate(name, 18))
+                                    .font(FontId::monospace(11.5))
+                                    .color(theme::text_primary()),
+                            ),
+                        );
+                        let score_str = if has_b {
+                            match (sa, sb) {
+                                (Some(a), Some(b)) => format!("{:.2} → {:.2}", a.score, b.score),
+                                (Some(a), None) => format!("{:.2} → --", a.score),
+                                (None, Some(b)) => format!("-- → {:.2}", b.score),
+                                (None, None) => "--".to_string(),
+                            }
+                        } else {
+                            sa.map(|a| format!("{:.2}/{:.2}", a.score, a.max))
+                                .unwrap_or_else(|| "--".to_string())
+                        };
+                        ui.add_sized(
+                            Vec2::new(108.0, 18.0),
+                            egui::Label::new(
+                                RichText::new(score_str)
+                                    .font(FontId::monospace(11.5))
+                                    .color(theme::text_secondary()),
+                            ),
+                        );
+                        if has_b {
+                            let (d_str, d_col) = match (sa, sb) {
+                                (Some(a), Some(b)) => {
+                                    let d = b.score - a.score;
+                                    (format!("{d:+.2}"), delta_color(d, true))
+                                }
+                                _ => ("--".to_string(), theme::text_muted()),
+                            };
+                            ui.add_sized(
+                                Vec2::new(58.0, 18.0),
+                                egui::Label::new(
+                                    RichText::new(d_str)
+                                        .font(FontId::monospace(11.5))
+                                        .color(d_col),
+                                ),
+                            );
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(note)
+                                    .size(11.5)
+                                    .color(theme::text_secondary()),
+                            )
+                            .wrap(),
+                        );
+                    });
+                }
+            }
+
+            ui.add_space(2.0);
+            divider(ui);
+            ui.horizontal(|ui| {
+                if let Some(sref) = task_def.and_then(task_starting_ref_display) {
+                    ui.label(
+                        RichText::new(format!("startingRepoRef : {}", truncate(&sref, 42)))
+                            .font(FontId::monospace(11.0))
+                            .color(theme::text_muted()),
+                    );
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(t) = task_def {
+                        if ui
+                            .add(
+                                icon_button("pencil", "Edit task", false)
+                                    .min_size(Vec2::new(0.0, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            *edit_task_req = Some(t.clone());
+                        }
+                    }
+                    if let Some(b) = rb {
+                        if ui
+                            .add(
+                                icon_button("arrow-up-right", "View run B", false)
+                                    .min_size(Vec2::new(0.0, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            *open_run_req = Some(b.run_id.clone());
+                        }
+                    }
+                    if let Some(a) = ra {
+                        if ui
+                            .add(
+                                icon_button("arrow-up-right", "View run A", false)
+                                    .min_size(Vec2::new(0.0, 26.0)),
+                            )
+                            .clicked()
+                        {
+                            *open_run_req = Some(a.run_id.clone());
+                        }
+                    }
+                });
+            });
+        });
+}
+
+fn bench_dual_bars(
+    ui: &mut Ui,
+    total_w: f32,
+    a_ratio: Option<f32>,
+    b_ratio: Option<f32>,
+    show_b: bool,
+    a_running: bool,
+    b_running: bool,
+) {
+    let pct_w = 38.0;
+    let track_w = (total_w - pct_w - 8.0).max(60.0);
+    let h = if show_b { 26.0 } else { 14.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(total_w, h), Sense::hover());
+    let p = ui.painter();
+
+    let draw_row = |y_top: f32, ratio: Option<f32>, fill: Color32, running: bool, strong: bool| {
+        let track = Rect::from_min_size(Pos2::new(rect.left(), y_top), Vec2::new(track_w, 7.0));
+        let stroke_col = if running {
+            theme::status_working()
+        } else {
+            theme::border_subtle()
+        };
+        p.rect_filled(track, theme::RADIUS_CONTROL, theme::bg_base());
+        p.rect_stroke(
+            track,
+            theme::RADIUS_CONTROL,
+            Stroke::new(1.0_f32, stroke_col),
+            egui::StrokeKind::Inside,
+        );
+        if let Some(r) = ratio {
+            let fill_w = (track_w * r.clamp(0.0, 1.0)).max(if r > 0.0 { 3.0 } else { 0.0 });
+            if fill_w > 0.0 {
+                p.rect_filled(
+                    Rect::from_min_size(track.min, Vec2::new(fill_w, 7.0)),
+                    theme::RADIUS_CONTROL,
+                    fill,
+                );
+            }
+        } else if running {
+            let phase = (fx::time(ui.ctx()) * 0.85) % 1.0;
+            let bar_w = track_w * 0.35;
+            let x = track.left() + (track_w - bar_w) * phase;
+            p.rect_filled(
+                Rect::from_min_size(Pos2::new(x, y_top), Vec2::new(bar_w, 7.0)),
+                theme::RADIUS_CONTROL,
+                fill,
+            );
+        }
+        let label = if let Some(r) = ratio {
+            format!("{:.0}%", r * 100.0)
+        } else if running {
+            "...".to_string()
+        } else {
+            "--".to_string()
+        };
+        let text_col = if running {
+            theme::status_working()
+        } else if ratio.is_some() && strong {
+            theme::text_primary()
+        } else if ratio.is_some() {
+            theme::text_secondary()
+        } else {
+            theme::text_muted()
+        };
+        p.text(
+            Pos2::new(rect.right(), y_top + 3.5),
+            Align2::RIGHT_CENTER,
+            label,
+            FontId::monospace(11.0),
+            text_col,
+        );
+    };
+
+    if show_b {
+        draw_row(rect.top() + 3.0, a_ratio, theme::accent(), a_running, false);
+        draw_row(rect.top() + 16.0, b_ratio, theme::teal(), b_running, true);
+    } else {
+        draw_row(rect.top() + 3.5, a_ratio, theme::accent(), a_running, true);
+    }
+}
+
+fn render_bench_new_suite_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+    let Some(factory_name) = app.active_factory_record().map(|f| f.name.clone()) else {
+        app.bench_new_suite_open = false;
+        return;
+    };
+    let mut save = false;
+    let resp = egui::Modal::new(Id::unique("bench_new_suite_modal"))
+        .backdrop_color(Color32::from_black_alpha(170))
+        .frame(modal_frame())
+        .show(ctx, |ui| {
+            ui.set_width(480.0);
+            ui.horizontal(|ui| {
+                icon(ui, "flag", 16.0, theme::text_primary());
+                ui.label(
+                    RichText::new(tr("New benchmark suite"))
+                        .font(theme::semibold(17.0))
+                        .color(theme::text_primary()),
+                );
+            });
+            ui.label(theme::caption(
+                "Creates benchmarks/<slug>/suite.yaml in the active project.",
+            ));
+            ui.add_space(12.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+
+            labeled(ui, "Display name", |ui| {
+                styled_input(
+                    ui,
+                    &mut app.bench_new_suite_name,
+                    ui.available_width(),
+                    "SQL Refactoring Benchmarks",
+                );
+            });
+            labeled(ui, "Slug (folder name)", |ui| {
+                let placeholder = if app.bench_new_suite_name.trim().is_empty() {
+                    "sql-refacto".to_string()
+                } else {
+                    runner::slugify_branch(&app.bench_new_suite_name)
+                };
+                styled_input(
+                    ui,
+                    &mut app.bench_new_suite_slug,
+                    ui.available_width(),
+                    &placeholder,
+                );
+            });
+            labeled(ui, "Description (optional)", |ui| {
+                styled_input(
+                    ui,
+                    &mut app.bench_new_suite_desc,
+                    ui.available_width(),
+                    "Reference tasks to check non-regression after factory changes",
+                );
+            });
+
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let can = !app.bench_new_suite_name.trim().is_empty()
+                    || !app.bench_new_suite_slug.trim().is_empty();
+                if ui
+                    .add_enabled(can, theme::primary_button("Create suite"))
+                    .clicked()
+                {
+                    save = true;
+                }
+                if ui.add(theme::ghost_button("Cancel")).clicked() {
+                    app.bench_new_suite_open = false;
+                }
+            });
+        });
+
+    if save {
+        app.save_new_bench_suite(&factory_name);
+    } else if resp.should_close() {
+        app.bench_new_suite_open = false;
+    }
+}
+
+fn render_bench_task_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+    let Some(mut draft) = app.bench_task_modal.clone() else {
+        return;
+    };
+    let suites: Vec<(String, usize)> = app
+        .get_loaded_factory(&draft.factory_name)
+        .map(|f| {
+            f.benchmarks
+                .iter()
+                .map(|(k, v)| (k.clone(), suite_task_slugs(v).len()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut save = false;
+    let mut close = false;
+    let resp = egui::Modal::new(Id::unique("bench_task_modal"))
+        .backdrop_color(Color32::from_black_alpha(170))
+        .frame(modal_frame())
+        .show(ctx, |ui| {
+            ui.set_width(580.0);
+            ui.spacing_mut().item_spacing.y = 12.0;
+
+            let heading = if draft.source_run.is_some() {
+                tr("Add this run as a benchmark task")
+            } else if draft.editing_existing {
+                tr("Edit benchmark task")
+            } else {
+                tr("New benchmark task")
+            };
+            ui.horizontal(|ui| {
+                icon(ui, "flag", 16.0, theme::text_primary());
+                ui.label(
+                    RichText::new(heading)
+                        .font(theme::semibold(17.0))
+                        .color(theme::text_primary()),
+                );
+            });
+            ui.label(theme::caption(
+                "Saves a reproducible task with its prompt, base commit and success criteria.",
+            ));
+
+            if let Some(src) = &draft.source_run {
+                Frame::new()
+                    .fill(theme::bg_elevated())
+                    .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .inner_margin(Margin::symmetric(12, 9))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    let (dr, _) =
+                                        ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                                    ui.painter().circle_filled(
+                                        dr.center(),
+                                        3.5,
+                                        theme::status_done(),
+                                    );
+                                    ui.label(
+                                        RichText::new(truncate(&src.title, 62))
+                                            .font(theme::semibold(12.5))
+                                            .color(theme::text_primary()),
+                                    );
+                                });
+                                ui.label(
+                                    RichText::new(&src.meta)
+                                        .size(11.0)
+                                        .color(theme::text_muted()),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                Frame::new()
+                                    .fill(theme::bg_card())
+                                    .stroke(Stroke::new(1.0_f32, theme::border()))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                                    .inner_margin(Margin::symmetric(7, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "run #{}",
+                                                short_id(&src.run_id)
+                                            ))
+                                            .font(FontId::monospace(10.5))
+                                            .color(theme::text_secondary()),
+                                        );
+                                    });
+                            });
+                        });
+                    });
+            }
+
+            // Suite + Task slug row
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(360.0, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        labeled(ui, "Benchmark suite", |ui| {
+                            ui.horizontal(|ui| {
+                                if draft.creating_new_suite || suites.is_empty() {
+                                    styled_input(
+                                        ui,
+                                        &mut draft.new_suite_slug,
+                                        if suites.is_empty() { 352.0 } else { 246.0 },
+                                        "sql-refacto",
+                                    );
+                                    if !suites.is_empty()
+                                        && ui
+                                            .add(
+                                                theme::ghost_button("Existing")
+                                                    .min_size(Vec2::new(0.0, CONTROL_H)),
+                                            )
+                                            .clicked()
+                                    {
+                                        draft.creating_new_suite = false;
+                                    }
+                                } else {
+                                    let selected_label = suites
+                                        .iter()
+                                        .find(|(s, _)| s == &draft.suite_slug)
+                                        .map(|(s, n)| format!("{s} ({})", trf("{} task(s)", &[n])))
+                                        .unwrap_or_else(|| draft.suite_slug.clone());
+                                    ComboBox::from_id_salt("bench_modal_suite")
+                                        .icon(combo_chevron)
+                                        .width(248.0)
+                                        .selected_text(selected_label)
+                                        .show_ui(ui, |ui| {
+                                            for (s, n) in &suites {
+                                                ui.selectable_value(
+                                                    &mut draft.suite_slug,
+                                                    s.clone(),
+                                                    format!("{s} ({})", trf("{} task(s)", &[n])),
+                                                );
+                                            }
+                                        });
+                                    if !draft.editing_existing
+                                        && ui
+                                            .add(
+                                                icon_button("plus", "New", false)
+                                                    .min_size(Vec2::new(0.0, CONTROL_H)),
+                                            )
+                                            .clicked()
+                                    {
+                                        draft.creating_new_suite = true;
+                                    }
+                                }
+                            });
+                        });
+                    },
+                );
+
+                ui.allocate_ui_with_layout(
+                    Vec2::new(204.0, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        labeled(ui, "Task ID (slug)", |ui| {
+                            ui.add_enabled_ui(!draft.editing_existing, |ui| {
+                                styled_input(ui, &mut draft.slug, 200.0, "billing-repo");
+                            });
+                        });
+                    },
+                );
+            });
+
+            // Starting repo ref
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr("Starting commit (startingRepoRefs)"))
+                            .size(11.5)
+                            .color(theme::text_secondary()),
+                    );
+                    if draft.source_run.is_some() && !draft.starting_repo_ref.is_empty() {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(tr("Captured from run"))
+                                    .size(11.0)
+                                    .color(theme::teal()),
+                            );
+                        });
+                    }
+                });
+                ui.add(
+                    TextEdit::singleline(&mut draft.starting_repo_ref)
+                        .font(FontId::monospace(12.0))
+                        .hint_text("github.com:owner/repo@<40-hex-sha>")
+                        .desired_width(ui.available_width())
+                        .min_size(Vec2::new(ui.available_width(), CONTROL_H))
+                        .margin(Margin::symmetric(10, 6)),
+                );
+            });
+
+            // Prompt
+            labeled(ui, "Task prompt", |ui| {
+                ui.add(
+                    TextEdit::multiline(&mut draft.prompt)
+                        .desired_rows(3)
+                        .desired_width(ui.available_width())
+                        .hint_text(tr("Describe the coding task to replay..."))
+                        .margin(Margin::same(8)),
+                );
+            });
+
+            // Success criteria
+            labeled(ui, "Success criteria (successCriteria)", |ui| {
+                ui.add(
+                    TextEdit::multiline(&mut draft.success_criteria)
+                        .desired_rows(3)
+                        .desired_width(ui.available_width())
+                        .hint_text(tr(
+                            "What scorers check to grade whether the task succeeded...",
+                        ))
+                        .margin(Margin::same(8)),
+                );
+            });
+
+            divider(ui);
+            let suite_preview = if draft.creating_new_suite {
+                runner::slugify_branch(&draft.new_suite_slug)
+            } else {
+                draft.suite_slug.clone()
+            };
+            let task_preview = runner::slugify_branch(&draft.slug);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "benchmarks/{}/tasks/{}.yaml",
+                        if suite_preview.is_empty() {
+                            "..."
+                        } else {
+                            &suite_preview
+                        },
+                        if task_preview.is_empty() {
+                            "..."
+                        } else {
+                            &task_preview
+                        }
+                    ))
+                    .font(FontId::monospace(11.0))
+                    .color(theme::text_muted()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let can = !draft.slug.trim().is_empty()
+                        && !draft.prompt.trim().is_empty()
+                        && !draft.success_criteria.trim().is_empty()
+                        && (!suite_preview.is_empty());
+                    if ui
+                        .add_enabled(can, icon_button("flag", "Save task", true))
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                    if ui.add(theme::ghost_button("Cancel")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+
+    app.bench_task_modal = Some(draft);
+    if save {
+        app.save_bench_task();
+    } else if close || resp.should_close() {
+        app.bench_task_modal = None;
+    }
 }
 
 // Improve
@@ -9377,276 +11833,2301 @@ fn tree_name_input(
     }
 }
 
+const VERSIONING_LEFT_W: f32 = 304.0;
+
+fn run_for_branch<'a>(
+    app: &'a LocalFactoryApp,
+    factory_name: &str,
+    branch: &str,
+) -> Option<&'a RunRecord> {
+    app.runs
+        .iter()
+        .find(|r| r.factory_name == factory_name && r.branch.as_deref() == Some(branch))
+}
+
+fn linked_pr_for_issue(
+    prs: &[github::PullRequest],
+    issue_num: i64,
+) -> Option<&github::PullRequest> {
+    if issue_num <= 0 {
+        return None;
+    }
+    let hash_pat = format!("#{issue_num}");
+    let slash_pat = format!("/{issue_num}-");
+    let dash_pat = format!("-{issue_num}-");
+    prs.iter().find(|pr| {
+        pr.body.contains(&hash_pat)
+            || pr.title.contains(&hash_pat)
+            || pr.head.contains(&slash_pat)
+            || pr.head.contains(&dash_pat)
+    })
+}
+
 fn render_github_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
-    let factory_name = app.active_factory_record().map(|f| f.name.clone());
-    let repo_names: Vec<String> = factory_name
-        .as_deref()
-        .and_then(|n| app.get_loaded_factory(n))
-        .map(|f| f.repo_names().into_iter().map(str::to_string).collect())
-        .unwrap_or_default();
-    let selected_repo: Option<String> = factory_name.as_ref().and_then(|n| {
-        let picked = app.github_repo.get(n).cloned();
+    let embedded = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(Id::unique(EMBEDDED)))
+        .unwrap_or(false);
+
+    let Some(factory_name) = app.active_factory_record().map(|f| f.name.clone()) else {
+        padded(ui, |ui| {
+            empty_state(
+                ui,
+                "No project",
+                "Register a project to manage Git branches, issues and pull/merge requests.",
+            );
+        });
+        return;
+    };
+    let Some(factory) = app.load_factory_on_demand(&factory_name).cloned() else {
+        padded(ui, |ui| {
+            empty_state(
+                ui,
+                "Project not loaded",
+                &trf("Could not load '{}'.", &[&factory_name]),
+            );
+        });
+        return;
+    };
+
+    let repo_names: Vec<String> = factory
+        .repo_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let selected_repo: Option<String> = {
+        let picked = app.github_repo.get(&factory_name).cloned();
         match picked {
             Some(r) if repo_names.is_empty() || repo_names.contains(&r) => Some(r),
             _ => repo_names.first().cloned(),
         }
+    };
+    let key = LocalFactoryApp::github_key(&factory_name, selected_repo.as_deref());
+    let loading = app.github_loading.contains(&key);
+    let stale = app
+        .github_fetched
+        .get(&key)
+        .is_none_or(|t| t.elapsed() > GITHUB_REFRESH);
+    if stale && !loading {
+        app.refresh_github(&factory_name, selected_repo.as_deref());
+    }
+
+    let snap = match app.github.get(&key) {
+        Some(Ok(s)) => Some(s.clone()),
+        Some(Err(e)) => {
+            padded(ui, |ui| {
+                empty_state(ui, "Repository unavailable", e);
+            });
+            return;
+        }
+        None => None,
+    };
+
+    if embedded {
+        let Some(snap) = snap else {
+            ui.label(theme::caption(&trf("Loading{}", &[&"..."])));
+            return;
+        };
+        versioning_right_column(
+            ui,
+            app,
+            &factory,
+            selected_repo.as_deref(),
+            &snap,
+            loading,
+            true,
+        );
+        return;
+    }
+
+    let full = ui.available_rect_before_wrap();
+    ui.allocate_rect(full, Sense::hover());
+    let left_w = VERSIONING_LEFT_W.min((full.width() * 0.34).max(240.0));
+    let left = Rect::from_min_size(full.min, Vec2::new(left_w, full.height()));
+    let right = Rect::from_min_max(Pos2::new(left.right(), full.top()), full.max);
+    ui.painter().vline(
+        left.right() - 0.5,
+        full.y_range(),
+        Stroke::new(1.0_f32, theme::border_subtle()),
+    );
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+        versioning_left_column(
+            ui,
+            app,
+            &factory,
+            &repo_names,
+            selected_repo.as_deref(),
+            snap.as_ref(),
+        );
     });
-    let cache_key = factory_name
-        .as_deref()
-        .map(|n| LocalFactoryApp::github_key(n, selected_repo.as_deref()));
-    let loading = cache_key
-        .as_ref()
-        .is_some_and(|k| app.github_loading.contains(k));
-    let forge = cache_key
-        .as_ref()
-        .and_then(|k| app.github.get(k))
-        .and_then(|r| r.as_ref().ok())
-        .map(|snap| snap.forge)
-        .unwrap_or(github::Forge::GitHub);
-    let mut refresh = false;
-    ui.horizontal(|ui| {
-        match forge {
-            github::Forge::GitHub => page_title(
+    ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+        if let Some(snap) = &snap {
+            versioning_right_column(
                 ui,
-                "Versioning",
-                &format!("{} · GitHub", tr("Pull requests and branch health")),
-            ),
-            github::Forge::GitLab => page_title(
-                ui,
-                "Versioning",
-                &format!("{} · GitLab", tr("Merge requests and pipelines")),
-            ),
+                app,
+                &factory,
+                selected_repo.as_deref(),
+                snap,
+                loading,
+                false,
+            );
+        } else {
+            padded(ui, |ui| {
+                ui.label(theme::caption(&trf("Loading{}", &[&"..."])));
+            });
+        }
+    });
+}
+
+fn versioning_left_column(
+    ui: &mut Ui,
+    app: &mut LocalFactoryApp,
+    factory: &Factory,
+    repo_names: &[String],
+    selected_repo: Option<&str>,
+    snap: Option<&github::Snapshot>,
+) {
+    let mut open_forge = false;
+    column_header(ui, |ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+        avatar(ui.painter(), rect.center(), 10.0, &factory.name);
+        let all: Vec<String> = app.factories.iter().map(|f| f.name.clone()).collect();
+        let mut pick: Option<String> = None;
+        let trigger = ui
+            .add(
+                egui::Button::new((
+                    RichText::new(&factory.name)
+                        .font(theme::semibold(13.0))
+                        .color(theme::text_primary()),
+                    icon_image("chevron-down", 14.0, theme::text_muted()),
+                ))
+                .frame(false)
+                .min_size(Vec2::new(0.0, 26.0)),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        egui::Popup::menu(&trigger).show(|ui| {
+            for n in &all {
+                if ui.selectable_label(*n == factory.name, n).clicked() {
+                    pick = Some(n.clone());
+                }
+            }
+        });
+        if let Some(n) = pick {
+            select_project(app, &n);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let label = if loading {
+            if ui
+                .add(icon_button("settings", "Forge", false).min_size(Vec2::new(0.0, 26.0)))
+                .on_hover_text(tr("Configure GitHub or GitLab connection"))
+                .clicked()
+            {
+                open_forge = true;
+            }
+        });
+    });
+
+    let web_url = snap.map(|s| s.web_url.clone()).unwrap_or_default();
+    let is_gitlab = snap.is_some_and(|s| s.forge == github::Forge::GitLab);
+    let footer_h = if !web_url.is_empty() { 54.0 } else { 0.0 };
+    let body = Rect::from_min_max(
+        ui.cursor().min,
+        Pos2::new(ui.max_rect().right(), ui.max_rect().bottom() - footer_h),
+    );
+    let mut track_branch_req: Option<String> = None;
+    let mut goto_branches = false;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+        ScrollArea::vertical()
+            .id_salt("versioning_left_scroll")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(14, 14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 10.0;
+
+                        // Multi-repo selector when factory has >1 repo
+                        if repo_names.len() > 1 {
+                            section_label(ui, "Repository");
+                            let cur = selected_repo.unwrap_or(&repo_names[0]).to_string();
+                            let mut next = cur.clone();
+                            ComboBox::from_id_salt("ver_repo_pick")
+                                .icon(combo_chevron)
+                                .width(ui.available_width())
+                                .selected_text(&cur)
+                                .show_ui(ui, |ui| {
+                                    for r in repo_names {
+                                        ui.selectable_value(&mut next, r.clone(), r);
+                                    }
+                                });
+                            if next != cur {
+                                app.github_repo.insert(factory.name.clone(), next);
+                            }
+                        }
+
+                        // Forge connection card
+                        section_label(ui, "Forge connection");
+                        if let Some(s) = snap {
+                            let connected = s.remote.is_ok();
+                            let border_col = if connected {
+                                theme::border_control()
+                            } else {
+                                theme::amber()
+                            };
+                            let forge_label = if is_gitlab { "GitLab" } else { "GitHub" };
+                            let resp = Frame::new()
+                                .fill(theme::bg_elevated())
+                                .stroke(Stroke::new(1.0_f32, border_col))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                .inner_margin(Margin::same(11))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing.y = 5.0;
+                                    ui.horizontal(|ui| {
+                                        icon(ui, "git-branch", 13.0, theme::text_primary());
+                                        let repo_lbl = if s.repo.is_empty() {
+                                            tr("(no origin)").to_string()
+                                        } else {
+                                            truncate(&s.repo, 22)
+                                        };
+                                        ui.label(
+                                            RichText::new(repo_lbl)
+                                                .font(theme::semibold(12.5))
+                                                .color(theme::text_primary()),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                Frame::new()
+                                                    .fill(theme::bg_card())
+                                                    .stroke(Stroke::new(1.0_f32, theme::border()))
+                                                    .corner_radius(CornerRadius::same(
+                                                        theme::RADIUS_CONTROL,
+                                                    ))
+                                                    .inner_margin(Margin::symmetric(6, 1))
+                                                    .show(ui, |ui| {
+                                                        ui.label(
+                                                            RichText::new(forge_label)
+                                                                .font(FontId::monospace(10.0))
+                                                                .color(if connected {
+                                                                    theme::teal()
+                                                                } else {
+                                                                    theme::amber()
+                                                                }),
+                                                        );
+                                                    });
+                                            },
+                                        );
+                                    });
+                                    if !s.host.is_empty() {
+                                        ui.label(
+                                            RichText::new(&s.host)
+                                                .font(FontId::monospace(11.0))
+                                                .color(theme::text_muted()),
+                                        );
+                                    }
+                                    ui.horizontal(|ui| {
+                                        match &s.remote {
+                                            Ok(rem) => {
+                                                let (dr, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(8.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().circle_filled(
+                                                    dr.center(),
+                                                    3.0,
+                                                    theme::status_done(),
+                                                );
+                                                let auth = match rem.auth_method {
+                                                    github::AuthMethod::ApiToken => tr("API Token"),
+                                                    github::AuthMethod::Cli => {
+                                                        if is_gitlab {
+                                                            "glab"
+                                                        } else {
+                                                            "gh"
+                                                        }
+                                                    }
+                                                };
+                                                let who = if rem.username.is_empty() {
+                                                    auth.to_string()
+                                                } else {
+                                                    format!("@{} · {auth}", rem.username)
+                                                };
+                                                ui.label(
+                                                    RichText::new(truncate(&who, 22))
+                                                        .size(11.0)
+                                                        .color(theme::status_done()),
+                                                );
+                                            }
+                                            Err(_) => {
+                                                let (dr, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(8.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().circle_filled(
+                                                    dr.center(),
+                                                    3.0,
+                                                    theme::amber(),
+                                                );
+                                                ui.label(
+                                                    RichText::new(tr("Not connected"))
+                                                        .size(11.0)
+                                                        .color(theme::amber()),
+                                                );
+                                            }
+                                        }
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(tr("Configure"))
+                                                        .size(10.5)
+                                                        .color(if connected {
+                                                            theme::text_secondary()
+                                                        } else {
+                                                            theme::text_primary()
+                                                        }),
+                                                );
+                                            },
+                                        );
+                                    });
+                                })
+                                .response
+                                .interact(Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.clicked() {
+                                open_forge = true;
+                            }
+                        }
+
+                        // Tracked branches (remote)
+                        if let Some(s) = snap {
+                            if let Ok(rem) = &s.remote {
+                                divider(ui);
+                                ui.horizontal(|ui| {
+                                    section_label(
+                                        ui,
+                                        &trf("Tracked branches ({})", &[&rem.branches.len()]),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let trig = ui.add(
+                                            icon_button("plus", "Track", false)
+                                                .min_size(Vec2::new(0.0, 24.0)),
+                                        );
+                                        egui::Popup::menu(&trig).show(|ui| {
+                                            ui.set_min_width(200.0);
+                                            ui.label(theme::muted("Branch name to track"));
+                                            ui.add_space(4.0);
+                                            let ed = ui.add(
+                                                TextEdit::singleline(&mut app.track_branch_input)
+                                                    .hint_text("staging")
+                                                    .desired_width(190.0),
+                                            );
+                                            ui.add_space(6.0);
+                                            let enter = ed.lost_focus()
+                                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                            if (enter
+                                                || ui
+                                                    .add(
+                                                        theme::primary_button("Track")
+                                                            .min_size(Vec2::new(190.0, 28.0)),
+                                                    )
+                                                    .clicked())
+                                                && !app.track_branch_input.trim().is_empty()
+                                            {
+                                                track_branch_req =
+                                                    Some(app.track_branch_input.trim().to_string());
+                                                ui.close();
+                                            }
+                                        });
+                                    });
+                                });
+
+                                for b in &rem.branches {
+                                    let state =
+                                        b.ci.as_ref().map(|r| r.state.as_str()).unwrap_or("");
+                                    let col = if b.commit.is_none() {
+                                        theme::status_idle()
+                                    } else {
+                                        ci_color(state)
+                                    };
+                                    Frame::new()
+                                        .fill(theme::bg_card())
+                                        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                        .inner_margin(Margin::symmetric(10, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.spacing_mut().item_spacing.y = 3.0;
+                                            ui.horizontal(|ui| {
+                                                let (dr, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(8.0),
+                                                    Sense::hover(),
+                                                );
+                                                fx::status_dot(
+                                                    ui.ctx(),
+                                                    ui.painter(),
+                                                    dr.center(),
+                                                    col,
+                                                    matches!(state, "in_progress" | "queued"),
+                                                );
+                                                ui.label(
+                                                    RichText::new(truncate(&b.name, 20))
+                                                        .font(FontId::monospace(12.0))
+                                                        .color(theme::text_primary()),
+                                                );
+                                                if let Some(c) = &b.commit {
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            if ui
+                                                                .link(
+                                                                    RichText::new(&c.sha)
+                                                                        .font(FontId::monospace(
+                                                                            10.5,
+                                                                        ))
+                                                                        .color(theme::text_muted()),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                open_url(&c.url);
+                                                            }
+                                                        },
+                                                    );
+                                                }
+                                            });
+                                            if let Some(c) = &b.commit {
+                                                ui.label(
+                                                    RichText::new(truncate(&c.message, 40))
+                                                        .size(11.0)
+                                                        .color(theme::text_secondary()),
+                                                );
+                                            }
+                                            if let Some(ci) = &b.ci {
+                                                let lbl =
+                                                    format!("{} · {}", ci.workflow, tr(&ci.state));
+                                                if ui
+                                                    .link(
+                                                        RichText::new(truncate(&lbl, 38))
+                                                            .size(10.5)
+                                                            .color(ci_color(&ci.state)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    open_url(&ci.url);
+                                                }
+                                            }
+                                        });
+                                }
+                            }
+
+                            // Local branches & worktrees summary
+                            divider(ui);
+                            let non_default: Vec<&github::LocalBranch> = s
+                                .local
+                                .branches
+                                .iter()
+                                .filter(|b| b.name != s.local.default_branch)
+                                .collect();
+                            section_label(
+                                ui,
+                                &trf("Local & worktrees ({})", &[&non_default.len()]),
+                            );
+                            if non_default.is_empty() {
+                                ui.label(theme::muted("No local feature branch."));
+                            } else {
+                                for b in non_default.iter().take(6) {
+                                    let linked_run = run_for_branch(app, &factory.name, &b.name);
+                                    let resp = Frame::new()
+                                        .fill(theme::bg_card())
+                                        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                        .inner_margin(Margin::symmetric(9, 6))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                                    ui.label(
+                                                        RichText::new(truncate(&b.name, 24))
+                                                            .font(FontId::monospace(11.5))
+                                                            .color(theme::text_primary()),
+                                                    );
+                                                    let sub = match (&b.worktree, linked_run) {
+                                                        (Some(_), Some(r)) => format!(
+                                                            "worktree · #{}",
+                                                            short_id(&r.id)
+                                                        ),
+                                                        (Some(_), None) => "worktree".to_string(),
+                                                        (None, _) if !b.has_upstream => {
+                                                            tr("local · unpushed").to_string()
+                                                        }
+                                                        _ => tr("pushed").to_string(),
+                                                    };
+                                                    ui.label(RichText::new(sub).size(10.5).color(
+                                                        if b.worktree.is_some() {
+                                                            theme::teal()
+                                                        } else {
+                                                            theme::text_muted()
+                                                        },
+                                                    ));
+                                                });
+                                                if b.ahead > 0 {
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "↑{}",
+                                                                    b.ahead
+                                                                ))
+                                                                .font(FontId::monospace(11.0))
+                                                                .color(if !b.has_upstream {
+                                                                    theme::amber()
+                                                                } else {
+                                                                    theme::text_secondary()
+                                                                }),
+                                                            );
+                                                        },
+                                                    );
+                                                }
+                                            });
+                                        })
+                                        .response
+                                        .interact(Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if resp.clicked() {
+                                        goto_branches = true;
+                                    }
+                                }
+                            }
+                        }
+                    });
+            });
+    });
+
+    if open_forge {
+        app.open_forge_connect(&factory.name, selected_repo, snap);
+    }
+    if let Some(branch) = track_branch_req {
+        app.add_tracked_branch_for(&factory.name, &branch);
+    }
+    if goto_branches {
+        app.versioning_tab = VersioningTab::Branches;
+    }
+
+    if !web_url.is_empty() {
+        let footer = Rect::from_min_max(
+            Pos2::new(ui.max_rect().left(), ui.max_rect().bottom() - footer_h),
+            ui.max_rect().max,
+        );
+        ui.painter().hline(
+            footer.x_range(),
+            footer.top() + 0.5,
+            Stroke::new(1.0_f32, theme::border_subtle()),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(footer.shrink2(Vec2::new(14.0, 10.0))),
+            |ui| {
+                let lbl = if is_gitlab {
+                    tr("Open on GitLab")
+                } else {
+                    tr("Open on GitHub")
+                };
+                let resp = Frame::new()
+                    .fill(theme::bg_card())
+                    .stroke(Stroke::new(1.0_f32, theme::border()))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if is_gitlab {
+                                icon(ui, "git-compare", 13.0, theme::text_muted());
+                            } else {
+                                logo(ui, "github", 13.0);
+                            }
+                            ui.label(RichText::new(lbl).size(11.5).color(theme::text_secondary()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                icon(ui, "arrow-up-right", 13.0, theme::text_muted());
+                            });
+                        });
+                    })
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.clicked() {
+                    open_url(&web_url);
+                }
+            },
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn versioning_right_column(
+    ui: &mut Ui,
+    app: &mut LocalFactoryApp,
+    factory: &Factory,
+    selected_repo: Option<&str>,
+    snap: &github::Snapshot,
+    loading: bool,
+    embedded: bool,
+) {
+    let gitlab = snap.forge == github::Forge::GitLab;
+    let remote = snap.remote.as_ref().ok();
+    let issue_count = remote.map(|r| r.issues.len()).unwrap_or(0);
+    let pr_count = remote.map(|r| r.prs.len()).unwrap_or(0);
+    let local_branch_count = snap
+        .local
+        .branches
+        .iter()
+        .filter(|b| b.name != snap.local.default_branch)
+        .count();
+
+    let mut refresh = false;
+    let mut open_forge = false;
+    let mut open_new_pr: Option<(Option<String>, bool)> = None;
+    let mut open_new_issue = false;
+    let mut push_req: Option<String> = None;
+    let mut cleanup_wt_req: Option<PathBuf> = None;
+    let mut run_from_issue_req: Option<github::Issue> = None;
+    let mut fix_pr_req: Option<github::PullRequest> = None;
+    let mut open_run_req: Option<String> = None;
+
+    let draw_header_contents = |ui: &mut Ui,
+                                tab: &mut VersioningTab,
+                                refresh: &mut bool,
+                                open_forge: &mut bool,
+                                open_new_pr: &mut Option<(Option<String>, bool)>,
+                                open_new_issue: &mut bool| {
+        let issues_lbl = if remote.is_some() {
+            trf("Issues ({})", &[&issue_count])
+        } else {
+            tr("Issues").to_string()
+        };
+        let prs_lbl = match (gitlab, remote.is_some()) {
+            (true, true) => trf("Merge requests ({})", &[&pr_count]),
+            (true, false) => tr("Merge requests").to_string(),
+            (false, true) => trf("Pull requests ({})", &[&pr_count]),
+            (false, false) => tr("Pull requests").to_string(),
+        };
+        let branches_lbl = trf("Branches ({})", &[&local_branch_count]);
+
+        let active_idx = match *tab {
+            VersioningTab::Issues => 0,
+            VersioningTab::PullRequests => 1,
+            VersioningTab::Branches => 2,
+        };
+        let labels = [issues_lbl.as_str(), prs_lbl.as_str(), branches_lbl.as_str()];
+        if let Some(i) = segment_n(ui, &labels, active_idx) {
+            *tab = match i {
+                0 => VersioningTab::Issues,
+                1 => VersioningTab::PullRequests,
+                _ => VersioningTab::Branches,
+            };
+        }
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if remote.is_none() {
+                let lbl = if gitlab {
+                    "Configure GitLab"
+                } else {
+                    "Configure GitHub"
+                };
+                if ui
+                    .add(icon_button("settings", lbl, true).min_size(Vec2::new(0.0, 30.0)))
+                    .clicked()
+                {
+                    *open_forge = true;
+                }
+            } else {
+                match *tab {
+                    VersioningTab::Issues => {
+                        if ui
+                            .add(
+                                icon_button("plus", "New issue", true)
+                                    .min_size(Vec2::new(0.0, 30.0)),
+                            )
+                            .clicked()
+                        {
+                            *open_new_issue = true;
+                        }
+                    }
+                    VersioningTab::PullRequests | VersioningTab::Branches => {
+                        let lbl = if gitlab { "New MR" } else { "New PR" };
+                        if ui
+                            .add(
+                                icon_button("git-branch", lbl, true).min_size(Vec2::new(0.0, 30.0)),
+                            )
+                            .clicked()
+                        {
+                            *open_new_pr = Some((None, false));
+                        }
+                    }
+                }
+            }
+
+            let ref_lbl = if loading {
                 trf(
                     "Loading{}",
                     &[&".".repeat(1 + (fx::time(ui.ctx()) * 3.0) as usize % 3)],
                 )
             } else {
-                format!("↻  {}", tr("Refresh"))
+                tr("Refresh").to_string()
             };
             if ui
                 .add_enabled(
-                    !loading && factory_name.is_some(),
-                    theme::ghost_button(&label),
+                    !loading,
+                    icon_button("refresh-cw", &ref_lbl, false).min_size(Vec2::new(0.0, 30.0)),
                 )
                 .clicked()
             {
-                refresh = true;
+                *refresh = true;
             }
         });
+    };
+
+    if embedded {
+        ui.horizontal(|ui| {
+            draw_header_contents(
+                ui,
+                &mut app.versioning_tab,
+                &mut refresh,
+                &mut open_forge,
+                &mut open_new_pr,
+                &mut open_new_issue,
+            );
+        });
+        ui.add_space(10.0);
+    } else {
+        column_header(ui, |ui| {
+            draw_header_contents(
+                ui,
+                &mut app.versioning_tab,
+                &mut refresh,
+                &mut open_forge,
+                &mut open_new_pr,
+                &mut open_new_issue,
+            );
+        });
+    }
+
+    let body_margin = if embedded {
+        Margin::ZERO
+    } else {
+        Margin::symmetric(20, 16)
+    };
+    let body_rect = if embedded {
+        ui.available_rect_before_wrap()
+    } else {
+        Rect::from_min_max(ui.cursor().min, ui.max_rect().max)
+    };
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+        ScrollArea::vertical()
+            .id_salt("versioning_right_scroll")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                Frame::new().inner_margin(body_margin).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 14.0;
+
+                    // Non-blocking Forge diagnostic banner when remote fails
+                    if let Err(err_msg) = &snap.remote {
+                        let forge_name = if gitlab { "GitLab" } else { "GitHub" };
+                        Frame::new()
+                            .fill(theme::bg_card())
+                            .stroke(Stroke::new(1.0_f32, theme::amber()))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                            .inner_margin(Margin::same(14))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 4.0;
+                                        ui.horizontal(|ui| {
+                                            let (dr, _) = ui.allocate_exact_size(
+                                                Vec2::splat(8.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().circle_filled(
+                                                dr.center(),
+                                                4.0,
+                                                theme::amber(),
+                                            );
+                                            ui.label(
+                                                RichText::new(trf(
+                                                    "{} ({}) not connected",
+                                                    &[&forge_name, &snap.host],
+                                                ))
+                                                .font(theme::semibold(13.0))
+                                                .color(theme::amber()),
+                                            );
+                                        });
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(truncate(err_msg, 180))
+                                                    .size(11.5)
+                                                    .color(theme::text_secondary()),
+                                            )
+                                            .wrap(),
+                                        );
+                                        ui.label(theme::muted(
+                                            "Add a Personal Access Token (or authenticate the CLI) to load issues, MRs/PRs and pipelines. Local Git remains available.",
+                                        ));
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui
+                                            .add(
+                                                theme::tinted_button("Configure", theme::amber())
+                                                    .min_size(Vec2::new(0.0, 30.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            open_forge = true;
+                                        }
+                                    });
+                                });
+                            });
+                    }
+
+                    match app.versioning_tab {
+                        VersioningTab::Issues => {
+                            versioning_issues_tab(
+                                ui,
+                                snap,
+                                gitlab,
+                                &mut open_new_issue,
+                                &mut run_from_issue_req,
+                                &mut open_forge,
+                            );
+                        }
+                        VersioningTab::PullRequests => {
+                            versioning_prs_tab(
+                                ui,
+                                app,
+                                &factory.name,
+                                snap,
+                                gitlab,
+                                &mut open_run_req,
+                                &mut fix_pr_req,
+                                &mut push_req,
+                                &mut open_new_pr,
+                                &mut open_forge,
+                            );
+                        }
+                        VersioningTab::Branches => {
+                            versioning_branches_tab(
+                                ui,
+                                app,
+                                &factory.name,
+                                snap,
+                                gitlab,
+                                &mut push_req,
+                                &mut open_new_pr,
+                                &mut open_run_req,
+                                &mut cleanup_wt_req,
+                            );
+                        }
+                    }
+                });
+            });
     });
-    let Some(name) = factory_name else {
-        empty_state(
-            ui,
-            "No factory",
-            "Register a factory, then launch a run to see it here.",
+
+    if refresh {
+        app.refresh_github(&factory.name, selected_repo);
+    }
+    if open_forge {
+        app.open_forge_connect(&factory.name, selected_repo, Some(snap));
+    }
+    if let Some((branch, push_first)) = open_new_pr {
+        app.open_new_pr_modal(
+            &factory.name,
+            selected_repo,
+            snap,
+            branch.as_deref(),
+            push_first,
         );
+    }
+    if open_new_issue {
+        app.open_new_issue_modal(&factory.name, selected_repo, snap);
+    }
+    if let Some(branch) = push_req {
+        app.push_local_branch(
+            factory.name.clone(),
+            selected_repo.map(str::to_string),
+            snap.local.repo_dir.clone(),
+            branch,
+        );
+    }
+    if let Some(wt) = cleanup_wt_req {
+        app.cleanup_local_worktree(
+            factory.name.clone(),
+            selected_repo.map(str::to_string),
+            snap.local.repo_dir.clone(),
+            wt,
+        );
+    }
+    if let Some(issue) = run_from_issue_req {
+        app.open_new_run_from_issue(&factory.name, selected_repo, &issue);
+    }
+    if let Some(pr) = fix_pr_req {
+        app.open_new_run_for_pr_fix(&factory.name, selected_repo, &pr);
+    }
+    if let Some(rid) = open_run_req {
+        open_run_hub(app, &rid);
+    }
+}
+
+fn versioning_issues_tab(
+    ui: &mut Ui,
+    snap: &github::Snapshot,
+    gitlab: bool,
+    open_new_issue: &mut bool,
+    run_from_issue_req: &mut Option<github::Issue>,
+    open_forge: &mut bool,
+) {
+    let Ok(rem) = &snap.remote else {
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(tr("Connect your forge to browse and create issues"))
+                        .font(theme::semibold(14.0)),
+                );
+                ui.add_space(8.0);
+                if ui.add(theme::primary_button("Configure")).clicked() {
+                    *open_forge = true;
+                }
+                ui.add_space(10.0);
+            });
+        });
         return;
     };
-    if app.factories.len() > 1 {
-        ui.horizontal_wrapped(|ui| {
-            let names: Vec<String> = app.factories.iter().map(|f| f.name.clone()).collect();
-            for n in names {
-                if chip(ui, Some(&n), &n, n == name) {
-                    app.selected_factory_name = Some(n);
-                }
-            }
-        });
-        ui.add_space(8.0);
-    }
-    if repo_names.len() > 1 {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(theme::muted("Repository"));
-            for r in &repo_names {
-                if chip(ui, None, r, selected_repo.as_deref() == Some(r.as_str())) {
-                    app.github_repo.insert(name.clone(), r.clone());
-                }
-            }
-        });
-        ui.add_space(8.0);
-    }
-    let key = cache_key.unwrap_or_else(|| name.clone());
-    let stale = app
-        .github_fetched
-        .get(&key)
-        .is_none_or(|t| t.elapsed() > GITHUB_REFRESH);
-    if refresh || (stale && !loading) {
-        app.refresh_github(&name, selected_repo.as_deref());
-    }
 
-    let snap = match app.github.get(&key) {
-        None => {
-            ui.label(theme::caption(&trf("Loading{}", &[&"..."])));
-            return;
-        }
-        Some(Err(e)) => {
-            empty_state(ui, "Repository host unavailable", e);
-            return;
-        }
-        Some(Ok(snap)) => snap.clone(),
-    };
-    let gitlab = snap.forge == github::Forge::GitLab;
-
-    ScrollArea::vertical()
-        .auto_shrink([false; 2])
+    // Workflow hint strip
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                if gitlab {
-                    ui.add(icon_image("git-compare", 20.0, theme::text_primary()));
+                icon(ui, "sparkles", 14.0, theme::teal());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(tr(
+                            "Launching a run from an issue pre-fills the prompt, branch and auto-creates a PR/MR with Closes #id.",
+                        ))
+                        .size(11.5)
+                        .color(theme::text_secondary()),
+                    )
+                    .wrap(),
+                );
+            });
+        });
+
+    let pr_tag = if gitlab { "MR" } else { "PR" };
+    let pr_prefix = if gitlab { "!" } else { "#" };
+
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            Frame::new()
+                .inner_margin(Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(tr("Open issues"))
+                                .font(theme::semibold(13.5))
+                                .color(theme::text_primary()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{} · {}", rem.repo, rem.host))
+                                    .font(FontId::monospace(11.0))
+                                    .color(theme::text_muted()),
+                            );
+                        });
+                    });
+                });
+
+            if rem.issues.is_empty() {
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0_f32, theme::border_subtle()),
+                );
+                Frame::new().inner_margin(Margin::same(18)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(theme::caption("No open issue."));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(icon_button("plus", "New issue", false)).clicked() {
+                                *open_new_issue = true;
+                            }
+                        });
+                    });
+                });
+                return;
+            }
+
+            for issue in &rem.issues {
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0_f32, theme::border_subtle()),
+                );
+                let linked_pr = linked_pr_for_issue(&rem.prs, issue.number);
+                let is_bug = issue.labels.iter().any(|l| l.eq_ignore_ascii_case("bug"));
+                let dot_col = if linked_pr.is_some() {
+                    theme::teal()
+                } else if is_bug {
+                    theme::rose()
                 } else {
-                    logo(ui, "github", 20.0);
-                }
-                if ui.link(RichText::new(&snap.repo).size(15.0)).clicked() {
-                    let url = if snap.web_url.is_empty() {
-                        format!("https://github.com/{}", snap.repo)
-                    } else {
-                        snap.web_url.clone()
-                    };
-                    open_url(&url);
-                }
-            });
-            ui.add_space(GAP);
+                    theme::status_done()
+                };
 
-            theme::section_card(ui, Some("Branches"), |ui| {
-                for b in &snap.branches {
-                    branch_row(ui, b);
-                    ui.add_space(4.0);
-                    divider(ui);
-                    ui.add_space(4.0);
-                }
-                ui.label(theme::muted(
-                "Track more branches (main, staging...) with x-github.branches in factory.yaml.",
-            ));
-            });
-            ui.add_space(GAP);
+                Frame::new()
+                    .inner_margin(Margin::symmetric(16, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.horizontal_wrapped(|ui| {
+                                    let (dr, _) =
+                                        ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                    ui.painter().circle_filled(dr.center(), 3.5, dot_col);
+                                    ui.label(
+                                        RichText::new(format!("#{}", issue.number))
+                                            .font(FontId::monospace(12.0))
+                                            .color(theme::text_muted()),
+                                    );
+                                    ui.label(
+                                        RichText::new(truncate(&issue.title, 62))
+                                            .font(theme::semibold(13.0))
+                                            .color(theme::text_primary()),
+                                    );
+                                    for lbl in issue.labels.iter().take(3) {
+                                        let col = if lbl.eq_ignore_ascii_case("bug") {
+                                            theme::rose()
+                                        } else if lbl.eq_ignore_ascii_case("feature")
+                                            || lbl.eq_ignore_ascii_case("enhancement")
+                                        {
+                                            theme::teal()
+                                        } else {
+                                            theme::text_secondary()
+                                        };
+                                        Frame::new()
+                                            .fill(theme::bg_elevated())
+                                            .stroke(Stroke::new(1.0_f32, theme::border()))
+                                            .corner_radius(CornerRadius::same(
+                                                theme::RADIUS_CONTROL,
+                                            ))
+                                            .inner_margin(Margin::symmetric(6, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(RichText::new(lbl).size(10.0).color(col));
+                                            });
+                                    }
+                                    if let Some(pr) = linked_pr {
+                                        Frame::new()
+                                            .fill(theme::bg_elevated())
+                                            .stroke(Stroke::new(1.0_f32, theme::teal()))
+                                            .corner_radius(CornerRadius::same(
+                                                theme::RADIUS_CONTROL,
+                                            ))
+                                            .inner_margin(Margin::symmetric(6, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{pr_tag} {pr_prefix}{}",
+                                                        pr.number
+                                                    ))
+                                                    .font(FontId::monospace(10.0))
+                                                    .color(theme::teal()),
+                                                );
+                                            });
+                                    }
+                                });
 
-            let (title, none) = if gitlab {
-                ("Open merge requests", "No open merge request.")
-            } else {
-                ("Open pull requests", "No open pull request.")
-            };
-            theme::section_card(ui, Some(title), |ui| {
-                if snap.prs.is_empty() {
-                    ui.label(theme::caption(none));
-                }
-                for pr in &snap.prs {
-                    pr_row(ui, pr, if gitlab { "!" } else { "#" });
-                    ui.add_space(4.0);
-                    divider(ui);
-                    ui.add_space(4.0);
-                }
-            });
+                                let mut sub = Vec::new();
+                                if !issue.author.is_empty() {
+                                    sub.push(format!("@{}", issue.author));
+                                }
+                                if !issue.updated_at.is_empty() {
+                                    sub.push(theme::time_ago(&issue.updated_at));
+                                }
+                                if let Some(first) =
+                                    issue.body.lines().find(|l| !l.trim().is_empty())
+                                {
+                                    sub.push(format!("« {} »", truncate(first.trim(), 68)));
+                                }
+                                ui.label(
+                                    RichText::new(sub.join(" · "))
+                                        .size(11.5)
+                                        .color(theme::text_muted()),
+                                );
+                            });
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if !issue.url.is_empty()
+                                    && ui
+                                        .add(
+                                            egui::Button::image(icon_image(
+                                                "arrow-up-right",
+                                                13.0,
+                                                theme::text_secondary(),
+                                            ))
+                                            .fill(theme::bg_card())
+                                            .stroke(Stroke::new(1.0_f32, theme::border()))
+                                            .corner_radius(CornerRadius::same(
+                                                theme::RADIUS_CONTROL,
+                                            ))
+                                            .min_size(Vec2::splat(30.0)),
+                                        )
+                                        .on_hover_text(tr("Open in browser"))
+                                        .clicked()
+                                {
+                                    open_url(&issue.url);
+                                }
+
+                                if let Some(pr) = linked_pr {
+                                    if ui
+                                        .add(
+                                            theme::ghost_button(&format!(
+                                                "{} {pr_tag} {pr_prefix}{}",
+                                                tr("Open"),
+                                                pr.number
+                                            ))
+                                            .min_size(Vec2::new(0.0, 30.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        open_url(&pr.url);
+                                    }
+                                } else {
+                                    let cta = trf("Run + {}", &[&pr_tag]);
+                                    if ui
+                                        .add(
+                                            icon_button("play", &cta, false)
+                                                .min_size(Vec2::new(0.0, 30.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        *run_from_issue_req = Some(issue.clone());
+                                    }
+                                }
+                            });
+                        });
+                    });
+            }
         });
 }
 
-fn branch_row(ui: &mut Ui, b: &github::BranchState) {
-    let state = b.ci.as_ref().map(|r| r.state.as_str()).unwrap_or("");
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-        let color = if b.commit.is_none() {
-            theme::status_idle()
+#[allow(clippy::too_many_arguments)]
+fn versioning_prs_tab(
+    ui: &mut Ui,
+    app: &LocalFactoryApp,
+    factory_name: &str,
+    snap: &github::Snapshot,
+    gitlab: bool,
+    open_run_req: &mut Option<String>,
+    fix_pr_req: &mut Option<github::PullRequest>,
+    push_req: &mut Option<String>,
+    open_new_pr: &mut Option<(Option<String>, bool)>,
+    open_forge: &mut bool,
+) {
+    let local_non_default: Vec<&github::LocalBranch> = snap
+        .local
+        .branches
+        .iter()
+        .filter(|b| b.name != snap.local.default_branch)
+        .collect();
+    let unpushed_branches: Vec<&github::LocalBranch> = local_non_default
+        .iter()
+        .copied()
+        .filter(|b| !b.has_upstream || b.ahead > 0)
+        .collect();
+    let wt_count = local_non_default
+        .iter()
+        .filter(|b| b.worktree.is_some())
+        .count();
+
+    if let Ok(rem) = &snap.remote {
+        let drafts = rem.prs.iter().filter(|p| p.draft).count();
+        let ready = rem.prs.len().saturating_sub(drafts);
+        let failing = rem.prs.iter().filter(|p| p.checks == "failing").count();
+        let pending = rem.prs.iter().filter(|p| p.checks == "pending").count();
+        let passing = rem.prs.iter().filter(|p| p.checks == "passing").count();
+
+        let kpis = [
+            (
+                if gitlab {
+                    "Merge requests"
+                } else {
+                    "Pull requests"
+                },
+                trf("{} open", &[&rem.prs.len()]),
+                theme::text_primary(),
+                trf("{} ready · {} draft", &[&ready, &drafts]),
+            ),
+            (
+                if gitlab { "CI Pipelines" } else { "CI Checks" },
+                if failing > 0 {
+                    trf("{} failing", &[&failing])
+                } else if pending > 0 {
+                    trf("{} running", &[&pending])
+                } else {
+                    trf("{} passing", &[&passing])
+                },
+                if failing > 0 {
+                    theme::rose()
+                } else if pending > 0 {
+                    theme::amber()
+                } else {
+                    theme::status_done()
+                },
+                trf(
+                    "{} passing · {} pending · {} failing",
+                    &[&passing, &pending, &failing],
+                ),
+            ),
+            (
+                "Local Git & worktrees",
+                trf("{} branch(es)", &[&local_non_default.len()]),
+                theme::text_primary(),
+                trf(
+                    "{} worktree(s) · {} unpushed",
+                    &[&wt_count, &unpushed_branches.len()],
+                ),
+            ),
+        ];
+        render_kpi_cards(ui, &kpis);
+
+        let (title, none, prefix) = if gitlab {
+            ("Open merge requests", "No open merge request.", "!")
         } else {
-            ci_color(state)
+            ("Open pull requests", "No open pull request.", "#")
         };
-        fx::status_dot(
-            ui.ctx(),
-            ui.painter(),
-            rect.center(),
-            color,
-            matches!(state, "in_progress" | "queued"),
-        );
-        ui.label(
-            RichText::new(&b.name)
-                .font(FontId::monospace(13.5))
-                .color(theme::text_primary()),
-        );
-        let Some(c) = &b.commit else {
-            ui.label(theme::caption("Branch not found"));
-            return;
+
+        Frame::new()
+            .fill(theme::bg_card())
+            .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+            .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                Frame::new()
+                    .inner_margin(Margin::symmetric(16, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(tr(title))
+                                    .font(theme::semibold(13.5))
+                                    .color(theme::text_primary()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("{} · {}", rem.repo, rem.host))
+                                        .font(FontId::monospace(11.0))
+                                        .color(theme::text_muted()),
+                                );
+                            });
+                        });
+                    });
+
+                if rem.prs.is_empty() {
+                    ui.painter().hline(
+                        ui.max_rect().x_range(),
+                        ui.cursor().top(),
+                        Stroke::new(1.0_f32, theme::border_subtle()),
+                    );
+                    Frame::new().inner_margin(Margin::same(18)).show(ui, |ui| {
+                        ui.label(theme::caption(none));
+                    });
+                } else {
+                    for pr in &rem.prs {
+                        ui.painter().hline(
+                            ui.max_rect().x_range(),
+                            ui.cursor().top(),
+                            Stroke::new(1.0_f32, theme::border_subtle()),
+                        );
+                        let linked_run = run_for_branch(app, factory_name, &pr.head);
+                        let ci_failing = pr.checks == "failing";
+                        Frame::new()
+                            .fill(if ci_failing {
+                                theme::bg_card_hover()
+                            } else {
+                                Color32::TRANSPARENT
+                            })
+                            .inner_margin(Margin::symmetric(16, 12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 4.0;
+                                        ui.horizontal_wrapped(|ui| {
+                                            let (dr, _) = ui.allocate_exact_size(
+                                                Vec2::splat(10.0),
+                                                Sense::hover(),
+                                            );
+                                            fx::status_dot(
+                                                ui.ctx(),
+                                                ui.painter(),
+                                                dr.center(),
+                                                ci_color(pr.checks),
+                                                pr.checks == "pending",
+                                            );
+                                            ui.label(
+                                                RichText::new(format!("{prefix}{}", pr.number))
+                                                    .font(FontId::monospace(12.0))
+                                                    .color(theme::text_muted()),
+                                            );
+                                            ui.label(
+                                                RichText::new(truncate(&pr.title, 58))
+                                                    .font(theme::semibold(13.0))
+                                                    .color(theme::text_primary()),
+                                            );
+                                            if pr.draft {
+                                                theme::badge_pill(
+                                                    ui,
+                                                    "draft",
+                                                    theme::text_muted(),
+                                                    theme::bg_elevated(),
+                                                );
+                                            }
+                                            if !pr.review.is_empty() {
+                                                let col = match pr.review.as_str() {
+                                                    "APPROVED" => theme::emerald(),
+                                                    "CHANGES_REQUESTED" => theme::rose(),
+                                                    _ => theme::amber(),
+                                                };
+                                                theme::badge_pill(
+                                                    ui,
+                                                    &pr.review,
+                                                    col,
+                                                    theme::alpha(col, 28),
+                                                );
+                                            }
+                                            if ci_failing {
+                                                theme::badge_pill(
+                                                    ui,
+                                                    "CI failing",
+                                                    theme::rose(),
+                                                    theme::alpha(theme::rose(), 28),
+                                                );
+                                            }
+                                            if let Some(r) = linked_run {
+                                                Frame::new()
+                                                    .fill(theme::bg_elevated())
+                                                    .stroke(Stroke::new(1.0_f32, theme::border()))
+                                                    .corner_radius(CornerRadius::same(
+                                                        theme::RADIUS_CONTROL,
+                                                    ))
+                                                    .inner_margin(Margin::symmetric(6, 1))
+                                                    .show(ui, |ui| {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "run #{}",
+                                                                short_id(&r.id)
+                                                            ))
+                                                            .font(FontId::monospace(10.0))
+                                                            .color(theme::teal()),
+                                                        );
+                                                    });
+                                            }
+                                        });
+
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.add_space(14.0);
+                                            let branch_flow = if pr.target.is_empty() {
+                                                pr.head.clone()
+                                            } else {
+                                                format!("{} → {}", pr.head, pr.target)
+                                            };
+                                            ui.label(
+                                                RichText::new(truncate(&branch_flow, 40))
+                                                    .font(FontId::monospace(11.5))
+                                                    .color(theme::text_secondary()),
+                                            );
+                                            ui.label(theme::muted(&format!(
+                                                "· @{} · {}",
+                                                pr.author,
+                                                theme::time_ago(&pr.updated_at)
+                                            )));
+                                            if !pr.checks.is_empty() {
+                                                ui.label(
+                                                    RichText::new(format!("· {}", tr(pr.checks)))
+                                                        .size(11.5)
+                                                        .color(ci_color(pr.checks)),
+                                                );
+                                            }
+                                        });
+                                    });
+
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui
+                                            .add(
+                                                icon_button("arrow-up-right", "Open", false)
+                                                    .min_size(Vec2::new(0.0, 30.0)),
+                                            )
+                                            .clicked()
+                                        {
+                                            open_url(&pr.url);
+                                        }
+                                        if (ci_failing || pr.review == "CHANGES_REQUESTED")
+                                            && ui
+                                                .add(
+                                                    theme::tinted_button(
+                                                        "Fix with run",
+                                                        theme::rose(),
+                                                    )
+                                                    .min_size(Vec2::new(0.0, 30.0)),
+                                                )
+                                                .clicked()
+                                        {
+                                            *fix_pr_req = Some(pr.clone());
+                                        }
+                                        if let Some(r) = linked_run {
+                                            if ui
+                                                .add(
+                                                    theme::ghost_button("View run")
+                                                        .min_size(Vec2::new(0.0, 30.0)),
+                                                )
+                                                .clicked()
+                                            {
+                                                *open_run_req = Some(r.id.clone());
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                    }
+                }
+            });
+    } else {
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(tr(
+                        "Connect your forge to view pull/merge requests and CI status",
+                    ))
+                    .font(theme::semibold(14.0)),
+                );
+                ui.add_space(8.0);
+                if ui.add(theme::primary_button("Configure")).clicked() {
+                    *open_forge = true;
+                }
+                ui.add_space(10.0);
+            });
+        });
+    }
+
+    // Quick callout for unpushed local branches
+    if let Some(first_unpushed) = unpushed_branches.first() {
+        let pr_lbl = if gitlab {
+            "Push & create MR"
+        } else {
+            "Push & create PR"
         };
-        if ui
-            .link(RichText::new(&c.sha).font(FontId::monospace(12.0)))
-            .clicked()
-        {
-            open_url(&c.url);
-        }
-        ui.label(RichText::new(truncate(&c.message, 60)).size(12.5));
-        ui.label(theme::muted(&format!(
-            "{} · {}",
-            c.author,
-            theme::time_ago(&c.date)
-        )));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &b.ci {
-            Some(run) => {
+        Frame::new()
+            .fill(theme::bg_card())
+            .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+            .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+            .inner_margin(Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    icon(ui, "git-branch", 15.0, theme::teal());
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new(trf(
+                                "{} local branch(es) ready to push",
+                                &[&unpushed_branches.len()],
+                            ))
+                            .font(theme::semibold(12.5))
+                            .color(theme::text_primary()),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · ↑{} unpushed commit(s)",
+                                first_unpushed.name,
+                                first_unpushed.ahead.max(1)
+                            ))
+                            .font(FontId::monospace(11.0))
+                            .color(theme::text_secondary()),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(theme::ghost_button(pr_lbl).min_size(Vec2::new(0.0, 30.0)))
+                            .clicked()
+                        {
+                            *open_new_pr = Some((Some(first_unpushed.name.clone()), true));
+                        }
+                        if ui
+                            .add(theme::ghost_button("Push").min_size(Vec2::new(0.0, 30.0)))
+                            .clicked()
+                        {
+                            *push_req = Some(first_unpushed.name.clone());
+                        }
+                    });
+                });
+            });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn versioning_branches_tab(
+    ui: &mut Ui,
+    app: &LocalFactoryApp,
+    factory_name: &str,
+    snap: &github::Snapshot,
+    gitlab: bool,
+    push_req: &mut Option<String>,
+    open_new_pr: &mut Option<(Option<String>, bool)>,
+    open_run_req: &mut Option<String>,
+    cleanup_wt_req: &mut Option<PathBuf>,
+) {
+    // Local repo status strip
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                icon(ui, "git-branch", 13.0, theme::text_secondary());
+                ui.label(theme::caption("Active branch:"));
+                ui.label(
+                    RichText::new(if snap.local.current_branch.is_empty() {
+                        "-"
+                    } else {
+                        &snap.local.current_branch
+                    })
+                    .font(FontId::monospace(12.0))
+                    .color(theme::text_primary()),
+                );
+                let (st_lbl, st_col) = if snap.local.dirty {
+                    (tr("modified"), theme::amber())
+                } else {
+                    (tr("clean"), theme::status_done())
+                };
+                theme::badge_pill(ui, st_lbl, st_col, theme::alpha(st_col, 28));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !snap.host.is_empty() {
+                        ui.label(
+                            RichText::new(format!("origin · {}/{}", snap.host, snap.repo))
+                                .font(FontId::monospace(11.0))
+                                .color(theme::text_muted()),
+                        );
+                    }
+                });
+            });
+        });
+
+    let branches: Vec<&github::LocalBranch> = snap
+        .local
+        .branches
+        .iter()
+        .filter(|b| b.name != snap.local.default_branch)
+        .collect();
+    let wt_count = branches.iter().filter(|b| b.worktree.is_some()).count();
+    let create_lbl = if gitlab { "Create MR" } else { "Create PR" };
+
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            Frame::new()
+                .inner_margin(Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(tr("Local branches & Factoria worktrees"))
+                                .font(theme::semibold(13.5))
+                                .color(theme::text_primary()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(theme::muted(&trf(
+                                "{} branch(es) · {} worktree(s)",
+                                &[&branches.len(), &wt_count],
+                            )));
+                        });
+                    });
+                });
+
+            if branches.is_empty() {
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0_f32, theme::border_subtle()),
+                );
+                Frame::new().inner_margin(Margin::same(18)).show(ui, |ui| {
+                    ui.label(theme::caption(
+                        "Only the default branch exists locally. Launch a run to create a feature branch.",
+                    ));
+                });
+                return;
+            }
+
+            for b in branches {
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0_f32, theme::border_subtle()),
+                );
+                let linked_run = run_for_branch(app, factory_name, &b.name);
+                let unpushed = !b.has_upstream || b.ahead > 0;
+                let dot_col = if unpushed {
+                    theme::amber()
+                } else if b.worktree.is_some() {
+                    theme::status_done()
+                } else {
+                    theme::status_idle()
+                };
+
+                Frame::new()
+                    .inner_margin(Margin::symmetric(16, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.horizontal_wrapped(|ui| {
+                                    let (dr, _) =
+                                        ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                    ui.painter().circle_filled(dr.center(), 3.5, dot_col);
+                                    ui.label(
+                                        RichText::new(&b.name)
+                                            .font(FontId::monospace(12.5))
+                                            .color(theme::text_primary()),
+                                    );
+                                    if unpushed {
+                                        let lbl = if b.ahead > 0 {
+                                            trf("↑{} unpushed", &[&b.ahead])
+                                        } else {
+                                            tr("local only").to_string()
+                                        };
+                                        theme::badge_pill(
+                                            ui,
+                                            &lbl,
+                                            theme::amber(),
+                                            theme::alpha(theme::amber(), 28),
+                                        );
+                                    } else {
+                                        theme::badge_pill(
+                                            ui,
+                                            "synced",
+                                            theme::status_done(),
+                                            theme::alpha(theme::status_done(), 24),
+                                        );
+                                    }
+                                    if b.worktree.is_some() {
+                                        let wt_lbl = match linked_run {
+                                            Some(r) => format!("worktree · #{}", short_id(&r.id)),
+                                            None => "worktree".to_string(),
+                                        };
+                                        Frame::new()
+                                            .fill(theme::bg_elevated())
+                                            .stroke(Stroke::new(1.0_f32, theme::border()))
+                                            .corner_radius(CornerRadius::same(
+                                                theme::RADIUS_CONTROL,
+                                            ))
+                                            .inner_margin(Margin::symmetric(6, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(wt_lbl)
+                                                        .font(FontId::monospace(10.0))
+                                                        .color(theme::teal()),
+                                                );
+                                            });
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · {} · {}",
+                                        b.sha,
+                                        truncate(&b.message, 58),
+                                        theme::time_ago(&b.date)
+                                    ))
+                                    .size(11.5)
+                                    .color(theme::text_secondary()),
+                                );
+                            });
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if let Some(wt) = &b.worktree {
+                                    let busy = app
+                                        .git_action_busy
+                                        .contains(&format!("wt:{}", wt.display()));
+                                    if ui
+                                        .add_enabled(
+                                            !busy,
+                                            theme::tinted_button("Clean up", theme::rose())
+                                                .min_size(Vec2::new(0.0, 30.0)),
+                                        )
+                                        .on_hover_text(tr("Remove this Factoria worktree"))
+                                        .clicked()
+                                    {
+                                        *cleanup_wt_req = Some(wt.clone());
+                                    }
+                                }
+                                if ui
+                                    .add(
+                                        theme::ghost_button(create_lbl)
+                                            .min_size(Vec2::new(0.0, 30.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    *open_new_pr = Some((Some(b.name.clone()), unpushed));
+                                }
+                                if unpushed {
+                                    let busy = app
+                                        .git_action_busy
+                                        .contains(&format!("push:{}", b.name));
+                                    if ui
+                                        .add_enabled(
+                                            !busy,
+                                            theme::primary_button("Push")
+                                                .min_size(Vec2::new(0.0, 30.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        *push_req = Some(b.name.clone());
+                                    }
+                                }
+                                if let Some(r) = linked_run {
+                                    if ui
+                                        .add(
+                                            theme::ghost_button("View run")
+                                                .min_size(Vec2::new(0.0, 30.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        *open_run_req = Some(r.id.clone());
+                                    }
+                                }
+                            });
+                        });
+                    });
+            }
+        });
+}
+
+fn render_forge_connect_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+    let Some(mut draft) = app.forge_connect_modal.clone() else {
+        return;
+    };
+    let mut test_req = false;
+    let mut save_req = false;
+    let mut close_req = false;
+
+    let resp = egui::Modal::new(Id::unique("forge_connect_modal"))
+        .backdrop_color(Color32::from_black_alpha(170))
+        .frame(modal_frame())
+        .show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.spacing_mut().item_spacing.y = 12.0;
+
+            ui.horizontal(|ui| {
+                icon(ui, "git-branch", 16.0, theme::text_primary());
+                ui.label(
+                    RichText::new(trf("Forge connection · {}", &[&draft.factory_name]))
+                        .font(theme::semibold(17.0))
+                        .color(theme::text_primary()),
+                );
+            });
+            ui.label(theme::caption(
+                "Independent of AI agent profiles — bound to the repository's git host.",
+            ));
+
+            if !draft.origin_url.is_empty() {
+                Frame::new()
+                    .fill(theme::bg_elevated())
+                    .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(format!("origin : {}", draft.origin_url))
+                                .font(FontId::monospace(11.5))
+                                .color(theme::text_secondary()),
+                        );
+                    });
+            }
+
+            // Forge kind + Host
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(188.0, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        labeled(ui, "Forge type", |ui| {
+                            let idx = match draft.kind {
+                                ForgeKind::GitHub => 0,
+                                ForgeKind::GitLab => 1,
+                            };
+                            if let Some(i) = segment(ui, ["GitHub", "GitLab"], idx) {
+                                draft.kind = if i == 0 {
+                                    ForgeKind::GitHub
+                                } else {
+                                    ForgeKind::GitLab
+                                };
+                                draft.test_result = None;
+                            }
+                        });
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(356.0, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        labeled(ui, "Host (domain)", |ui| {
+                            styled_input(ui, &mut draft.host, 352.0, "projects.dunordausud.net");
+                        });
+                    },
+                );
+            });
+
+            // Auth method
+            labeled(ui, "Authentication method", |ui| {
+                let cli_lbl = match draft.kind {
+                    ForgeKind::GitHub => tr("Local CLI (gh)"),
+                    ForgeKind::GitLab => tr("Local CLI (glab)"),
+                };
+                let idx = match draft.auth {
+                    ForgeAuthMode::ApiToken => 0,
+                    ForgeAuthMode::Cli => 1,
+                };
+                if let Some(i) = segment(ui, [tr("Direct API Token (recommended)"), cli_lbl], idx) {
+                    draft.auth = if i == 0 {
+                        ForgeAuthMode::ApiToken
+                    } else {
+                        ForgeAuthMode::Cli
+                    };
+                    draft.test_result = None;
+                }
+            });
+
+            match draft.auth {
+                ForgeAuthMode::ApiToken => {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(tr("Personal Access Token"))
+                                    .size(11.5)
+                                    .color(theme::text_secondary()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let scope_hint = match draft.kind {
+                                    ForgeKind::GitLab => tr("scope: api · saved locally (0600)"),
+                                    ForgeKind::GitHub => tr("scope: repo · saved locally (0600)"),
+                                };
+                                ui.label(theme::muted(scope_hint));
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            let hint = match draft.kind {
+                                ForgeKind::GitLab => "glpat-...",
+                                ForgeKind::GitHub => "ghp_...",
+                            };
+                            ui.add(
+                                TextEdit::singleline(&mut draft.token)
+                                    .password(!draft.show_token)
+                                    .font(FontId::monospace(12.0))
+                                    .hint_text(hint)
+                                    .desired_width(468.0)
+                                    .min_size(Vec2::new(468.0, CONTROL_H))
+                                    .margin(Margin::symmetric(10, 6)),
+                            );
+                            let toggle_lbl = if draft.show_token {
+                                tr("Hide")
+                            } else {
+                                tr("Show")
+                            };
+                            if ui
+                                .add(
+                                    theme::ghost_button(toggle_lbl)
+                                        .min_size(Vec2::new(76.0, CONTROL_H)),
+                                )
+                                .clicked()
+                            {
+                                draft.show_token = !draft.show_token;
+                            }
+                        });
+                    });
+                }
+                ForgeAuthMode::Cli => {
+                    labeled(ui, "CLI config folder (optional)", |ui| {
+                        let hint = match draft.kind {
+                            ForgeKind::GitLab => "~/.config/glab-cli",
+                            ForgeKind::GitHub => "~/.config/gh",
+                        };
+                        styled_input(ui, &mut draft.config_dir, ui.available_width(), hint);
+                    });
+                }
+            }
+
+            // Test result box
+            if let Some(res) = &draft.test_result {
+                let (ok, msg) = match res {
+                    Ok(m) => (true, m.as_str()),
+                    Err(e) => (false, e.as_str()),
+                };
+                let col = if ok {
+                    theme::status_done()
+                } else {
+                    theme::status_failed()
+                };
+                Frame::new()
+                    .fill(theme::bg_terminal())
+                    .stroke(Stroke::new(1.0_f32, col))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_top(|ui| {
+                            let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().circle_filled(dr.center(), 4.0, col);
+                            ui.add(
+                                egui::Label::new(RichText::new(msg).size(12.0).color(col)).wrap(),
+                            );
+                        });
+                    });
+            }
+
+            divider(ui);
+            ui.horizontal(|ui| {
+                let test_lbl = if draft.testing {
+                    tr("Testing...")
+                } else {
+                    tr("Test connection")
+                };
                 if ui
-                    .link(
-                        RichText::new(tr(&run.state))
-                            .size(12.5)
-                            .color(ci_color(&run.state)),
+                    .add_enabled(
+                        !draft.testing && !draft.host.trim().is_empty(),
+                        icon_button("check", test_lbl, false),
                     )
                     .clicked()
                 {
-                    open_url(&run.url);
+                    test_req = true;
                 }
-                ui.label(theme::muted(&run.workflow));
-            }
-            None => {
-                ui.label(theme::muted("No workflow run"));
-            }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let can_save = !draft.host.trim().is_empty();
+                    if ui
+                        .add_enabled(can_save, theme::primary_button("Save"))
+                        .clicked()
+                    {
+                        save_req = true;
+                    }
+                    if ui.add(theme::ghost_button("Cancel")).clicked() {
+                        close_req = true;
+                    }
+                });
+            });
         });
-    });
+
+    app.forge_connect_modal = Some(draft);
+    if test_req {
+        app.test_forge_connection();
+    } else if save_req {
+        app.save_forge_connection();
+    } else if close_req || resp.should_close() {
+        app.forge_connect_modal = None;
+    }
 }
 
-fn pr_row(ui: &mut Ui, pr: &github::PullRequest, prefix: &str) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-        fx::status_dot(
-            ui.ctx(),
-            ui.painter(),
-            rect.center(),
-            ci_color(pr.checks),
-            pr.checks == "pending",
-        );
-        ui.label(theme::muted(&format!("{prefix}{}", pr.number)));
-        if ui
-            .link(RichText::new(truncate(&pr.title, 70)).size(13.0))
-            .clicked()
-        {
-            open_url(&pr.url);
-        }
-        if pr.draft {
-            theme::badge_pill(ui, "draft", theme::text_muted(), theme::bg_elevated());
-        }
-        if !pr.review.is_empty() {
-            let color = match pr.review.as_str() {
-                "APPROVED" => theme::emerald(),
-                "CHANGES_REQUESTED" => theme::rose(),
-                _ => theme::amber(),
+fn render_new_pr_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+    let Some(mut draft) = app.new_pr_modal.clone() else {
+        return;
+    };
+    let gitlab = draft.forge == github::Forge::GitLab;
+    let key = LocalFactoryApp::github_key(&draft.factory_name, draft.repo_name.as_deref());
+    let local_branches: Vec<String> = app
+        .github
+        .get(&key)
+        .and_then(|r| r.as_ref().ok())
+        .map(|s| s.local.branches.iter().map(|b| b.name.clone()).collect())
+        .unwrap_or_default();
+
+    let mut submit = false;
+    let mut close = false;
+    let resp = egui::Modal::new(Id::unique("new_pr_modal"))
+        .backdrop_color(Color32::from_black_alpha(170))
+        .frame(modal_frame())
+        .show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.spacing_mut().item_spacing.y = 12.0;
+
+            let heading = if gitlab {
+                tr("Create a Merge Request")
+            } else {
+                tr("Create a Pull Request")
             };
-            theme::badge_pill(ui, &pr.review, color, theme::alpha(color, 32));
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(theme::muted(&trf(
-                "updated {}",
-                &[&theme::time_ago(&pr.updated_at)],
-            )));
-            ui.label(theme::muted(&pr.author));
-            ui.label(
-                RichText::new(truncate(&pr.head, 28))
-                    .font(FontId::monospace(11.5))
-                    .color(theme::text_secondary()),
-            );
-            if !pr.checks.is_empty() {
+            ui.horizontal(|ui| {
+                icon(ui, "git-branch", 16.0, theme::text_primary());
                 ui.label(
-                    RichText::new(tr(pr.checks))
-                        .size(12.0)
-                        .color(ci_color(pr.checks)),
+                    RichText::new(heading)
+                        .font(theme::semibold(17.0))
+                        .color(theme::text_primary()),
                 );
-            }
+            });
+            ui.label(theme::caption(&format!(
+                "{} · {}",
+                draft.repo_path, draft.host
+            )));
+
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(330.0, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        labeled(ui, "Source branch", |ui| {
+                            if local_branches.is_empty() {
+                                styled_input(ui, &mut draft.source_branch, 326.0, "feat/...");
+                            } else {
+                                ComboBox::from_id_salt("new_pr_src")
+                                    .icon(combo_chevron)
+                                    .width(326.0)
+                                    .selected_text(&draft.source_branch)
+                                    .show_ui(ui, |ui| {
+                                        for b in &local_branches {
+                                            ui.selectable_value(
+                                                &mut draft.source_branch,
+                                                b.clone(),
+                                                b,
+                                            );
+                                        }
+                                    });
+                            }
+                        });
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(210.0, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        labeled(ui, "Target branch", |ui| {
+                            styled_input(ui, &mut draft.target_branch, 206.0, "main");
+                        });
+                    },
+                );
+            });
+
+            labeled(ui, "Title", |ui| {
+                styled_input(
+                    ui,
+                    &mut draft.title,
+                    ui.available_width(),
+                    "feat: describe your change",
+                );
+            });
+
+            labeled(ui, "Description", |ui| {
+                ui.add(
+                    TextEdit::multiline(&mut draft.body)
+                        .desired_rows(4)
+                        .desired_width(ui.available_width())
+                        .hint_text(tr("Summary of changes (e.g. Closes #128)..."))
+                        .margin(Margin::same(8)),
+                );
+            });
+
+            Frame::new()
+                .fill(theme::bg_elevated())
+                .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                .inner_margin(Margin::symmetric(12, 9))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(
+                            &mut draft.push_first,
+                            tr("Push source branch to origin before creating"),
+                        );
+                        ui.add_space(12.0);
+                        ui.checkbox(&mut draft.draft, tr("Draft"));
+                    });
+                });
+
+            divider(ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let can = !draft.submitting
+                    && !draft.source_branch.trim().is_empty()
+                    && !draft.target_branch.trim().is_empty()
+                    && !draft.title.trim().is_empty();
+                let cta = if draft.submitting {
+                    tr("Creating...")
+                } else if gitlab {
+                    tr("Create MR")
+                } else {
+                    tr("Create PR")
+                };
+                if ui.add_enabled(can, theme::primary_button(cta)).clicked() {
+                    submit = true;
+                }
+                if ui
+                    .add_enabled(!draft.submitting, theme::ghost_button("Cancel"))
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
         });
-    });
+
+    app.new_pr_modal = Some(draft);
+    if submit {
+        app.submit_new_pr();
+    } else if close || resp.should_close() {
+        app.new_pr_modal = None;
+    }
+}
+
+fn render_new_issue_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+    let Some(mut draft) = app.new_issue_modal.clone() else {
+        return;
+    };
+    let gitlab = draft.forge == github::Forge::GitLab;
+    let mut submit = false;
+    let mut close = false;
+
+    let resp = egui::Modal::new(Id::unique("new_issue_modal"))
+        .backdrop_color(Color32::from_black_alpha(170))
+        .frame(modal_frame())
+        .show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.spacing_mut().item_spacing.y = 12.0;
+
+            ui.horizontal(|ui| {
+                icon(ui, "plus", 16.0, theme::text_primary());
+                ui.label(
+                    RichText::new(tr("New issue"))
+                        .font(theme::semibold(17.0))
+                        .color(theme::text_primary()),
+                );
+            });
+            ui.label(theme::caption(&format!(
+                "{} · {} ({})",
+                draft.repo_path,
+                draft.host,
+                if gitlab { "GitLab" } else { "GitHub" }
+            )));
+
+            labeled(ui, "Title", |ui| {
+                styled_input(
+                    ui,
+                    &mut draft.title,
+                    ui.available_width(),
+                    "Short description of the issue",
+                );
+            });
+
+            labeled(ui, "Description", |ui| {
+                ui.add(
+                    TextEdit::multiline(&mut draft.body)
+                        .desired_rows(4)
+                        .desired_width(ui.available_width())
+                        .hint_text(tr("Context, steps to reproduce or acceptance criteria..."))
+                        .margin(Margin::same(8)),
+                );
+            });
+
+            labeled(ui, "Labels (comma-separated)", |ui| {
+                styled_input(ui, &mut draft.labels, ui.available_width(), "bug, perf");
+            });
+
+            Frame::new()
+                .fill(theme::bg_elevated())
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if draft.launch_run_after {
+                        theme::teal()
+                    } else {
+                        theme::border_subtle()
+                    },
+                ))
+                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                .inner_margin(Margin::same(11))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.checkbox(
+                        &mut draft.launch_run_after,
+                        RichText::new(tr("Launch a run with PR/MR right after creation"))
+                            .font(theme::semibold(12.5)),
+                    );
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr(
+                                "Opens New run pre-filled with the issue, branch and auto-PR/MR (Closes #id).",
+                            ))
+                            .size(11.5)
+                            .color(theme::text_secondary()),
+                        )
+                        .wrap(),
+                    );
+                });
+
+            divider(ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let can = !draft.submitting && !draft.title.trim().is_empty();
+                let cta = if draft.submitting {
+                    tr("Creating...")
+                } else if draft.launch_run_after {
+                    tr("Create & launch run")
+                } else {
+                    tr("Create issue")
+                };
+                if ui
+                    .add_enabled(
+                        can,
+                        icon_button(
+                            if draft.launch_run_after { "play" } else { "plus" },
+                            cta,
+                            true,
+                        ),
+                    )
+                    .clicked()
+                {
+                    submit = true;
+                }
+                if ui
+                    .add_enabled(!draft.submitting, theme::ghost_button("Cancel"))
+                    .clicked()
+                {
+                    close = true;
+                }
+            });
+        });
+
+    app.new_issue_modal = Some(draft);
+    if submit {
+        app.submit_new_issue();
+    } else if close || resp.should_close() {
+        app.new_issue_modal = None;
+    }
 }
 
 fn ci_color(state: &str) -> Color32 {
@@ -10121,5 +14602,104 @@ mod tests {
         assert!(app.archive_confirm_factory.is_none());
         assert!(app.archive_confirm_input.is_empty());
         assert!(app.factories.is_empty());
+    }
+
+    #[test]
+    fn latest_bench_by_task_keeps_newest_run_and_computes_delta() {
+        let mk = |id: i64, factory_ref: &str, score: f64| BenchResultRecord {
+            id,
+            factory_name: "lamy".to_string(),
+            suite: "sql-refacto".to_string(),
+            task: "billing-repo".to_string(),
+            factory_ref: factory_ref.to_string(),
+            run_id: format!("r{id}"),
+            status: "done".to_string(),
+            score,
+            max: 1.0,
+            cost_usd: 0.10,
+            scorers_json: "[]".to_string(),
+            at: "2026-12-14T10:00:00Z".to_string(),
+        };
+        let rows = vec![
+            mk(1, "main", 0.50),
+            mk(2, "main", 0.72),
+            mk(3, "improve/12-14", 0.92),
+        ];
+        let refs: Vec<&BenchResultRecord> = rows.iter().collect();
+        let latest_main = latest_bench_by_task(&refs, "main");
+        assert_eq!(latest_main["billing-repo"].id, 2);
+        assert!((latest_main["billing-repo"].score - 0.72).abs() < 1e-6);
+
+        let (delta, at) = suite_sidebar_summary(&rows, "lamy", "sql-refacto");
+        assert!(at.is_some());
+        assert!((delta.unwrap() - 20.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn kpi_cards_stack_vertically_and_fit_within_row() {
+        let ctx = egui::Context::default();
+        let mut rects = Vec::new();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 400.0))),
+            ..Default::default()
+        };
+        let mut avail_w = 0.0;
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.set_max_width(720.0);
+                avail_w = ui.available_width();
+                rects = render_kpi_cards(
+                    ui,
+                    &[
+                        (
+                            "Pull requests",
+                            "0 open".into(),
+                            theme::text_primary(),
+                            "0 ready · 0 draft".into(),
+                        ),
+                        (
+                            "CI Checks",
+                            "0 passing".into(),
+                            theme::status_done(),
+                            "0 passing · 0 pending · 0 failing".into(),
+                        ),
+                        (
+                            "Local Git & worktrees",
+                            "0 branch(es)".into(),
+                            theme::text_primary(),
+                            "0 worktree(s) · 0 unpushed".into(),
+                        ),
+                    ],
+                );
+            });
+        });
+        out.textures_delta.clear();
+
+        assert_eq!(rects.len(), 3);
+        // All 3 cards align along the exact same top edge and share the same height.
+        assert!((rects[0].top() - rects[1].top()).abs() < 0.5, "{rects:?}");
+        assert!((rects[1].top() - rects[2].top()).abs() < 0.5, "{rects:?}");
+        assert!(
+            (rects[0].height() - rects[1].height()).abs() < 0.5,
+            "{rects:?}"
+        );
+        assert!(
+            (rects[1].height() - rects[2].height()).abs() < 0.5,
+            "{rects:?}"
+        );
+        // Cards are laid out left-to-right and fit cleanly inside the available row width.
+        assert!(rects[0].right() < rects[1].left(), "{rects:?}");
+        assert!(rects[1].right() < rects[2].left(), "{rects:?}");
+        assert!(
+            rects[2].right() - rects[0].left() <= avail_w + 1.0,
+            "total width {} exceeded avail_w {avail_w}: {rects:?}",
+            rects[2].right() - rects[0].left()
+        );
+        // Vertical stacking of 3 labels produces a card taller than a single line (>= 70px).
+        assert!(
+            rects[0].height() >= 70.0,
+            "height was {}: {rects:?}",
+            rects[0].height()
+        );
     }
 }

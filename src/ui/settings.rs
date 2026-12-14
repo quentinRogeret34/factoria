@@ -137,6 +137,91 @@ impl Profile {
     }
 }
 
+/// Code host type for a saved Forge connection (independent of agent CLI profiles).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgeKind {
+    GitHub,
+    GitLab,
+}
+
+impl ForgeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::GitLab => "gitlab",
+        }
+    }
+}
+
+/// Authentication method for a Forge connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgeAuthMode {
+    #[default]
+    ApiToken,
+    Cli,
+}
+
+/// A saved GitHub or GitLab host connection (decoupled from AI agent profiles).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeConnection {
+    /// Lowercase hostname, e.g. `github.com`, `gitlab.com`, `projects.dunordausud.net`.
+    pub host: String,
+    pub kind: ForgeKind,
+    #[serde(default)]
+    pub auth: ForgeAuthMode,
+    /// Personal Access Token (stored in `settings.json` with 0600 permissions).
+    #[serde(default)]
+    pub token: String,
+    /// Optional CLI config directory (`GH_CONFIG_DIR` or `GLAB_CONFIG_DIR`).
+    #[serde(default)]
+    pub config_dir: String,
+}
+
+impl ForgeConnection {
+    /// Normalize host into lowercase bare hostname (strip scheme, port, trailing path).
+    pub fn normalized_host(raw: &str) -> String {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        let after_scheme = trimmed.split("://").nth(1).unwrap_or(&trimmed);
+        let authority = after_scheme.split('/').next().unwrap_or_default();
+        let host_port = authority.rsplit('@').next().unwrap_or_default();
+        host_port.split(':').next().unwrap_or_default().to_string()
+    }
+
+    /// Environment variables passed to git/forge commands and `finish_run`.
+    pub fn to_env(&self) -> Vec<(String, String)> {
+        let host = Self::normalized_host(&self.host);
+        let mut vars = vec![(
+            "LFACTORY_FORGE_KIND".to_string(),
+            self.kind.as_str().to_string(),
+        )];
+        if !host.is_empty() {
+            vars.push(("LFACTORY_FORGE_HOST".to_string(), host.clone()));
+            match self.kind {
+                ForgeKind::GitHub => vars.push(("GH_HOST".to_string(), host)),
+                ForgeKind::GitLab => vars.push(("GITLAB_HOST".to_string(), host)),
+            }
+        }
+        if self.auth == ForgeAuthMode::ApiToken && !self.token.trim().is_empty() {
+            let tok = self.token.trim().to_string();
+            vars.push(("LFACTORY_FORGE_TOKEN".to_string(), tok.clone()));
+            match self.kind {
+                ForgeKind::GitHub => vars.push(("GH_TOKEN".to_string(), tok)),
+                ForgeKind::GitLab => vars.push(("GITLAB_TOKEN".to_string(), tok)),
+            }
+        }
+        if !self.config_dir.trim().is_empty() {
+            let dir = expand_tilde(&self.config_dir);
+            match self.kind {
+                ForgeKind::GitHub => vars.push(("GH_CONFIG_DIR".to_string(), dir)),
+                ForgeKind::GitLab => vars.push(("GLAB_CONFIG_DIR".to_string(), dir)),
+            }
+        }
+        vars
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
@@ -155,6 +240,9 @@ pub struct Settings {
     /// Root folders scanned for multi-client/multi-project factories (e.g. `~/Developer/factories`).
     #[serde(default)]
     pub workspaces: Vec<String>,
+    /// Saved GitHub/GitLab host connections (decoupled from agent profiles).
+    #[serde(default)]
+    pub forge_connections: Vec<ForgeConnection>,
 }
 
 impl Default for Settings {
@@ -172,6 +260,7 @@ impl Default for Settings {
             }],
             default_profile: "Default".to_string(),
             workspaces: Vec::new(),
+            forge_connections: Vec::new(),
         }
     }
 }
@@ -209,6 +298,38 @@ impl Settings {
 
     pub fn profile(&self, name: &str) -> Option<&Profile> {
         self.profiles.iter().find(|p| p.name == name)
+    }
+
+    pub fn forge_connection_for_host(&self, raw_host: &str) -> Option<&ForgeConnection> {
+        let needle = ForgeConnection::normalized_host(raw_host);
+        if needle.is_empty() {
+            return None;
+        }
+        self.forge_connections
+            .iter()
+            .find(|c| ForgeConnection::normalized_host(&c.host) == needle)
+    }
+
+    pub fn upsert_forge_connection(&mut self, mut conn: ForgeConnection) {
+        conn.host = ForgeConnection::normalized_host(&conn.host);
+        if conn.host.is_empty() {
+            return;
+        }
+        if let Some(existing) = self
+            .forge_connections
+            .iter_mut()
+            .find(|c| ForgeConnection::normalized_host(&c.host) == conn.host)
+        {
+            *existing = conn;
+        } else {
+            self.forge_connections.push(conn);
+        }
+    }
+
+    pub fn remove_forge_connection(&mut self, raw_host: &str) {
+        let needle = ForgeConnection::normalized_host(raw_host);
+        self.forge_connections
+            .retain(|c| ForgeConnection::normalized_host(&c.host) != needle);
     }
 
     pub fn workspace_paths(&self) -> Vec<PathBuf> {
