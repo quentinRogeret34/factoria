@@ -1353,6 +1353,95 @@ impl Factory {
         target.and_then(RepositoryConfig::default_branch)
     }
 
+    /// Find a repository entry by name.
+    pub fn repo_config(&self, name: &str) -> Option<&RepositoryConfig> {
+        self.repositories.iter().find(|r| r.name == name)
+    }
+
+    /// Validate that every `x-depends-on` reference exists and that the repository dependency graph
+    /// is acyclic (DAG). Returns `Ok(())` when valid, or a readable diagnostic error.
+    pub fn validate_repo_dependencies(&self) -> Result<(), String> {
+        let names: Vec<String> = self.repositories.iter().map(|r| r.name.clone()).collect();
+        self.topological_repo_order(&names).map(|_| ())
+    }
+
+    /// Return all transitive dependencies of `target` (direct first, then indirect), excluding `target`
+    /// itself and safe against cycles.
+    pub fn transitive_dependencies(&self, target: &str) -> Vec<String> {
+        let mut visited = std::collections::HashSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        let mut out = Vec::new();
+        visited.insert(target.to_string());
+        if let Some(cfg) = self.repo_config(target) {
+            for dep in cfg.depends_on() {
+                if visited.insert(dep.clone()) {
+                    queue.push_back(dep);
+                }
+            }
+        }
+        while let Some(cur) = queue.pop_front() {
+            out.push(cur.clone());
+            if let Some(cfg) = self.repo_config(&cur) {
+                for dep in cfg.depends_on() {
+                    if visited.insert(dep.clone()) {
+                        queue.push_back(dep);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Order `subset` topologically so dependencies come FIRST and dependents come LAST
+    /// (merge order: `shared-sdk -> maeva-mcp -> ai-assistant`).
+    /// Returns an error if a dependency cycle is detected.
+    pub fn topological_repo_order(&self, subset: &[String]) -> Result<Vec<String>, String> {
+        let set: std::collections::HashSet<&str> = subset.iter().map(String::as_str).collect();
+        let mut state: std::collections::HashMap<&str, u8> = std::collections::HashMap::new();
+        let mut result = Vec::with_capacity(subset.len());
+
+        fn dfs<'a>(
+            factory: &'a Factory,
+            node: &'a str,
+            set: &std::collections::HashSet<&'a str>,
+            state: &mut std::collections::HashMap<&'a str, u8>,
+            stack: &mut Vec<&'a str>,
+            out: &mut Vec<String>,
+        ) -> Result<(), String> {
+            match state.get(node).copied().unwrap_or(0) {
+                2 => return Ok(()),
+                1 => {
+                    let pos = stack.iter().position(|&x| x == node).unwrap_or(0);
+                    let mut cycle: Vec<&str> = stack[pos..].to_vec();
+                    cycle.push(node);
+                    return Err(format!("Dependency cycle detected: {}", cycle.join(" -> ")));
+                }
+                _ => {}
+            }
+            state.insert(node, 1);
+            stack.push(node);
+            if let Some(cfg) = factory.repo_config(node) {
+                for dep in cfg.depends_on() {
+                    if let Some(&dep_ref) = set.get(dep.as_str()) {
+                        dfs(factory, dep_ref, set, state, stack, out)?;
+                    }
+                }
+            }
+            stack.pop();
+            state.insert(node, 2);
+            out.push(node.to_string());
+            Ok(())
+        }
+
+        let mut stack = Vec::new();
+        for name in subset {
+            if let Some(&nref) = set.get(name.as_str()) {
+                dfs(self, nref, &set, &mut state, &mut stack, &mut result)?;
+            }
+        }
+        Ok(result)
+    }
+
     /// Resolve a repository name (or the primary repository when `None`) to `(repo_name, local_path)`.
     pub fn resolve_repo_path(&self, repo: Option<&str>) -> Result<(String, PathBuf), String> {
         let targets = self.targets.as_ref().ok_or_else(|| {
@@ -1389,6 +1478,235 @@ impl Factory {
     }
 }
 
+/// Access mode for a repository inside a multi-repository run workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RepoAccessMode {
+    #[default]
+    Writable,
+    ReadOnly,
+    Excluded,
+}
+
+impl RepoAccessMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Writable => "writable",
+            Self::ReadOnly => "read_only",
+            Self::Excluded => "excluded",
+        }
+    }
+
+    pub fn from_yaml_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "read_only" | "readonly" | "ro" => Self::ReadOnly,
+            "excluded" | "exclude" => Self::Excluded,
+            _ => Self::Writable,
+        }
+    }
+}
+
+/// Editable repository entry used when saving `factory.yaml` and `targets.local.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoEntryInput {
+    pub name: String,
+    pub owner: String,
+    pub code_forge: Option<String>,
+    pub local_path: PathBuf,
+    pub default_branch: Option<String>,
+    pub depends_on: Vec<String>,
+    pub default_access: RepoAccessMode,
+    pub description: Option<String>,
+}
+
+/// Persist the full list of repositories to `factory.yaml` (`repositories:` + `x-depends-on` +
+/// `x-access` + `x-default-branch` + `codeForges`) and `targets.local.yaml` (`repositories:`).
+/// Rejects cycles before writing.
+pub fn save_factory_repositories(
+    factory_root: &std::path::Path,
+    entries: &[RepoEntryInput],
+) -> Result<(), String> {
+    if entries.is_empty() {
+        return Err("A project must contain at least one repository.".to_string());
+    }
+    // Check unique names and cycle-free dependencies.
+    let mut seen = std::collections::HashSet::new();
+    let mut dep_map: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    for e in entries {
+        let name = e.name.trim();
+        if name.is_empty() {
+            return Err("Repository name cannot be empty.".to_string());
+        }
+        if !seen.insert(name) {
+            return Err(format!("Duplicate repository name '{name}'."));
+        }
+        dep_map.insert(
+            name,
+            e.depends_on
+                .iter()
+                .map(String::as_str)
+                .filter(|d| !d.trim().is_empty())
+                .collect(),
+        );
+    }
+    // Cycle check via DFS.
+    let mut state: std::collections::HashMap<&str, u8> = std::collections::HashMap::new();
+    fn check_cycle<'a>(
+        node: &'a str,
+        deps: &std::collections::HashMap<&'a str, Vec<&'a str>>,
+        state: &mut std::collections::HashMap<&'a str, u8>,
+        stack: &mut Vec<&'a str>,
+    ) -> Result<(), String> {
+        match state.get(node).copied().unwrap_or(0) {
+            2 => return Ok(()),
+            1 => {
+                let pos = stack.iter().position(|&x| x == node).unwrap_or(0);
+                let mut cycle: Vec<&str> = stack[pos..].to_vec();
+                cycle.push(node);
+                return Err(format!("Dependency cycle detected: {}", cycle.join(" -> ")));
+            }
+            _ => {}
+        }
+        state.insert(node, 1);
+        stack.push(node);
+        if let Some(list) = deps.get(node) {
+            for &d in list {
+                if deps.contains_key(d) {
+                    check_cycle(d, deps, state, stack)?;
+                }
+            }
+        }
+        stack.pop();
+        state.insert(node, 2);
+        Ok(())
+    }
+    let mut stack = Vec::new();
+    for e in entries {
+        check_cycle(e.name.trim(), &dep_map, &mut state, &mut stack)?;
+    }
+
+    // Update factory.yaml preserving all other sections.
+    let yaml_path = factory_root.join("factory.yaml");
+    let raw = std::fs::read_to_string(&yaml_path)
+        .map_err(|e| format!("failed to read {}: {e}", yaml_path.display()))?;
+    let mut doc: serde_yaml::Mapping =
+        serde_yaml::from_str(&raw).map_err(|e| format!("failed to parse factory.yaml: {e}"))?;
+
+    let mut repo_seq = Vec::with_capacity(entries.len());
+    let mut forges: Vec<String> = Vec::new();
+    for e in entries {
+        let mut m = serde_yaml::Mapping::new();
+        let owner = if e.owner.trim().is_empty() {
+            "local".to_string()
+        } else {
+            e.owner.trim().to_string()
+        };
+        m.insert(
+            serde_yaml::Value::String("owner".into()),
+            serde_yaml::Value::String(owner),
+        );
+        m.insert(
+            serde_yaml::Value::String("name".into()),
+            serde_yaml::Value::String(e.name.trim().to_string()),
+        );
+        if let Some(forge) = e
+            .code_forge
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            m.insert(
+                serde_yaml::Value::String("codeForge".into()),
+                serde_yaml::Value::String(forge.to_string()),
+            );
+            if !forges.iter().any(|f| f.eq_ignore_ascii_case(forge)) {
+                forges.push(forge.to_string());
+            }
+        }
+        if let Some(br) = e
+            .default_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            m.insert(
+                serde_yaml::Value::String("x-default-branch".into()),
+                serde_yaml::Value::String(br.to_string()),
+            );
+        }
+        let valid_deps: Vec<serde_yaml::Value> = e
+            .depends_on
+            .iter()
+            .map(|d| d.trim())
+            .filter(|d| !d.is_empty() && *d != e.name.trim() && seen.contains(*d))
+            .map(|d| serde_yaml::Value::String(d.to_string()))
+            .collect();
+        if !valid_deps.is_empty() {
+            m.insert(
+                serde_yaml::Value::String("x-depends-on".into()),
+                serde_yaml::Value::Sequence(valid_deps),
+            );
+        }
+        if e.default_access == RepoAccessMode::ReadOnly {
+            m.insert(
+                serde_yaml::Value::String("x-access".into()),
+                serde_yaml::Value::String("read_only".into()),
+            );
+        }
+        if let Some(desc) = e
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            m.insert(
+                serde_yaml::Value::String("x-description".into()),
+                serde_yaml::Value::String(desc.to_string()),
+            );
+        }
+        repo_seq.push(serde_yaml::Value::Mapping(m));
+    }
+    doc.insert(
+        serde_yaml::Value::String("repositories".into()),
+        serde_yaml::Value::Sequence(repo_seq),
+    );
+    if !forges.is_empty() {
+        doc.insert(
+            serde_yaml::Value::String("codeForges".into()),
+            serde_yaml::Value::Sequence(
+                forges.into_iter().map(serde_yaml::Value::String).collect(),
+            ),
+        );
+    }
+    let out_yaml = serde_yaml::to_string(&doc)
+        .map_err(|e| format!("failed to serialize factory.yaml: {e}"))?;
+    std::fs::write(&yaml_path, out_yaml)
+        .map_err(|e| format!("failed to write {}: {e}", yaml_path.display()))?;
+
+    // Update targets.local.yaml
+    let targets_path = factory_root.join("targets.local.yaml");
+    let mut targets_map = serde_yaml::Mapping::new();
+    for e in entries {
+        let p = e.local_path.to_string_lossy().trim().to_string();
+        if !p.is_empty() {
+            targets_map.insert(
+                serde_yaml::Value::String(e.name.trim().to_string()),
+                serde_yaml::Value::String(p),
+            );
+        }
+    }
+    let mut targets_root = serde_yaml::Mapping::new();
+    targets_root.insert(
+        serde_yaml::Value::String("repositories".into()),
+        serde_yaml::Value::Mapping(targets_map),
+    );
+    let out_targets = serde_yaml::to_string(&targets_root)
+        .map_err(|e| format!("failed to serialize targets.local.yaml: {e}"))?;
+    std::fs::write(&targets_path, out_targets)
+        .map_err(|e| format!("failed to write {}: {e}", targets_path.display()))?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RepositoryConfig {
     pub owner: String,
@@ -1403,6 +1721,39 @@ impl RepositoryConfig {
     pub fn default_branch(&self) -> Option<&str> {
         self.extensions
             .get("x-default-branch")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Local extension `x-depends-on` listing repository names this repository depends on.
+    pub fn depends_on(&self) -> Vec<String> {
+        self.extensions
+            .get("x-depends-on")
+            .and_then(serde_yaml::Value::as_sequence)
+            .map(|seq| {
+                seq.iter()
+                    .filter_map(|v| v.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Local extension `x-access` specifying default run access (`writable` or `read_only`).
+    pub fn default_access(&self) -> RepoAccessMode {
+        self.extensions
+            .get("x-access")
+            .and_then(serde_yaml::Value::as_str)
+            .map(RepoAccessMode::from_yaml_str)
+            .unwrap_or(RepoAccessMode::Writable)
+    }
+
+    /// Local extension `x-description` giving a short human label for the repository.
+    pub fn description(&self) -> Option<&str> {
+        self.extensions
+            .get("x-description")
             .and_then(serde_yaml::Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1830,5 +2181,93 @@ mod tests {
         let bad_cron: serde_yaml::Value =
             serde_yaml::from_str("cron: 'every monday'\ntask: x").unwrap();
         assert!(ScheduleSpec::from_yaml("d", &bad_cron).is_err());
+    }
+
+    #[test]
+    fn repo_dependency_graph_computes_transitive_and_topological_order_and_rejects_cycles() {
+        let mk_repo = |name: &str, deps: &[&str], access: &str| {
+            let mut ext = Extensions::new();
+            if !deps.is_empty() {
+                ext.insert(
+                    "x-depends-on".into(),
+                    serde_yaml::Value::Sequence(
+                        deps.iter()
+                            .map(|d| serde_yaml::Value::String((*d).into()))
+                            .collect(),
+                    ),
+                );
+            }
+            if !access.is_empty() {
+                ext.insert("x-access".into(), serde_yaml::Value::String(access.into()));
+            }
+            RepositoryConfig {
+                owner: "maeva".into(),
+                name: name.into(),
+                code_forge: Some("gitlab".into()),
+                deferred: false,
+                extensions: ext,
+            }
+        };
+        let mut f = Factory {
+            root: PathBuf::from("/tmp/maeva"),
+            schema_version: "0.1".into(),
+            name: "maeva".into(),
+            description: None,
+            code_forges: vec!["gitlab".into()],
+            repositories: vec![
+                mk_repo("ai-assistant", &["maeva-mcp"], "writable"),
+                mk_repo("maeva-mcp", &["shared-sdk"], "read_only"),
+                mk_repo("shared-sdk", &[], "read_only"),
+            ],
+            secrets: vec![],
+            mcp_servers: BTreeMap::new(),
+            network_policy: None,
+            cloud_providers: None,
+            integrations: vec![],
+            worker_defaults: None,
+            scorer_defaults: None,
+            blueprint: Some(BlueprintConfig {
+                worker: None,
+                start: None,
+                start_transitions: vec![],
+                stages: BTreeMap::new(),
+                extensions: Extensions::new(),
+            }),
+            blueprints: BTreeMap::new(),
+            automations: BTreeMap::new(),
+            runners: BTreeMap::new(),
+            webhooks: BTreeMap::new(),
+            workers: BTreeMap::new(),
+            skills: BTreeMap::new(),
+            scorers: BTreeMap::new(),
+            benchmarks: BTreeMap::new(),
+            targets: None,
+            extensions: Extensions::new(),
+        };
+
+        assert!(f.validate_repo_dependencies().is_ok());
+        assert_eq!(
+            f.transitive_dependencies("ai-assistant"),
+            vec!["maeva-mcp".to_string(), "shared-sdk".to_string()]
+        );
+        let order = f
+            .topological_repo_order(&[
+                "ai-assistant".into(),
+                "maeva-mcp".into(),
+                "shared-sdk".into(),
+            ])
+            .unwrap();
+        assert_eq!(order, vec!["shared-sdk", "maeva-mcp", "ai-assistant"]);
+        assert_eq!(
+            f.repo_config("maeva-mcp").unwrap().default_access(),
+            RepoAccessMode::ReadOnly
+        );
+
+        // Introduce a cycle: shared-sdk -> ai-assistant
+        f.repositories[2].extensions.insert(
+            "x-depends-on".into(),
+            serde_yaml::Value::Sequence(vec![serde_yaml::Value::String("ai-assistant".into())]),
+        );
+        assert!(f.validate_repo_dependencies().is_err());
     }
 }

@@ -76,6 +76,9 @@ pub enum FolderPickerTarget {
     AddFactoryDir,
     NewProjectDir,
     NewProjectRepoDir,
+    NewProjectScanDir,
+    DiscoverReposRoot,
+    EditRepoPath,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +141,7 @@ pub struct BenchTaskDraft {
 pub enum VersioningTab {
     Issues,
     PullRequests,
+    Pipelines,
     Branches,
 }
 
@@ -187,6 +191,47 @@ pub struct NewIssueDraft {
     pub labels: String,
     pub launch_run_after: bool,
     pub submitting: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoverFilter {
+    All,
+    Selected,
+    Submodules,
+}
+
+#[derive(Debug, Clone)]
+pub struct DiscoveredRepoDraft {
+    pub selected: bool,
+    pub repo: runner::DiscoveredRepo,
+    pub access: ofs::RepoAccessMode,
+}
+
+#[derive(Debug, Clone)]
+pub struct DiscoverReposDraft {
+    pub factory_name: String,
+    pub create_new_project: bool,
+    pub new_project_name: String,
+    pub root_dir: String,
+    pub filter: DiscoverFilter,
+    pub auto_deps: bool,
+    pub elapsed_ms: u128,
+    pub scanning: bool,
+    pub items: Vec<DiscoveredRepoDraft>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EditRepoDraft {
+    pub factory_name: String,
+    pub original_name: Option<String>,
+    pub name: String,
+    pub owner: String,
+    pub code_forge: String,
+    pub local_path: String,
+    pub default_branch: String,
+    pub default_access: ofs::RepoAccessMode,
+    pub depends_on: Vec<String>,
+    pub description: String,
 }
 
 pub enum BgEvent {
@@ -256,6 +301,15 @@ pub enum BgEvent {
     FolderPicked {
         target: FolderPickerTarget,
         path: Result<Option<String>, String>,
+    },
+    ReposDiscovered {
+        root_dir: String,
+        elapsed_ms: u128,
+        repos: Vec<runner::DiscoveredRepo>,
+    },
+    MultiRepoFinished {
+        run_id: String,
+        result: Result<Vec<String>, String>,
     },
 }
 
@@ -405,6 +459,12 @@ pub struct LocalFactoryApp {
     pub new_project_dir: String,
     pub new_project_repo_name: String,
     pub new_project_repo_path: String,
+    pub new_project_multi_repo: bool,
+    pub new_project_scan_dir: String,
+    pub new_project_scan_busy: bool,
+    pub new_project_scan_ms: u128,
+    pub new_project_scan_auto_deps: bool,
+    pub new_project_scan_items: Vec<DiscoveredRepoDraft>,
     pub new_project_profile: String,
     pub new_project_template: String,
     pub new_project_group: String,
@@ -454,6 +514,14 @@ pub struct LocalFactoryApp {
     pub forge_connect_modal: Option<ForgeConnectDraft>,
     pub new_pr_modal: Option<NewPrDraft>,
     pub new_issue_modal: Option<NewIssueDraft>,
+    pub discover_repos_modal: Option<DiscoverReposDraft>,
+    pub edit_repo_modal: Option<EditRepoDraft>,
+    pub new_run_repo_modes: BTreeMap<String, ofs::RepoAccessMode>,
+    pub new_run_repo_synced_key: String,
+    pub versioning_all_repos: bool,
+    pub run_hub_selected_repo: HashMap<String, String>,
+    pub run_hub_selected_file: HashMap<String, String>,
+    pub multi_repo_finish_busy: HashSet<String>,
     pub track_branch_input: String,
     pub git_action_busy: HashSet<String>,
 
@@ -556,6 +624,12 @@ impl LocalFactoryApp {
             new_project_dir: String::new(),
             new_project_repo_name: String::new(),
             new_project_repo_path: String::new(),
+            new_project_multi_repo: false,
+            new_project_scan_dir: String::new(),
+            new_project_scan_busy: false,
+            new_project_scan_ms: 0,
+            new_project_scan_auto_deps: true,
+            new_project_scan_items: Vec::new(),
             new_project_profile: String::new(),
             new_project_template: String::new(),
             new_project_group: String::new(),
@@ -597,6 +671,14 @@ impl LocalFactoryApp {
             forge_connect_modal: None,
             new_pr_modal: None,
             new_issue_modal: None,
+            discover_repos_modal: None,
+            edit_repo_modal: None,
+            new_run_repo_modes: BTreeMap::new(),
+            new_run_repo_synced_key: String::new(),
+            versioning_all_repos: false,
+            run_hub_selected_repo: HashMap::new(),
+            run_hub_selected_file: HashMap::new(),
+            multi_repo_finish_busy: HashSet::new(),
             track_branch_input: String::new(),
             git_action_busy: HashSet::new(),
             harnesses: None,
@@ -1140,10 +1222,39 @@ impl LocalFactoryApp {
         self.new_project_dir = self.default_workspace_root();
         self.new_project_repo_name.clear();
         self.new_project_repo_path.clear();
+        self.new_project_multi_repo = false;
+        self.new_project_scan_dir.clear();
+        self.new_project_scan_busy = false;
+        self.new_project_scan_ms = 0;
+        self.new_project_scan_auto_deps = true;
+        self.new_project_scan_items.clear();
         self.new_project_profile = self.settings.default_profile.clone();
         self.new_project_template.clear();
         self.new_project_group.clear();
         self.new_project_open = true;
+    }
+
+    /// Run a background recursive scan for the New Project modal's multi-repo folder.
+    pub fn scan_new_project_repos(&mut self) {
+        let root_str = self.new_project_scan_dir.trim().to_string();
+        if root_str.is_empty() {
+            return;
+        }
+        self.new_project_scan_busy = true;
+        let expanded = expand_home_path(&root_str)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(&root_str));
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let t0 = Instant::now();
+            let repos = runner::discover_git_repos(&expanded, 4);
+            let elapsed_ms = t0.elapsed().as_millis();
+            let _ = tx.send(BgEvent::ReposDiscovered {
+                root_dir: root_str,
+                elapsed_ms,
+                repos,
+            });
+        });
     }
 
     /// Launch a native OS folder picker off the UI thread (`zenity` or `kdialog`).
@@ -1184,14 +1295,8 @@ impl LocalFactoryApp {
             expanded_base.join(&slug)
         };
 
-        if target_dir.join("factory.yaml").exists() {
-            self.set_status(
-                trf(
-                    "factory.yaml already exists in {}",
-                    &[&target_dir.display()],
-                ),
-                true,
-            );
+        if let Err(msg) = self.prepare_new_project_dir(&slug, &target_dir) {
+            self.set_status(msg, true);
             return;
         }
         // Resolve `..` by hand: the project folder does not exist yet, and the OS cannot walk out of a missing folder.
@@ -1295,11 +1400,50 @@ impl LocalFactoryApp {
             }
         };
 
+        let multi_entries: Option<Vec<ofs::RepoEntryInput>> = if self.new_project_multi_repo {
+            let entries = build_discovered_repo_entries(
+                &self.new_project_scan_items,
+                self.new_project_scan_auto_deps,
+            );
+            if entries.is_empty() {
+                self.set_status(tr("Select at least one repository to import"), true);
+                return;
+            }
+            Some(entries)
+        } else {
+            None
+        };
+
+        let _ = std::fs::write(target_dir.join(".gitignore"), "targets.local.yaml\n");
+        if let Some(entries) = &multi_entries {
+            if let Err(e) = std::fs::write(target_dir.join("factory.yaml"), yaml) {
+                self.set_status(trf("Cannot write factory.yaml: {}", &[&e]), true);
+                return;
+            }
+            if let Err(e) = ofs::save_factory_repositories(&target_dir, entries) {
+                self.set_status(e, true);
+                return;
+            }
+            self.new_project_open = false;
+            self.register_factory(&target_dir.to_string_lossy());
+            self.selected_factory_name = Some(slug.clone());
+            self.loaded_factories.remove(&slug);
+            self.load_factory_on_demand(&slug);
+            self.selected_tab = NavTab::Projects;
+            self.set_status(
+                trf(
+                    "Created project '{}' with {} repository(ies)",
+                    &[&slug, &entries.len()],
+                ),
+                false,
+            );
+            return;
+        }
+
         if let Err(e) = std::fs::write(target_dir.join("factory.yaml"), yaml) {
             self.set_status(trf("Cannot write factory.yaml: {}", &[&e]), true);
             return;
         }
-        let _ = std::fs::write(target_dir.join(".gitignore"), "targets.local.yaml\n");
         if let (Some(rname), Some(rpath)) = (&repo_name, &repo_path) {
             let _ = std::fs::write(
                 target_dir.join("targets.local.yaml"),
@@ -1309,6 +1453,7 @@ impl LocalFactoryApp {
 
         self.new_project_open = false;
         self.register_factory(&target_dir.to_string_lossy());
+        self.selected_factory_name = Some(slug.clone());
         self.selected_tab = NavTab::Editor;
         self.editor_sync_root(&target_dir);
         self.editor_open(target_dir.join("factory.yaml"));
@@ -1594,6 +1739,11 @@ impl LocalFactoryApp {
         let local = snap
             .map(|s| s.local.clone())
             .unwrap_or_else(|| github::inspect_local_git(&repo_dir));
+        let gh_env = self
+            .settings
+            .resolve_profile(None, factory.as_ref().and_then(|f| f.default_profile()))
+            .map(|p| p.gh_env())
+            .unwrap_or_default();
         let existing = self
             .settings
             .forge_connection_for_host(&local.host)
@@ -1605,7 +1755,7 @@ impl LocalFactoryApp {
                     .as_ref()
                     .map(|f| f.code_forges.as_slice())
                     .unwrap_or(&[]);
-                match runner::detect_forge_with_hints(&repo_dir, forges, &[]) {
+                match runner::detect_forge_with_hints(&repo_dir, forges, &gh_env) {
                     github::Forge::GitLab => ForgeKind::GitLab,
                     github::Forge::GitHub => ForgeKind::GitHub,
                 }
@@ -1625,6 +1775,13 @@ impl LocalFactoryApp {
                     }
                 }
             });
+        let default_auth = if detected_kind == ForgeKind::GitLab
+            && runner::is_glab_configured_host(&host, &gh_env)
+        {
+            ForgeAuthMode::Cli
+        } else {
+            ForgeAuthMode::ApiToken
+        };
         self.forge_connect_modal = Some(ForgeConnectDraft {
             factory_name: factory_name.to_string(),
             repo_name: repo_name.map(str::to_string),
@@ -1632,10 +1789,7 @@ impl LocalFactoryApp {
             origin_url: local.origin_url,
             kind: detected_kind,
             host,
-            auth: existing
-                .as_ref()
-                .map(|c| c.auth)
-                .unwrap_or(ForgeAuthMode::ApiToken),
+            auth: existing.as_ref().map(|c| c.auth).unwrap_or(default_auth),
             token: existing
                 .as_ref()
                 .map(|c| c.token.clone())
@@ -2043,6 +2197,478 @@ impl LocalFactoryApp {
             cleanup: crate::ofs::WorktreeCleanup::Keep,
         };
         self.new_run_open = true;
+    }
+
+    /// Pre-fill the New Run dialog to investigate and fix a failed CI pipeline / workflow run.
+    pub fn open_new_run_for_pipeline_fix(
+        &mut self,
+        factory_name: &str,
+        repo_name: Option<&str>,
+        pipeline: &github::PipelineRun,
+    ) {
+        let prompt = format!(
+            "Fix failing CI {} on '{}' (commit {}): {}\n\nInspect the CI failure, reproduce and fix it locally, and verify all checks pass.",
+            pipeline.name, pipeline.ref_name, pipeline.sha, pipeline.url
+        );
+        self.new_run_factory = factory_name.to_string();
+        self.new_run_repo = repo_name.unwrap_or_default().to_string();
+        self.new_run_task = prompt;
+        self.new_run_kind = "fix".to_string();
+        self.new_run_branch = format!("ci-{}-fix", pipeline.iid.unwrap_or(pipeline.id));
+        self.new_run_branch_edited = true;
+        if !pipeline.ref_name.starts_with("refs/") {
+            self.new_run_base = pipeline.ref_name.clone();
+        }
+        self.new_run_end = RunEndPolicy {
+            commit: true,
+            push: true,
+            pr: true,
+            cleanup: crate::ofs::WorktreeCleanup::Keep,
+        };
+        self.new_run_open = true;
+    }
+
+    /// Open the recursive git repository discovery modal for `factory_name`.
+    pub fn open_discover_repos_modal(&mut self, factory_name: &str) {
+        let initial_dir = self
+            .load_factory_on_demand(factory_name)
+            .and_then(|f| f.resolve_repo_path(None).ok().map(|(_, p)| p))
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(|| {
+                self.factories
+                    .iter()
+                    .find(|f| f.name == factory_name)
+                    .map(|f| PathBuf::from(&f.path))
+            })
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        let suggested_name = Path::new(&initial_dir)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+
+        self.discover_repos_modal = Some(DiscoverReposDraft {
+            factory_name: factory_name.to_string(),
+            create_new_project: false,
+            new_project_name: suggested_name,
+            root_dir: initial_dir,
+            filter: DiscoverFilter::All,
+            auto_deps: true,
+            elapsed_ms: 0,
+            scanning: false,
+            items: Vec::new(),
+        });
+        self.scan_discover_repos();
+    }
+
+    /// Run a background recursive scan of `discover_repos_modal.root_dir`.
+    pub fn scan_discover_repos(&mut self) {
+        let Some(draft) = self.discover_repos_modal.as_mut() else {
+            return;
+        };
+        let root_str = draft.root_dir.trim().to_string();
+        if root_str.is_empty() {
+            return;
+        }
+        draft.scanning = true;
+        let expanded = expand_home_path(&root_str)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(&root_str));
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let t0 = Instant::now();
+            let repos = runner::discover_git_repos(&expanded, 4);
+            let elapsed_ms = t0.elapsed().as_millis();
+            let _ = tx.send(BgEvent::ReposDiscovered {
+                root_dir: root_str,
+                elapsed_ms,
+                repos,
+            });
+        });
+    }
+
+    /// Save all checked repositories from `discover_repos_modal` into an existing or new project.
+    pub fn import_discovered_repos(&mut self) {
+        let Some(draft) = self.discover_repos_modal.clone() else {
+            return;
+        };
+        let entries = build_discovered_repo_entries(&draft.items, draft.auto_deps);
+        if entries.is_empty() {
+            self.set_status(tr("Select at least one repository to import"), true);
+            return;
+        }
+        let count = entries.len();
+        if draft.create_new_project {
+            let raw_name = draft.new_project_name.trim();
+            if raw_name.is_empty() {
+                self.set_status(tr("Project name cannot be empty"), true);
+                return;
+            }
+            let slug = runner::slugify_branch(raw_name);
+            let base_dir = self.default_workspace_root();
+            let expanded_base = expand_home_path(&base_dir)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(&base_dir));
+            let target_dir = expanded_base.join(&slug);
+            if let Err(msg) = self.prepare_new_project_dir(&slug, &target_dir) {
+                self.set_status(msg, true);
+                return;
+            }
+            if let Err(e) = std::fs::create_dir_all(&target_dir) {
+                self.set_status(
+                    trf("Cannot create {}: {}", &[&target_dir.display(), &e]),
+                    true,
+                );
+                return;
+            }
+            let profile = self.settings.default_profile.trim().to_string();
+            let yaml = match write_base_template(&target_dir).and_then(|()| {
+                let mut doc: serde_yaml::Mapping = serde_yaml::from_str(BASE_TEMPLATE[0].1)?;
+                doc.insert("name".into(), slug.clone().into());
+                if !profile.is_empty() {
+                    doc.insert("x-profile".into(), profile.into());
+                }
+                Ok(serde_yaml::to_string(&doc)?)
+            }) {
+                Ok(y) => y,
+                Err(e) => {
+                    self.set_status(trf("Cannot copy template: {}", &[&e]), true);
+                    return;
+                }
+            };
+            if let Err(e) = std::fs::write(target_dir.join("factory.yaml"), yaml) {
+                self.set_status(trf("Cannot write factory.yaml: {}", &[&e]), true);
+                return;
+            }
+            let _ = std::fs::write(target_dir.join(".gitignore"), "targets.local.yaml\n");
+            match ofs::save_factory_repositories(&target_dir, &entries) {
+                Ok(()) => {
+                    self.discover_repos_modal = None;
+                    self.register_factory(&target_dir.to_string_lossy());
+                    self.selected_factory_name = Some(slug.clone());
+                    self.loaded_factories.remove(&slug);
+                    self.load_factory_on_demand(&slug);
+                    self.new_run_repo_synced_key.clear();
+                    self.selected_tab = NavTab::Projects;
+                    self.set_status(
+                        trf(
+                            "Created project '{}' with {} repository(ies)",
+                            &[&slug, &count],
+                        ),
+                        false,
+                    );
+                }
+                Err(e) => self.set_status(e, true),
+            }
+            return;
+        }
+
+        let Some(frec) = self
+            .factories
+            .iter()
+            .find(|f| f.name == draft.factory_name)
+            .cloned()
+        else {
+            return;
+        };
+        match ofs::save_factory_repositories(Path::new(&frec.path), &entries) {
+            Ok(()) => {
+                self.discover_repos_modal = None;
+                self.loaded_factories.remove(&draft.factory_name);
+                self.load_factory_on_demand(&draft.factory_name);
+                self.new_run_repo_synced_key.clear();
+                self.set_status(trf("Imported {} repository(ies)", &[&count]), false);
+            }
+            Err(e) => self.set_status(e, true),
+        }
+    }
+
+    /// Open the Add / Edit Repository modal for `factory_name`.
+    pub fn open_edit_repo_modal(&mut self, factory_name: &str, existing_name: Option<&str>) {
+        let factory = self.load_factory_on_demand(factory_name).cloned();
+        let draft = if let (Some(f), Some(name)) = (&factory, existing_name) {
+            let cfg = f.repo_config(name);
+            let local_path = f
+                .targets
+                .as_ref()
+                .and_then(|t| t.repositories.get(name))
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            EditRepoDraft {
+                factory_name: factory_name.to_string(),
+                original_name: Some(name.to_string()),
+                name: name.to_string(),
+                owner: cfg.map(|c| c.owner.clone()).unwrap_or_default(),
+                code_forge: cfg.and_then(|c| c.code_forge.clone()).unwrap_or_default(),
+                local_path,
+                default_branch: cfg
+                    .and_then(|c| c.default_branch().map(str::to_string))
+                    .unwrap_or_default(),
+                default_access: cfg
+                    .map(ofs::RepositoryConfig::default_access)
+                    .unwrap_or(ofs::RepoAccessMode::Writable),
+                depends_on: cfg
+                    .map(ofs::RepositoryConfig::depends_on)
+                    .unwrap_or_default(),
+                description: cfg
+                    .and_then(|c| c.description().map(str::to_string))
+                    .unwrap_or_default(),
+            }
+        } else {
+            EditRepoDraft {
+                factory_name: factory_name.to_string(),
+                original_name: None,
+                name: String::new(),
+                owner: String::new(),
+                code_forge: String::new(),
+                local_path: String::new(),
+                default_branch: String::new(),
+                default_access: ofs::RepoAccessMode::ReadOnly,
+                depends_on: Vec::new(),
+                description: String::new(),
+            }
+        };
+        self.edit_repo_modal = Some(draft);
+    }
+
+    /// Save changes from `edit_repo_modal` to `factory.yaml` + `targets.local.yaml`.
+    pub fn save_edit_repo_modal(&mut self) {
+        let Some(draft) = self.edit_repo_modal.clone() else {
+            return;
+        };
+        let Some(frec) = self
+            .factories
+            .iter()
+            .find(|f| f.name == draft.factory_name)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(factory) = self.load_factory_on_demand(&draft.factory_name).cloned() else {
+            return;
+        };
+        let new_name = draft.name.trim().to_string();
+        if new_name.is_empty() {
+            self.set_status(tr("Repository name cannot be empty"), true);
+            return;
+        }
+        let local_path = expand_home_path(&draft.local_path)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(draft.local_path.trim()));
+
+        let mut entries: Vec<ofs::RepoEntryInput> = factory
+            .repositories
+            .iter()
+            .map(|r| {
+                let lp = factory
+                    .targets
+                    .as_ref()
+                    .and_then(|t| t.repositories.get(&r.name))
+                    .cloned()
+                    .unwrap_or_default();
+                ofs::RepoEntryInput {
+                    name: r.name.clone(),
+                    owner: r.owner.clone(),
+                    code_forge: r.code_forge.clone(),
+                    local_path: lp,
+                    default_branch: r.default_branch().map(str::to_string),
+                    depends_on: r.depends_on(),
+                    default_access: r.default_access(),
+                    description: r.description().map(str::to_string),
+                }
+            })
+            .collect();
+
+        let edited = ofs::RepoEntryInput {
+            name: new_name.clone(),
+            owner: draft.owner.trim().to_string(),
+            code_forge: (!draft.code_forge.trim().is_empty())
+                .then(|| draft.code_forge.trim().to_string()),
+            local_path,
+            default_branch: (!draft.default_branch.trim().is_empty())
+                .then(|| draft.default_branch.trim().to_string()),
+            depends_on: draft.depends_on.clone(),
+            default_access: draft.default_access,
+            description: (!draft.description.trim().is_empty())
+                .then(|| draft.description.trim().to_string()),
+        };
+
+        if let Some(orig) = &draft.original_name {
+            if let Some(slot) = entries.iter_mut().find(|e| &e.name == orig) {
+                *slot = edited;
+            } else {
+                entries.push(edited);
+            }
+            if orig != &new_name {
+                for e in &mut entries {
+                    for d in &mut e.depends_on {
+                        if d == orig {
+                            *d = new_name.clone();
+                        }
+                    }
+                }
+            }
+        } else {
+            entries.push(edited);
+        }
+
+        match ofs::save_factory_repositories(Path::new(&frec.path), &entries) {
+            Ok(()) => {
+                self.edit_repo_modal = None;
+                self.loaded_factories.remove(&draft.factory_name);
+                self.load_factory_on_demand(&draft.factory_name);
+                self.new_run_repo_synced_key.clear();
+                self.set_status(trf("Saved repository '{}'", &[&new_name]), false);
+            }
+            Err(e) => self.set_status(e, true),
+        }
+    }
+
+    /// Remove a repository from a multi-repo factory.
+    pub fn remove_repo_from_factory(&mut self, factory_name: &str, repo_name: &str) {
+        let Some(frec) = self
+            .factories
+            .iter()
+            .find(|f| f.name == factory_name)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(factory) = self.load_factory_on_demand(factory_name).cloned() else {
+            return;
+        };
+        let entries: Vec<ofs::RepoEntryInput> = factory
+            .repositories
+            .iter()
+            .filter(|r| r.name != repo_name)
+            .map(|r| {
+                let lp = factory
+                    .targets
+                    .as_ref()
+                    .and_then(|t| t.repositories.get(&r.name))
+                    .cloned()
+                    .unwrap_or_default();
+                ofs::RepoEntryInput {
+                    name: r.name.clone(),
+                    owner: r.owner.clone(),
+                    code_forge: r.code_forge.clone(),
+                    local_path: lp,
+                    default_branch: r.default_branch().map(str::to_string),
+                    depends_on: r
+                        .depends_on()
+                        .into_iter()
+                        .filter(|d| d != repo_name)
+                        .collect(),
+                    default_access: r.default_access(),
+                    description: r.description().map(str::to_string),
+                }
+            })
+            .collect();
+        match ofs::save_factory_repositories(Path::new(&frec.path), &entries) {
+            Ok(()) => {
+                self.loaded_factories.remove(factory_name);
+                self.load_factory_on_demand(factory_name);
+                self.new_run_repo_synced_key.clear();
+                self.set_status(trf("Removed repository '{}'", &[&repo_name]), false);
+            }
+            Err(e) => self.set_status(e, true),
+        }
+    }
+
+    /// Synchronize `new_run_repo_modes` when the selected factory or target repository changes:
+    /// target repo is `Writable`, its transitive dependencies default to `ReadOnly` (or their
+    /// configured default access), and unrelated repos default to `Excluded`.
+    pub fn sync_new_run_repo_modes(&mut self) {
+        let Some(factory) = self.get_loaded_factory(&self.new_run_factory).cloned() else {
+            self.new_run_repo_modes.clear();
+            self.new_run_repo_synced_key.clear();
+            return;
+        };
+        let names: Vec<String> = factory
+            .repo_names()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        if names.len() <= 1 {
+            self.new_run_repo_modes.clear();
+            self.new_run_repo_synced_key.clear();
+            return;
+        }
+        let target = if !self.new_run_repo.is_empty() && names.contains(&self.new_run_repo) {
+            self.new_run_repo.clone()
+        } else {
+            names[0].clone()
+        };
+        let key = format!("{}::{target}::{}", factory.name, names.join(","));
+        if self.new_run_repo_synced_key == key {
+            return;
+        }
+        self.new_run_repo_synced_key = key;
+        self.new_run_repo_modes.clear();
+        let deps: HashSet<String> = factory
+            .transitive_dependencies(&target)
+            .into_iter()
+            .collect();
+        for n in names {
+            let mode = if n == target {
+                ofs::RepoAccessMode::Writable
+            } else if deps.contains(&n) {
+                ofs::RepoAccessMode::ReadOnly
+            } else {
+                ofs::RepoAccessMode::Excluded
+            };
+            self.new_run_repo_modes.insert(n, mode);
+        }
+    }
+
+    /// Push all modified writable repositories and create chained MRs/PRs in topological order
+    /// from the Run Hub PR tab.
+    pub fn trigger_multi_repo_finish(
+        &mut self,
+        run_id: String,
+        worktree: PathBuf,
+        task: String,
+        push: bool,
+        pr: bool,
+    ) {
+        if self.multi_repo_finish_busy.contains(&run_id) {
+            return;
+        }
+        self.multi_repo_finish_busy.insert(run_id.clone());
+        let data_dir = self.cfg.data_dir.clone();
+        let db_path = self.db_path();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let res = (|| -> Result<Vec<String>> {
+                let mut manifest = runner::load_workspace_manifest(&worktree)
+                    .ok_or_else(|| anyhow!("Not a multi-repository workspace"))?;
+                let settings = Settings::load(&data_dir);
+                let policy = RunEndPolicy {
+                    commit: true,
+                    push,
+                    pr,
+                    cleanup: crate::ofs::WorktreeCleanup::Keep,
+                };
+                let done = runner::finish_run_workspace(&mut manifest, &task, &policy, |wt| {
+                    let host = runner::origin_remote_url(wt)
+                        .and_then(|u| runner::parse_remote_host_and_path(&u))
+                        .map(|(h, _)| h)
+                        .unwrap_or_default();
+                    github::merge_forge_env(settings.forge_connection_for_host(&host), &[])
+                })?;
+                if let Ok(db) = Database::open(&db_path) {
+                    let _ = db.add_stage_event(&run_id, "end", "finish", &json!({ "done": done }));
+                }
+                Ok(done)
+            })()
+            .map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::MultiRepoFinished {
+                run_id,
+                result: res,
+            });
+        });
     }
 
     /// Close or kill an interactive PTY session and sync the run's terminal status to DB.
@@ -2617,20 +3243,166 @@ impl LocalFactoryApp {
                                 self.new_project_dir = display;
                             }
                             FolderPickerTarget::NewProjectRepoDir => {
-                                if self.new_project_repo_name.trim().is_empty() {
+                                let chosen_path = Path::new(&chosen);
+                                if !chosen_path.join(".git").exists() {
+                                    // Parent folder without `.git`: switch straight to multi-repo scan.
+                                    self.new_project_multi_repo = true;
+                                    self.new_project_scan_dir = chosen.clone();
+                                    if self.new_project_name.trim().is_empty() {
+                                        if let Some(name) =
+                                            chosen_path.file_name().and_then(|n| n.to_str())
+                                        {
+                                            self.new_project_name = name.to_string();
+                                        }
+                                    }
+                                    self.scan_new_project_repos();
+                                } else {
+                                    if self.new_project_repo_name.trim().is_empty() {
+                                        if let Some(name) =
+                                            chosen_path.file_name().and_then(|n| n.to_str())
+                                        {
+                                            self.new_project_repo_name = name.to_string();
+                                        }
+                                    }
+                                    if self.new_project_name.trim().is_empty() {
+                                        if let Some(name) =
+                                            chosen_path.file_name().and_then(|n| n.to_str())
+                                        {
+                                            self.new_project_name = name.to_string();
+                                        }
+                                    }
+                                    self.new_project_repo_path = chosen;
+                                }
+                            }
+                            FolderPickerTarget::NewProjectScanDir => {
+                                if self.new_project_name.trim().is_empty() {
                                     if let Some(name) =
                                         Path::new(&chosen).file_name().and_then(|n| n.to_str())
                                     {
-                                        self.new_project_repo_name = name.to_string();
+                                        self.new_project_name = name.to_string();
                                     }
                                 }
-                                self.new_project_repo_path = chosen;
+                                self.new_project_scan_dir = chosen;
+                                self.scan_new_project_repos();
+                            }
+                            FolderPickerTarget::DiscoverReposRoot => {
+                                if let Some(d) = self.discover_repos_modal.as_mut() {
+                                    if let Some(name) =
+                                        Path::new(&chosen).file_name().and_then(|n| n.to_str())
+                                    {
+                                        d.new_project_name = name.to_string();
+                                    }
+                                    d.root_dir = chosen;
+                                }
+                                self.scan_discover_repos();
+                            }
+                            FolderPickerTarget::EditRepoPath => {
+                                if let Some(d) = self.edit_repo_modal.as_mut() {
+                                    d.local_path = chosen.clone();
+                                    let p = Path::new(&chosen);
+                                    if d.name.trim().is_empty() {
+                                        if let Some(n) = p.file_name().and_then(|x| x.to_str()) {
+                                            d.name = n.to_string();
+                                        }
+                                    }
+                                    let (own, forge) = runner::detect_git_repo_meta(p);
+                                    if d.owner.trim().is_empty() {
+                                        if let Some(o) = own {
+                                            d.owner = o;
+                                        }
+                                    }
+                                    if d.code_forge.trim().is_empty() {
+                                        if let Some(f) = forge {
+                                            d.code_forge = f;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                     Ok(None) => {}
                     Err(e) => self.set_status(e, true),
                 },
+                BgEvent::ReposDiscovered {
+                    root_dir,
+                    elapsed_ms,
+                    repos,
+                } => {
+                    if let Some(draft) = self.discover_repos_modal.as_mut() {
+                        if draft.root_dir == root_dir {
+                            draft.scanning = false;
+                            draft.elapsed_ms = elapsed_ms;
+                            let existing_names: HashSet<String> = self
+                                .loaded_factories
+                                .get(&draft.factory_name)
+                                .map(|f| f.repositories.iter().map(|r| r.name.clone()).collect())
+                                .unwrap_or_default();
+                            draft.items = repos
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, r)| {
+                                    let is_archive = r.rel_path.to_lowercase().contains("archive")
+                                        || r.name.to_lowercase().contains("legacy");
+                                    let access = if idx == 0 && !is_archive {
+                                        ofs::RepoAccessMode::Writable
+                                    } else if let Some(cfg) = self
+                                        .loaded_factories
+                                        .get(&draft.factory_name)
+                                        .and_then(|f| f.repo_config(&r.name))
+                                    {
+                                        cfg.default_access()
+                                    } else {
+                                        ofs::RepoAccessMode::ReadOnly
+                                    };
+                                    DiscoveredRepoDraft {
+                                        selected: !is_archive || existing_names.contains(&r.name),
+                                        repo: r.clone(),
+                                        access,
+                                    }
+                                })
+                                .collect();
+                        }
+                    }
+                    if self.new_project_open && self.new_project_scan_dir.trim() == root_dir {
+                        self.new_project_scan_busy = false;
+                        self.new_project_scan_ms = elapsed_ms;
+                        self.new_project_scan_items = repos
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, r)| {
+                                let is_archive = r.rel_path.to_lowercase().contains("archive")
+                                    || r.name.to_lowercase().contains("legacy");
+                                let access = if idx == 0 && !is_archive {
+                                    ofs::RepoAccessMode::Writable
+                                } else {
+                                    ofs::RepoAccessMode::ReadOnly
+                                };
+                                DiscoveredRepoDraft {
+                                    selected: !is_archive,
+                                    repo: r,
+                                    access,
+                                }
+                            })
+                            .collect();
+                    }
+                }
+                BgEvent::MultiRepoFinished { run_id, result } => {
+                    self.multi_repo_finish_busy.remove(&run_id);
+                    match result {
+                        Ok(done) => {
+                            let summary = if done.is_empty() {
+                                tr("No modified writable repository to push.").to_string()
+                            } else {
+                                done.join(" · ")
+                            };
+                            self.set_status(summary, false);
+                            self.refresh_from_db();
+                        }
+                        Err(e) => {
+                            self.set_status(e, true);
+                        }
+                    }
+                }
                 BgEvent::GitHub { key, result } => {
                     self.github_loading.remove(&key);
                     self.github_fetched.insert(key.clone(), Instant::now());
@@ -2883,6 +3655,40 @@ impl LocalFactoryApp {
     pub fn open_archive_factory(&mut self, factory_name: &str) {
         self.archive_confirm_factory = Some(factory_name.to_string());
         self.archive_confirm_input.clear();
+    }
+
+    /// Ensure `target_dir` is free to scaffold a new project.
+    /// If a `factory.yaml` already exists there because `slug` was previously archived, move the
+    /// old folder aside into `<parent>/.archived/<slug>-<ts>` so no files are lost and the user
+    /// can cleanly recreate a fresh project with the same name.
+    fn prepare_new_project_dir(&self, slug: &str, target_dir: &Path) -> Result<(), String> {
+        if !target_dir.join("factory.yaml").exists() {
+            return Ok(());
+        }
+        let is_archived = Database::open(&self.db_path())
+            .ok()
+            .and_then(|db| db.get_factory_by_name(slug).ok().flatten())
+            .is_some_and(|rec| rec.archived);
+        if is_archived {
+            let parent = target_dir.parent().unwrap_or(target_dir);
+            let archive_root = parent.join(".archived");
+            std::fs::create_dir_all(&archive_root)
+                .map_err(|e| trf("Cannot archive previous folder: {}", &[&e]))?;
+            let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+            let mut dest = archive_root.join(format!("{slug}-{ts}"));
+            let mut n = 1usize;
+            while dest.exists() {
+                dest = archive_root.join(format!("{slug}-{ts}-{n}"));
+                n += 1;
+            }
+            std::fs::rename(target_dir, &dest)
+                .map_err(|e| trf("Cannot archive previous folder: {}", &[&e]))?;
+            return Ok(());
+        }
+        Err(trf(
+            "A project already exists in {} (import it or choose another name)",
+            &[&target_dir.display()],
+        ))
     }
 
     pub fn archive_factory(&mut self, factory_name: &str) {
@@ -3440,14 +4246,89 @@ impl LocalFactoryApp {
             .join(&factory.name)
             .join(&run_id);
 
-        let wt_info =
-            match runner::create_worktree(&target_repo, &worktree_dir, &branch, base.as_deref()) {
+        self.sync_new_run_repo_modes();
+        let included_multi: Vec<(String, ofs::RepoAccessMode)> = self
+            .new_run_repo_modes
+            .iter()
+            .filter(|(_, m)| **m != ofs::RepoAccessMode::Excluded)
+            .map(|(n, m)| (n.clone(), *m))
+            .collect();
+
+        let (wt_info, agent_task) = if included_multi.len() > 1 {
+            let subset: Vec<String> = included_multi.iter().map(|(n, _)| n.clone()).collect();
+            let ordered = factory.topological_repo_order(&subset).unwrap_or(subset);
+            let mode_lookup: HashMap<String, ofs::RepoAccessMode> =
+                included_multi.into_iter().collect();
+            let mut specs = Vec::new();
+            for rname in ordered {
+                let Ok((_, rpath)) = factory.resolve_repo_path(Some(&rname)) else {
+                    continue;
+                };
+                let access = mode_lookup
+                    .get(&rname)
+                    .copied()
+                    .unwrap_or(ofs::RepoAccessMode::ReadOnly);
+                let base_ref = if repo_name.as_deref() == Some(rname.as_str())
+                    && !self.new_run_base.trim().is_empty()
+                {
+                    Some(self.new_run_base.trim().to_string())
+                } else {
+                    factory
+                        .repo_default_branch(Some(&rname))
+                        .map(str::to_string)
+                };
+                let depends_on = factory
+                    .repo_config(&rname)
+                    .map(ofs::RepositoryConfig::depends_on)
+                    .unwrap_or_default();
+                specs.push(runner::RunRepoRequest {
+                    name: rname,
+                    repo_path: rpath,
+                    access,
+                    base_ref,
+                    depends_on,
+                });
+            }
+            let manifest = match runner::create_multi_repo_workspace(
+                &worktree_dir,
+                &run_id,
+                &branch,
+                &specs,
+            ) {
+                Ok(m) => m,
+                Err(e) => {
+                    self.set_status(
+                        trf("Failed to create multi-repo workspace: {}", &[&e]),
+                        true,
+                    );
+                    return;
+                }
+            };
+            let ctx = runner::workspace_context_prompt(&manifest);
+            let combined_task = format!("{ctx}\n\n## Task\n{task}");
+            (
+                runner::WorktreeInfo {
+                    path: manifest.workspace_dir,
+                    branch: manifest.branch,
+                    base_sha: String::new(),
+                },
+                combined_task,
+            )
+        } else {
+            let wt = match runner::create_worktree(
+                &target_repo,
+                &worktree_dir,
+                &branch,
+                base.as_deref(),
+            ) {
                 Ok(info) => info,
                 Err(e) => {
                     self.set_status(trf("Failed to create worktree: {}", &[&e]), true);
                     return;
                 }
             };
+            (wt, task.clone())
+        };
 
         let lfactory_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("lfactory"));
         let cache_root = default_cache_dir();
@@ -3534,7 +4415,7 @@ impl LocalFactoryApp {
                     &factory,
                     &run_id,
                     &session_id,
-                    &task,
+                    &agent_task,
                     &wt_info.path,
                     &gen_cfg,
                 );
@@ -3580,7 +4461,7 @@ impl LocalFactoryApp {
                         &factory,
                         &rid,
                         &session_id,
-                        &task,
+                        &agent_task,
                         &wt_path,
                         &gen_cfg,
                         GatePolicy::Approve,
@@ -4375,19 +5256,37 @@ fn finish_run_now(
     if policy.is_noop() {
         return;
     }
-    let merged_env = if let Some(data_dir) = db_path.parent() {
-        let settings = Settings::load(data_dir);
-        let host = runner::origin_remote_url(worktree)
-            .and_then(|u| runner::parse_remote_host_and_path(&u))
-            .map(|(h, _)| h)
-            .unwrap_or_default();
-        github::merge_forge_env(settings.forge_connection_for_host(&host), env)
+    let payload = if let Some(mut manifest) = runner::load_workspace_manifest(worktree) {
+        let settings = db_path.parent().map(Settings::load);
+        match runner::finish_run_workspace(&mut manifest, task, policy, |wt| {
+            if let Some(ref s) = settings {
+                let host = runner::origin_remote_url(wt)
+                    .and_then(|u| runner::parse_remote_host_and_path(&u))
+                    .map(|(h, _)| h)
+                    .unwrap_or_default();
+                github::merge_forge_env(s.forge_connection_for_host(&host), env)
+            } else {
+                env.to_vec()
+            }
+        }) {
+            Ok(done) => json!({ "done": done }),
+            Err(e) => json!({ "error": e.to_string() }),
+        }
     } else {
-        env.to_vec()
-    };
-    let payload = match runner::finish_run(worktree, branch, task, policy, &merged_env) {
-        Ok(done) => json!({ "done": done }),
-        Err(e) => json!({ "error": e.to_string() }),
+        let merged_env = if let Some(data_dir) = db_path.parent() {
+            let settings = Settings::load(data_dir);
+            let host = runner::origin_remote_url(worktree)
+                .and_then(|u| runner::parse_remote_host_and_path(&u))
+                .map(|(h, _)| h)
+                .unwrap_or_default();
+            github::merge_forge_env(settings.forge_connection_for_host(&host), env)
+        } else {
+            env.to_vec()
+        };
+        match runner::finish_run(worktree, branch, task, policy, &merged_env) {
+            Ok(done) => json!({ "done": done }),
+            Err(e) => json!({ "error": e.to_string() }),
+        }
     };
     if let Ok(db) = Database::open(db_path) {
         let _ = db.add_stage_event(run_id, "end", "finish", &payload);
@@ -4722,6 +5621,43 @@ pub fn ordered_blueprint_stages(bp: &BlueprintConfig) -> Vec<&StageConfig> {
     }
 
     ordered
+}
+
+fn build_discovered_repo_entries(
+    items: &[DiscoveredRepoDraft],
+    auto_deps: bool,
+) -> Vec<ofs::RepoEntryInput> {
+    let selected_names: HashSet<String> = items
+        .iter()
+        .filter(|i| i.selected)
+        .map(|i| i.repo.name.clone())
+        .collect();
+    items
+        .iter()
+        .filter(|i| i.selected)
+        .map(|i| {
+            let deps = if auto_deps {
+                i.repo
+                    .inferred_deps
+                    .iter()
+                    .map(|(d, _)| d.clone())
+                    .filter(|d| selected_names.contains(d))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            ofs::RepoEntryInput {
+                name: i.repo.name.clone(),
+                owner: i.repo.owner.clone(),
+                code_forge: i.repo.forge.clone(),
+                local_path: i.repo.path.clone(),
+                default_branch: Some(i.repo.default_branch.clone()),
+                depends_on: deps,
+                default_access: i.access,
+                description: None,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

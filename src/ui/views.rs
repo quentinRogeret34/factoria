@@ -19,8 +19,8 @@ use crate::runner;
 use crate::scorers::{ScoreOutput, Violation};
 use crate::ui::app::{
     aggregate_run_score, ordered_blueprint_stages, short_id, BenchLiveState, Completion,
-    FolderPickerTarget, LocalFactoryApp, NavTab, RunHubTab, RunMode, TreeEdit, UpdateState,
-    VersioningTab,
+    DiscoverFilter, FolderPickerTarget, LocalFactoryApp, NavTab, RunHubTab, RunMode, TreeEdit,
+    UpdateState, VersioningTab,
 };
 use crate::ui::editor;
 use crate::ui::i18n::{tr, trf};
@@ -1872,6 +1872,12 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     if app.new_issue_modal.is_some() {
         render_new_issue_modal(ctx, app);
     }
+    if app.discover_repos_modal.is_some() {
+        render_discover_repos_modal(ctx, app);
+    }
+    if app.edit_repo_modal.is_some() {
+        render_edit_repo_modal(ctx, app);
+    }
     if app.add_factory_open {
         let mut register = false;
         let mut browse = false;
@@ -1984,7 +1990,7 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                 }
                 if repo_names.len() > 1 {
                     ui.add_space(10.0);
-                    ui.label(theme::muted("Repository"));
+                    ui.label(theme::muted("Primary target repository"));
                     ui.horizontal_wrapped(|ui| {
                         let active_repo = if app.new_run_repo.is_empty() {
                             repo_names[0].clone()
@@ -1998,6 +2004,189 @@ pub fn render_modals(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                             }
                         }
                     });
+
+                    app.sync_new_run_repo_modes();
+                    if let Some(factory) = app.get_loaded_factory(&app.new_run_factory).cloned() {
+                        let active_repo = if app.new_run_repo.is_empty() {
+                            repo_names[0].clone()
+                        } else {
+                            app.new_run_repo.clone()
+                        };
+                        let direct_deps: std::collections::HashSet<String> = factory
+                            .repo_config(&active_repo)
+                            .map(|r| r.depends_on().into_iter().collect())
+                            .unwrap_or_default();
+                        let transitive_deps: std::collections::HashSet<String> = factory
+                            .transitive_dependencies(&active_repo)
+                            .into_iter()
+                            .collect();
+                        let writable_count = app
+                            .new_run_repo_modes
+                            .values()
+                            .filter(|m| **m == crate::ofs::RepoAccessMode::Writable)
+                            .count();
+                        let ro_count = app
+                            .new_run_repo_modes
+                            .values()
+                            .filter(|m| **m == crate::ofs::RepoAccessMode::ReadOnly)
+                            .count();
+                        let writable_names: Vec<String> = app
+                            .new_run_repo_modes
+                            .iter()
+                            .filter(|(_, m)| **m == crate::ofs::RepoAccessMode::Writable)
+                            .map(|(n, _)| n.clone())
+                            .collect();
+                        let mr_order = factory
+                            .topological_repo_order(&writable_names)
+                            .unwrap_or(writable_names);
+
+                        ui.add_space(8.0);
+                        Frame::new()
+                            .fill(theme::bg_base())
+                            .stroke(Stroke::new(1.0_f32, theme::border()))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                Frame::new()
+                                    .fill(theme::bg_elevated())
+                                    .inner_margin(Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            icon(ui, "workflow", 13.0, theme::teal());
+                                            ui.label(
+                                                RichText::new(tr("Workspace repositories"))
+                                                    .font(theme::semibold(11.5))
+                                                    .color(theme::text_primary()),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.label(theme::muted(&trf(
+                                                        "{} writable · {} read-only",
+                                                        &[&writable_count, &ro_count],
+                                                    )));
+                                                },
+                                            );
+                                        });
+                                    });
+
+                                for rname in &repo_names {
+                                    ui.painter().hline(
+                                        ui.max_rect().x_range(),
+                                        ui.cursor().top(),
+                                        Stroke::new(1.0_f32, theme::border_subtle()),
+                                    );
+                                    let mode = app
+                                        .new_run_repo_modes
+                                        .get(rname)
+                                        .copied()
+                                        .unwrap_or(crate::ofs::RepoAccessMode::Excluded);
+                                    let base_br = factory
+                                        .repo_default_branch(Some(rname))
+                                        .unwrap_or("main");
+                                    let (tag, tag_col) = if *rname == active_repo {
+                                        (tr("Target"), theme::status_done())
+                                    } else if direct_deps.contains(rname) {
+                                        (tr("Dependency"), theme::teal())
+                                    } else if transitive_deps.contains(rname) {
+                                        (tr("Transitive"), theme::text_muted())
+                                    } else {
+                                        (tr("Sibling"), theme::text_muted())
+                                    };
+                                    Frame::new()
+                                        .inner_margin(Margin::symmetric(12, 8))
+                                        .show(ui, |ui| {
+                                            let row_w = ui.available_width();
+                                            let right_w = 264.0_f32;
+                                            let left_w = (row_w - right_w - 12.0).max(160.0);
+                                            ui.set_width(row_w);
+                                            ui.horizontal(|ui| {
+                                                ui.allocate_ui_with_layout(
+                                                    Vec2::new(left_w, 0.0),
+                                                    Layout::top_down(Align::Min),
+                                                    |ui| {
+                                                        ui.set_width(left_w);
+                                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.label(
+                                                                RichText::new(rname)
+                                                                    .font(FontId::monospace(12.0))
+                                                                    .color(theme::text_primary()),
+                                                            );
+                                                            theme::badge_pill(
+                                                                ui,
+                                                                tag,
+                                                                tag_col,
+                                                                theme::bg_elevated(),
+                                                            );
+                                                        });
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(format!(
+                                                                    "base: {base_br}"
+                                                                ))
+                                                                .font(FontId::monospace(10.5))
+                                                                .color(theme::text_muted()),
+                                                            )
+                                                            .truncate(),
+                                                        );
+                                                    },
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        let idx = match mode {
+                                                            crate::ofs::RepoAccessMode::Writable => 0,
+                                                            crate::ofs::RepoAccessMode::ReadOnly => 1,
+                                                            crate::ofs::RepoAccessMode::Excluded => 2,
+                                                        };
+                                                        if let Some(next_i) = segment_n(
+                                                            ui,
+                                                            &[
+                                                                tr("Writable"),
+                                                                tr("Read-only"),
+                                                                tr("Excluded"),
+                                                            ],
+                                                            idx,
+                                                        ) {
+                                                            let next_mode = match next_i {
+                                                                0 => crate::ofs::RepoAccessMode::Writable,
+                                                                1 => crate::ofs::RepoAccessMode::ReadOnly,
+                                                                _ => crate::ofs::RepoAccessMode::Excluded,
+                                                            };
+                                                            app.new_run_repo_modes
+                                                                .insert(rname.clone(), next_mode);
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        });
+                                }
+
+                                if mr_order.len() > 1 {
+                                    ui.painter().hline(
+                                        ui.max_rect().x_range(),
+                                        ui.cursor().top(),
+                                        Stroke::new(1.0_f32, theme::border_subtle()),
+                                    );
+                                    Frame::new()
+                                        .fill(theme::bg_elevated())
+                                        .inner_margin(Margin::symmetric(12, 6))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.label(theme::muted("Chained MR order:"));
+                                                ui.label(
+                                                    RichText::new(mr_order.join(" → "))
+                                                        .font(FontId::monospace(11.0))
+                                                        .color(theme::teal()),
+                                                );
+                                            });
+                                        });
+                                }
+                            });
+                    }
                 }
             }
 
@@ -2418,11 +2607,22 @@ pub fn render_toast(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                     color: Color32::from_black_alpha(150),
                 })
                 .show(ui, |ui| {
-                    ui.set_max_width(420.0);
+                    ui.set_max_width(480.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(if is_error { "⚠" } else { "✔" }).color(color));
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        icon(
+                            ui,
+                            if is_error { "octagon-alert" } else { "check" },
+                            14.0,
+                            color,
+                        );
                         ui.label(RichText::new(&msg).size(13.0));
-                        let close = ui.add(egui::Button::new(theme::muted("✕")).frame(false));
+                        let close = ui
+                            .add(
+                                egui::Button::image(icon_image("x", 13.0, theme::text_muted()))
+                                    .frame(false),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
                         close
                             .widget_info(|| WidgetInfo::labeled(Role::Button, true, tr("Dismiss")));
                         if close.clicked() {
@@ -2579,11 +2779,13 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
         return;
     }
 
+    let mut action_select: Option<String> = None;
     let mut action_open: Option<String> = None;
     let mut action_plans: Option<(String, Option<String>)> = None;
     let mut action_run: Option<String> = None;
     let mut action_files: Option<String> = None;
     let mut action_archive: Option<String> = None;
+    let active_project_name = app.active_factory_record().map(|f| f.name.clone());
 
     let factories = app.factories.clone();
     let avail = ui.available_width();
@@ -2632,57 +2834,73 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                                     })
                                     .unwrap_or_default();
 
-                                theme::card_frame().show(ui, |ui| {
+                                let is_active_project =
+                                    active_project_name.as_deref() == Some(f.name.as_str());
+                                let card_frame = if is_active_project {
+                                    theme::card_frame().stroke(Stroke::new(1.0_f32, theme::teal()))
+                                } else {
+                                    theme::card_frame()
+                                };
+                                card_frame.show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        let (rect, _) = ui
-                                            .allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-                                        avatar(ui.painter(), rect.center(), 14.0, &f.name);
-                                        ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 2.0;
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(&f.name)
-                                                        .size(15.0)
-                                                        .color(theme::text_primary()),
-                                                );
-                                                let subtitle = if repos.is_empty() {
-                                                    f.path.clone()
-                                                } else {
-                                                    repos.join(" · ")
-                                                };
-                                                ui.label(
-                                                    RichText::new(truncate(&subtitle, 40))
-                                                        .font(FontId::monospace(11.0))
-                                                        .color(theme::text_muted()),
-                                                );
-                                            });
-                                            let mut stats = vec![
-                                                format!("{} runs", runs.len()),
-                                                theme::format_cost(spend),
-                                            ];
-                                            if let Some(a) = avg {
-                                                stats.push(trf(
-                                                    "average {}%",
-                                                    &[&format!("{:.0}", a * 100.0)],
-                                                ));
-                                            }
-                                            ui.label(theme::muted(&stats.join(" · ")));
-                                        });
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                if pending_gates > 0 {
-                                                    let text = if pending_gates == 1 {
-                                                        tr("1 gate").to_string()
+                                    let hdr_resp = ui
+                                        .horizontal(|ui| {
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                Vec2::splat(30.0),
+                                                Sense::hover(),
+                                            );
+                                            avatar(ui.painter(), rect.center(), 14.0, &f.name);
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new(&f.name)
+                                                            .size(15.0)
+                                                            .color(theme::text_primary()),
+                                                    );
+                                                    let subtitle = if repos.is_empty() {
+                                                        f.path.clone()
                                                     } else {
-                                                        trf("{} gates", &[&pending_gates])
+                                                        repos.join(" · ")
                                                     };
-                                                    mono_badge(ui, &text, theme::amber());
+                                                    ui.label(
+                                                        RichText::new(truncate(&subtitle, 40))
+                                                            .font(FontId::monospace(11.0))
+                                                            .color(theme::text_muted()),
+                                                    );
+                                                });
+                                                let mut stats = vec![
+                                                    format!("{} runs", runs.len()),
+                                                    theme::format_cost(spend),
+                                                ];
+                                                if let Some(a) = avg {
+                                                    stats.push(trf(
+                                                        "average {}%",
+                                                        &[&format!("{:.0}", a * 100.0)],
+                                                    ));
                                                 }
-                                            },
-                                        );
-                                    });
+                                                ui.label(theme::muted(&stats.join(" · ")));
+                                            });
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if pending_gates > 0 {
+                                                        let text = if pending_gates == 1 {
+                                                            tr("1 gate").to_string()
+                                                        } else {
+                                                            trf("{} gates", &[&pending_gates])
+                                                        };
+                                                        mono_badge(ui, &text, theme::amber());
+                                                    }
+                                                },
+                                            );
+                                        })
+                                        .response
+                                        .interact(Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if hdr_resp.clicked() {
+                                        action_select = Some(f.name.clone());
+                                    }
 
                                     if !plans.is_empty() {
                                         ui.add_space(10.0);
@@ -2843,8 +3061,16 @@ fn render_projects_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                 });
                 ui.add_space(GAP);
             }
+
+            if let Some(active_name) = app.active_factory_record().map(|f| f.name.clone()) {
+                ui.add_space(6.0);
+                render_project_repos_panel(ui, app, &active_name);
+            }
         });
 
+    if let Some(name) = action_select {
+        select_project(app, &name);
+    }
     if let Some(name) = action_open {
         select_project(app, &name);
         app.selected_tab = NavTab::Runs;
@@ -3790,7 +4016,11 @@ fn render_sessions_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
                         }
                         if has_pty
                             && ui
-                                .add(egui::Button::new(theme::muted("✕")).frame(false))
+                                .add(
+                                    egui::Button::image(icon_image("x", 12.0, theme::text_muted()))
+                                        .frame(false),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                         {
                             close = Some(id.clone());
@@ -6701,8 +6931,17 @@ fn render_run_hub(ui: &mut Ui, app: &mut LocalFactoryApp) {
         RunHubTab::Gates => render_gates_view(ui, app),
         RunHubTab::Scores => render_scores_view(ui, app),
         RunHubTab::Pr => {
-            run_finish_card(ui, app, &run);
-            render_github_view(ui, app);
+            if let Some(manifest) = run
+                .worktree
+                .as_deref()
+                .map(Path::new)
+                .and_then(runner::load_workspace_manifest)
+            {
+                render_multi_repo_run_pr(ui, app, &run, &manifest);
+            } else {
+                run_finish_card(ui, app, &run);
+                render_github_view(ui, app);
+            }
         }
     }
     ui.ctx()
@@ -10448,6 +10687,8 @@ fn render_new_project_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     let mut create = false;
     let mut pick_dir = false;
     let mut pick_repo = false;
+    let mut pick_scan_dir = false;
+    let mut trigger_scan = false;
     let profile_names: Vec<String> = app
         .settings
         .profiles
@@ -10455,18 +10696,34 @@ fn render_new_project_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
         .map(|p| p.name.clone())
         .collect();
 
+    let selected_scan_count = app
+        .new_project_scan_items
+        .iter()
+        .filter(|i| i.selected)
+        .count();
+    let scan_links_count: usize = app
+        .new_project_scan_items
+        .iter()
+        .map(|i| i.repo.inferred_deps.len())
+        .sum();
+
+    let modal_w = if app.new_project_multi_repo {
+        700.0
+    } else {
+        580.0
+    };
     let resp = egui::Modal::new(Id::unique("new_project_modal"))
         .backdrop_color(Color32::from_black_alpha(170))
         .frame(modal_frame())
         .show(ctx, |ui| {
-            ui.set_width(580.0);
+            ui.set_width(modal_w);
             ui.label(RichText::new(tr("New project")).size(18.0));
             ui.label(theme::caption(
                 "Create a minimal Open Factory Spec project directory.",
             ));
             ui.add_space(14.0);
 
-            let half = 278.0;
+            let half = (modal_w - 16.0) * 0.5;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
                 labeled(ui, "Project name", |ui| {
@@ -10480,7 +10737,12 @@ fn render_new_project_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
             ui.add_space(12.0);
             labeled(ui, "Factory folder", |ui| {
                 ui.horizontal(|ui| {
-                    styled_input(ui, &mut app.new_project_dir, 468.0, "~/Developer/factories");
+                    styled_input(
+                        ui,
+                        &mut app.new_project_dir,
+                        modal_w - 112.0,
+                        "~/Developer/factories",
+                    );
                     if browse_button(ui).clicked() {
                         pick_dir = true;
                     }
@@ -10497,27 +10759,145 @@ fn render_new_project_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
             )));
 
             ui.add_space(12.0);
-            ui.label(theme::card_title("Target git repository"));
-            ui.add_space(6.0);
             ui.horizontal(|ui| {
-                labeled(ui, "Repository name", |ui| {
-                    styled_input(ui, &mut app.new_project_repo_name, 160.0, "app-backend");
+                ui.label(theme::card_title("Target git repositories"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let mode_idx = usize::from(app.new_project_multi_repo);
+                    if let Some(next_i) = segment(
+                        ui,
+                        [tr("Single repo"), tr("Scan folder (multi-repo)")],
+                        mode_idx,
+                    ) {
+                        app.new_project_multi_repo = next_i == 1;
+                    }
                 });
-                ui.add_space(8.0);
-                labeled(ui, "Repository local path", |ui| {
-                    ui.horizontal(|ui| {
-                        styled_input(
+            });
+            ui.add_space(6.0);
+
+            if !app.new_project_multi_repo {
+                ui.horizontal(|ui| {
+                    labeled(ui, "Repository name", |ui| {
+                        styled_input(ui, &mut app.new_project_repo_name, 160.0, "app-backend");
+                    });
+                    ui.add_space(8.0);
+                    labeled(ui, "Repository local path", |ui| {
+                        ui.horizontal(|ui| {
+                            styled_input(
+                                ui,
+                                &mut app.new_project_repo_path,
+                                modal_w - 288.0,
+                                "/home/.../mon-repo",
+                            );
+                            if browse_button(ui).clicked() {
+                                pick_repo = true;
+                            }
+                        });
+                    });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    styled_input(
+                        ui,
+                        &mut app.new_project_scan_dir,
+                        modal_w - 216.0,
+                        "/Users/quentin/Developer/work/maeva",
+                    );
+                    if ui
+                        .add(theme::ghost_button("Browse…").min_size(Vec2::new(92.0, CONTROL_H)))
+                        .clicked()
+                    {
+                        pick_scan_dir = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            !app.new_project_scan_busy
+                                && !app.new_project_scan_dir.trim().is_empty(),
+                            icon_button("refresh-cw", "Scan", false)
+                                .min_size(Vec2::new(104.0, CONTROL_H)),
+                        )
+                        .clicked()
+                    {
+                        trigger_scan = true;
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if app.new_project_scan_busy {
+                        theme::badge_pill(
                             ui,
-                            &mut app.new_project_repo_path,
-                            292.0,
-                            "/home/.../mon-repo",
+                            tr("Scanning..."),
+                            theme::amber(),
+                            theme::alpha(theme::amber(), 26),
                         );
-                        if browse_button(ui).clicked() {
-                            pick_repo = true;
+                    } else if !app.new_project_scan_items.is_empty() {
+                        theme::badge_pill(
+                            ui,
+                            &trf(
+                                "{} repo(s) · {} inferred link(s) ({} ms)",
+                                &[
+                                    &app.new_project_scan_items.len(),
+                                    &scan_links_count,
+                                    &app.new_project_scan_ms,
+                                ],
+                            ),
+                            theme::status_done(),
+                            theme::alpha(theme::status_done(), 26),
+                        );
+                    } else {
+                        ui.label(theme::muted(
+                            "Select a parent folder containing one or more git repositories.",
+                        ));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.checkbox(
+                            &mut app.new_project_scan_auto_deps,
+                            tr("Auto-detect dependencies"),
+                        );
+                        if !app.new_project_scan_items.is_empty()
+                            && ui
+                                .link(
+                                    RichText::new(tr("Select all"))
+                                        .size(11.5)
+                                        .color(theme::teal()),
+                                )
+                                .clicked()
+                        {
+                            for it in &mut app.new_project_scan_items {
+                                it.selected = true;
+                            }
                         }
                     });
                 });
-            });
+                if !app.new_project_scan_items.is_empty() {
+                    ui.add_space(6.0);
+                    Frame::new()
+                        .fill(theme::bg_base())
+                        .stroke(Stroke::new(1.0_f32, theme::border()))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ScrollArea::vertical()
+                                .id_salt("new_project_scan_scroll")
+                                .max_height(210.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    let auto_deps = app.new_project_scan_auto_deps;
+                                    for (idx, item) in
+                                        app.new_project_scan_items.iter_mut().enumerate()
+                                    {
+                                        if idx > 0 {
+                                            ui.painter().hline(
+                                                ui.max_rect().x_range(),
+                                                ui.cursor().top(),
+                                                Stroke::new(1.0_f32, theme::border_subtle()),
+                                            );
+                                        }
+                                        render_discovered_repo_row(ui, item, auto_deps);
+                                    }
+                                });
+                        });
+                }
+            }
 
             ui.add_space(12.0);
             ui.horizontal_top(|ui| {
@@ -10558,9 +10938,16 @@ fn render_new_project_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
 
             ui.add_space(18.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let can = !app.new_project_name.trim().is_empty();
+                let can = !app.new_project_name.trim().is_empty()
+                    && (!app.new_project_multi_repo
+                        || (selected_scan_count > 0 && !app.new_project_scan_busy));
+                let cta_label = if app.new_project_multi_repo && selected_scan_count > 0 {
+                    trf("Create project ({} repo(s))", &[&selected_scan_count])
+                } else {
+                    tr("Create project").to_string()
+                };
                 if ui
-                    .add_enabled(can, theme::primary_button("Create project"))
+                    .add_enabled(can, theme::primary_button(&cta_label))
                     .clicked()
                 {
                     create = true;
@@ -10584,6 +10971,16 @@ fn render_new_project_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
             tr("Repository local path"),
             &app.new_project_repo_path,
         );
+    }
+    if pick_scan_dir {
+        app.pick_folder(
+            FolderPickerTarget::NewProjectScanDir,
+            tr("Select root folder to scan"),
+            &app.new_project_scan_dir,
+        );
+    }
+    if trigger_scan {
+        app.scan_new_project_repos();
     }
     if create {
         app.create_new_project();
@@ -11895,6 +12292,9 @@ fn render_github_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
         .into_iter()
         .map(str::to_string)
         .collect();
+    if repo_names.len() <= 1 {
+        app.versioning_all_repos = false;
+    }
     let selected_repo: Option<String> = {
         let picked = app.github_repo.get(&factory_name).cloned();
         match picked {
@@ -11902,6 +12302,19 @@ fn render_github_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
             _ => repo_names.first().cloned(),
         }
     };
+    if app.versioning_all_repos && repo_names.len() > 1 {
+        for rname in &repo_names {
+            let rk = LocalFactoryApp::github_key(&factory_name, Some(rname));
+            let rloading = app.github_loading.contains(&rk);
+            let rstale = app
+                .github_fetched
+                .get(&rk)
+                .is_none_or(|t| t.elapsed() > GITHUB_REFRESH);
+            if rstale && !rloading {
+                app.refresh_github(&factory_name, Some(rname));
+            }
+        }
+    }
     let key = LocalFactoryApp::github_key(&factory_name, selected_repo.as_deref());
     let loading = app.github_loading.contains(&key);
     let stale = app
@@ -11914,13 +12327,13 @@ fn render_github_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
 
     let snap = match app.github.get(&key) {
         Some(Ok(s)) => Some(s.clone()),
-        Some(Err(e)) => {
+        Some(Err(e)) if !app.versioning_all_repos => {
             padded(ui, |ui| {
                 empty_state(ui, "Repository unavailable", e);
             });
             return;
         }
-        None => None,
+        _ => None,
     };
 
     if embedded {
@@ -11962,7 +12375,9 @@ fn render_github_view(ui: &mut Ui, app: &mut LocalFactoryApp) {
         );
     });
     ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
-        if let Some(snap) = &snap {
+        if app.versioning_all_repos && repo_names.len() > 1 {
+            versioning_all_repos_right_column(ui, app, &factory, &repo_names);
+        } else if let Some(snap) = &snap {
             versioning_right_column(
                 ui,
                 app,
@@ -11989,6 +12404,7 @@ fn versioning_left_column(
     snap: Option<&github::Snapshot>,
 ) {
     let mut open_forge = false;
+    let mut goto_projects = false;
     column_header(ui, |ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
         avatar(ui.painter(), rect.center(), 10.0, &factory.name);
@@ -12048,23 +12464,182 @@ fn versioning_left_column(
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 10.0;
 
-                        // Multi-repo selector when factory has >1 repo
+                        // Multi-repo selector & aggregate toggle when factory has >1 repo
                         if repo_names.len() > 1 {
-                            section_label(ui, "Repository");
-                            let cur = selected_repo.unwrap_or(&repo_names[0]).to_string();
-                            let mut next = cur.clone();
-                            ComboBox::from_id_salt("ver_repo_pick")
-                                .icon(combo_chevron)
-                                .width(ui.available_width())
-                                .selected_text(&cur)
-                                .show_ui(ui, |ui| {
-                                    for r in repo_names {
-                                        ui.selectable_value(&mut next, r.clone(), r);
+                            ui.horizontal(|ui| {
+                                section_label(
+                                    ui,
+                                    &trf("Project repositories ({})", &[&repo_names.len()]),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .link(
+                                            RichText::new(tr("Graph"))
+                                                .size(11.0)
+                                                .color(theme::teal()),
+                                        )
+                                        .clicked()
+                                    {
+                                        goto_projects = true;
                                     }
                                 });
-                            if next != cur {
-                                app.github_repo.insert(factory.name.clone(), next);
+                            });
+
+                            let total_mrs: usize = repo_names
+                                .iter()
+                                .filter_map(|r| {
+                                    let k = LocalFactoryApp::github_key(&factory.name, Some(r));
+                                    app.github
+                                        .get(&k)
+                                        .and_then(|res| res.as_ref().ok())
+                                        .and_then(|s| s.remote.as_ref().ok())
+                                        .map(|rem| rem.prs.len())
+                                })
+                                .sum();
+                            let all_resp = Frame::new()
+                                .fill(if app.versioning_all_repos {
+                                    theme::bg_elevated()
+                                } else {
+                                    theme::bg_card()
+                                })
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    if app.versioning_all_repos {
+                                        theme::border_control()
+                                    } else {
+                                        theme::border_subtle()
+                                    },
+                                ))
+                                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                .inner_margin(Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        icon(ui, "layout-grid", 13.0, theme::text_primary());
+                                        ui.label(
+                                            RichText::new(tr("All repositories"))
+                                                .font(theme::semibold(12.0))
+                                                .color(theme::text_primary()),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!("{total_mrs} MR"))
+                                                        .font(FontId::monospace(10.5))
+                                                        .color(theme::text_secondary()),
+                                                );
+                                            },
+                                        );
+                                    });
+                                })
+                                .response
+                                .interact(Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if all_resp.clicked() {
+                                app.versioning_all_repos = true;
                             }
+
+                            for r in repo_names {
+                                let is_sel =
+                                    !app.versioning_all_repos && selected_repo == Some(r.as_str());
+                                let rk = LocalFactoryApp::github_key(&factory.name, Some(r));
+                                let rsnap = app.github.get(&rk).and_then(|res| res.as_ref().ok());
+                                let rrem = rsnap.and_then(|s| s.remote.as_ref().ok());
+                                let forge_lbl = match rsnap.map(|s| s.forge) {
+                                    Some(github::Forge::GitLab) => "GitLab",
+                                    Some(github::Forge::GitHub) => "GitHub",
+                                    None => factory
+                                        .repo_config(r)
+                                        .and_then(|c| c.code_forge.as_deref())
+                                        .unwrap_or("git"),
+                                };
+                                let mr_n = rrem.map(|x| x.prs.len()).unwrap_or(0);
+                                let dep_lbl = factory
+                                    .repo_config(r)
+                                    .map(|c| c.depends_on())
+                                    .filter(|d| !d.is_empty())
+                                    .map(|d| format!("↳ {}", d.join(", ")))
+                                    .unwrap_or_else(|| tr("Root").to_string());
+                                let ci_col = rrem
+                                    .and_then(|x| x.pipelines.first())
+                                    .map(|p| ci_color(&p.state))
+                                    .unwrap_or_else(|| {
+                                        if rrem.is_some() {
+                                            theme::status_done()
+                                        } else {
+                                            theme::status_idle()
+                                        }
+                                    });
+                                let resp = Frame::new()
+                                    .fill(if is_sel {
+                                        theme::bg_elevated()
+                                    } else {
+                                        theme::bg_card()
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if is_sel {
+                                            theme::border_control()
+                                        } else {
+                                            theme::border_subtle()
+                                        },
+                                    ))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                    .inner_margin(Margin::symmetric(10, 7))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                        ui.horizontal(|ui| {
+                                            let (dr, _) = ui.allocate_exact_size(
+                                                Vec2::splat(8.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().circle_filled(dr.center(), 3.0, ci_col);
+                                            ui.label(
+                                                RichText::new(truncate(r, 18))
+                                                    .font(FontId::monospace(11.5))
+                                                    .color(theme::text_primary()),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    theme::badge_pill(
+                                                        ui,
+                                                        forge_lbl,
+                                                        theme::teal(),
+                                                        theme::bg_elevated(),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(truncate(&dep_lbl, 18))
+                                                    .size(10.5)
+                                                    .color(theme::text_muted()),
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(format!("{mr_n} MR"))
+                                                            .font(FontId::monospace(10.5))
+                                                            .color(theme::text_secondary()),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    })
+                                    .response
+                                    .interact(Sense::click())
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if resp.clicked() {
+                                    app.versioning_all_repos = false;
+                                    app.github_repo.insert(factory.name.clone(), r.clone());
+                                }
+                            }
+                            divider(ui);
                         }
 
                         // Forge connection card
@@ -12411,6 +12986,9 @@ fn versioning_left_column(
     if open_forge {
         app.open_forge_connect(&factory.name, selected_repo, snap);
     }
+    if goto_projects {
+        app.selected_tab = NavTab::Projects;
+    }
     if let Some(branch) = track_branch_req {
         app.add_tracked_branch_for(&factory.name, &branch);
     }
@@ -12480,12 +13058,21 @@ fn versioning_right_column(
     let remote = snap.remote.as_ref().ok();
     let issue_count = remote.map(|r| r.issues.len()).unwrap_or(0);
     let pr_count = remote.map(|r| r.prs.len()).unwrap_or(0);
-    let local_branch_count = snap
-        .local
-        .branches
-        .iter()
-        .filter(|b| b.name != snap.local.default_branch)
-        .count();
+    let pipeline_count = remote.map(|r| r.pipelines.len()).unwrap_or(0);
+    let total_branch_count = {
+        let mut names: std::collections::HashSet<&str> = snap
+            .local
+            .branches
+            .iter()
+            .map(|b| b.name.as_str())
+            .collect();
+        if let Some(rem) = remote {
+            for b in &rem.remote_branches {
+                names.insert(b.name.as_str());
+            }
+        }
+        names.len()
+    };
 
     let mut refresh = false;
     let mut open_forge = false;
@@ -12495,6 +13082,7 @@ fn versioning_right_column(
     let mut cleanup_wt_req: Option<PathBuf> = None;
     let mut run_from_issue_req: Option<github::Issue> = None;
     let mut fix_pr_req: Option<github::PullRequest> = None;
+    let mut fix_pipeline_req: Option<github::PipelineRun> = None;
     let mut open_run_req: Option<String> = None;
 
     let draw_header_contents = |ui: &mut Ui,
@@ -12514,18 +13102,30 @@ fn versioning_right_column(
             (false, true) => trf("Pull requests ({})", &[&pr_count]),
             (false, false) => tr("Pull requests").to_string(),
         };
-        let branches_lbl = trf("Branches ({})", &[&local_branch_count]);
+        let pipelines_lbl = if remote.is_some() {
+            trf("Pipelines ({})", &[&pipeline_count])
+        } else {
+            tr("Pipelines").to_string()
+        };
+        let branches_lbl = trf("Branches ({})", &[&total_branch_count]);
 
         let active_idx = match *tab {
             VersioningTab::Issues => 0,
             VersioningTab::PullRequests => 1,
-            VersioningTab::Branches => 2,
+            VersioningTab::Pipelines => 2,
+            VersioningTab::Branches => 3,
         };
-        let labels = [issues_lbl.as_str(), prs_lbl.as_str(), branches_lbl.as_str()];
+        let labels = [
+            issues_lbl.as_str(),
+            prs_lbl.as_str(),
+            pipelines_lbl.as_str(),
+            branches_lbl.as_str(),
+        ];
         if let Some(i) = segment_n(ui, &labels, active_idx) {
             *tab = match i {
                 0 => VersioningTab::Issues,
                 1 => VersioningTab::PullRequests,
+                2 => VersioningTab::Pipelines,
                 _ => VersioningTab::Branches,
             };
         }
@@ -12556,7 +13156,9 @@ fn versioning_right_column(
                             *open_new_issue = true;
                         }
                     }
-                    VersioningTab::PullRequests | VersioningTab::Branches => {
+                    VersioningTab::PullRequests
+                    | VersioningTab::Pipelines
+                    | VersioningTab::Branches => {
                         let lbl = if gitlab { "New MR" } else { "New PR" };
                         if ui
                             .add(
@@ -12719,6 +13321,15 @@ fn versioning_right_column(
                                 &mut open_forge,
                             );
                         }
+                        VersioningTab::Pipelines => {
+                            versioning_pipelines_tab(
+                                ui,
+                                snap,
+                                gitlab,
+                                &mut fix_pipeline_req,
+                                &mut open_forge,
+                            );
+                        }
                         VersioningTab::Branches => {
                             versioning_branches_tab(
                                 ui,
@@ -12776,6 +13387,9 @@ fn versioning_right_column(
     }
     if let Some(pr) = fix_pr_req {
         app.open_new_run_for_pr_fix(&factory.name, selected_repo, &pr);
+    }
+    if let Some(pipe) = fix_pipeline_req {
+        app.open_new_run_for_pipeline_fix(&factory.name, selected_repo, &pipe);
     }
     if let Some(rid) = open_run_req {
         open_run_hub(app, &rid);
@@ -13066,9 +13680,27 @@ fn versioning_prs_tab(
     if let Ok(rem) = &snap.remote {
         let drafts = rem.prs.iter().filter(|p| p.draft).count();
         let ready = rem.prs.len().saturating_sub(drafts);
-        let failing = rem.prs.iter().filter(|p| p.checks == "failing").count();
-        let pending = rem.prs.iter().filter(|p| p.checks == "pending").count();
-        let passing = rem.prs.iter().filter(|p| p.checks == "passing").count();
+        let mr_failing = rem.prs.iter().filter(|p| p.checks == "failing").count();
+        let mr_pending = rem.prs.iter().filter(|p| p.checks == "pending").count();
+        let mr_passing = rem.prs.iter().filter(|p| p.checks == "passing").count();
+        let (failing, pending, passing) = if mr_failing + mr_pending + mr_passing > 0 {
+            (mr_failing, mr_pending, mr_passing)
+        } else {
+            (
+                rem.pipelines
+                    .iter()
+                    .filter(|p| matches!(p.state.as_str(), "failure" | "failing"))
+                    .count(),
+                rem.pipelines
+                    .iter()
+                    .filter(|p| matches!(p.state.as_str(), "in_progress" | "queued" | "waiting"))
+                    .count(),
+                rem.pipelines
+                    .iter()
+                    .filter(|p| matches!(p.state.as_str(), "success" | "passing"))
+                    .count(),
+            )
+        };
 
         let kpis = [
             (
@@ -13079,7 +13711,10 @@ fn versioning_prs_tab(
                 },
                 trf("{} open", &[&rem.prs.len()]),
                 theme::text_primary(),
-                trf("{} ready · {} draft", &[&ready, &drafts]),
+                trf(
+                    "{} ready · {} draft · {} merged",
+                    &[&ready, &drafts, &rem.recent_merged_prs.len()],
+                ),
             ),
             (
                 if gitlab { "CI Pipelines" } else { "CI Checks" },
@@ -13104,7 +13739,10 @@ fn versioning_prs_tab(
             ),
             (
                 "Local Git & worktrees",
-                trf("{} branch(es)", &[&local_non_default.len()]),
+                trf(
+                    "{} local · {} remote",
+                    &[&local_non_default.len(), &rem.remote_branches.len()],
+                ),
                 theme::text_primary(),
                 trf(
                     "{} worktree(s) · {} unpushed",
@@ -13219,6 +13857,22 @@ fn versioning_prs_tab(
                                                     theme::alpha(col, 28),
                                                 );
                                             }
+                                            if pr.has_conflicts {
+                                                theme::badge_pill(
+                                                    ui,
+                                                    "conflicts",
+                                                    theme::rose(),
+                                                    theme::alpha(theme::rose(), 28),
+                                                );
+                                            }
+                                            for lbl in pr.labels.iter().take(3) {
+                                                theme::badge_pill(
+                                                    ui,
+                                                    lbl,
+                                                    theme::text_secondary(),
+                                                    theme::bg_elevated(),
+                                                );
+                                            }
                                             if ci_failing {
                                                 theme::badge_pill(
                                                     ui,
@@ -13272,6 +13926,22 @@ fn versioning_prs_tab(
                                                         .color(ci_color(pr.checks)),
                                                 );
                                             }
+                                            if pr.notes_count > 0 {
+                                                ui.label(theme::muted(&trf(
+                                                    "· {} comment(s)",
+                                                    &[&pr.notes_count],
+                                                )));
+                                            }
+                                            if !pr.assignees.is_empty() {
+                                                let assigned = pr
+                                                    .assignees
+                                                    .iter()
+                                                    .take(2)
+                                                    .map(|a| format!("@{a}"))
+                                                    .collect::<Vec<_>>()
+                                                    .join(", ");
+                                                ui.label(theme::muted(&format!("· → {assigned}")));
+                                            }
                                         });
                                     });
 
@@ -13315,6 +13985,107 @@ fn versioning_prs_tab(
                     }
                 }
             });
+
+        // Recent merged MRs / PRs
+        if !rem.recent_merged_prs.is_empty() {
+            let merged_title = if gitlab {
+                "Recent merged merge requests"
+            } else {
+                "Recent merged pull requests"
+            };
+            Frame::new()
+                .fill(theme::bg_card())
+                .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(16, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(tr(merged_title))
+                                        .font(theme::semibold(13.5))
+                                        .color(theme::text_primary()),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(theme::muted(&trf(
+                                        "{} recent",
+                                        &[&rem.recent_merged_prs.len()],
+                                    )));
+                                });
+                            });
+                        });
+                    for pr in &rem.recent_merged_prs {
+                        ui.painter().hline(
+                            ui.max_rect().x_range(),
+                            ui.cursor().top(),
+                            Stroke::new(1.0_f32, theme::border_subtle()),
+                        );
+                        Frame::new()
+                            .inner_margin(Margin::symmetric(16, 9))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.horizontal_wrapped(|ui| {
+                                            let (dr, _) = ui.allocate_exact_size(
+                                                Vec2::splat(10.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().circle_filled(
+                                                dr.center(),
+                                                3.5,
+                                                theme::teal(),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!("{prefix}{}", pr.number))
+                                                    .font(FontId::monospace(11.5))
+                                                    .color(theme::text_muted()),
+                                            );
+                                            ui.label(
+                                                RichText::new(truncate(&pr.title, 64))
+                                                    .font(theme::semibold(12.5))
+                                                    .color(theme::text_primary()),
+                                            );
+                                            theme::badge_pill(
+                                                ui,
+                                                "merged",
+                                                theme::teal(),
+                                                theme::alpha(theme::teal(), 26),
+                                            );
+                                        });
+                                        let flow = if pr.target.is_empty() {
+                                            pr.head.clone()
+                                        } else {
+                                            format!("{} → {}", pr.head, pr.target)
+                                        };
+                                        ui.label(theme::muted(&format!(
+                                            "{} · @{} · {}",
+                                            truncate(&flow, 44),
+                                            pr.author,
+                                            theme::time_ago(&pr.updated_at)
+                                        )));
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if !pr.url.is_empty()
+                                            && ui
+                                                .add(
+                                                    icon_button("arrow-up-right", "Open", false)
+                                                        .min_size(Vec2::new(0.0, 28.0)),
+                                                )
+                                                .clicked()
+                                        {
+                                            open_url(&pr.url);
+                                        }
+                                    });
+                                });
+                            });
+                    }
+                });
+        }
     } else {
         theme::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -13386,6 +14157,353 @@ fn versioning_prs_tab(
                         }
                     });
                 });
+            });
+    }
+}
+
+fn format_pipeline_ref(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix("refs/merge-requests/") {
+        if let Some(iid) = rest.split('/').next().filter(|s| !s.is_empty()) {
+            return format!("MR !{iid}");
+        }
+    }
+    raw.to_string()
+}
+
+fn format_pipeline_source(raw: &str) -> &str {
+    match raw {
+        "merge_request_event" | "pull_request" => "MR/PR",
+        "push" => "push",
+        "web" | "workflow_dispatch" => "manual",
+        "schedule" => "schedule",
+        "trigger" | "api" => "api",
+        other => other,
+    }
+}
+
+fn versioning_pipelines_tab(
+    ui: &mut Ui,
+    snap: &github::Snapshot,
+    gitlab: bool,
+    fix_pipeline_req: &mut Option<github::PipelineRun>,
+    open_forge: &mut bool,
+) {
+    let Ok(rem) = &snap.remote else {
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(tr(
+                        "Connect your forge to view CI pipelines and recent commits",
+                    ))
+                    .font(theme::semibold(14.0)),
+                );
+                ui.add_space(8.0);
+                if ui.add(theme::primary_button("Configure")).clicked() {
+                    *open_forge = true;
+                }
+                ui.add_space(10.0);
+            });
+        });
+        return;
+    };
+
+    let passing = rem
+        .pipelines
+        .iter()
+        .filter(|p| matches!(p.state.as_str(), "success" | "passing"))
+        .count();
+    let failing = rem
+        .pipelines
+        .iter()
+        .filter(|p| matches!(p.state.as_str(), "failure" | "failing"))
+        .count();
+    let running = rem
+        .pipelines
+        .iter()
+        .filter(|p| matches!(p.state.as_str(), "in_progress" | "queued" | "waiting"))
+        .count();
+    let cancelled = rem
+        .pipelines
+        .iter()
+        .filter(|p| matches!(p.state.as_str(), "cancelled" | "canceled"))
+        .count();
+    let default_pipe = rem
+        .pipelines
+        .iter()
+        .find(|p| p.ref_name == snap.local.default_branch);
+
+    let kpis = [
+        (
+            if gitlab {
+                "Recent pipelines"
+            } else {
+                "Workflow runs"
+            },
+            trf("{} runs", &[&rem.pipelines.len()]),
+            theme::text_primary(),
+            trf("{} passing · {} failing", &[&passing, &failing]),
+        ),
+        (
+            "Default branch CI",
+            default_pipe
+                .map(|p| tr(&p.state).to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            default_pipe
+                .map(|p| ci_color(&p.state))
+                .unwrap_or_else(theme::text_muted),
+            if snap.local.default_branch.is_empty() {
+                "-".to_string()
+            } else {
+                format!(
+                    "{} · {}",
+                    snap.local.default_branch,
+                    default_pipe
+                        .map(|p| theme::time_ago(&p.updated_at))
+                        .unwrap_or_else(|| "-".to_string())
+                )
+            },
+        ),
+        (
+            "In progress / cancelled",
+            if running > 0 {
+                trf("{} running", &[&running])
+            } else {
+                trf("{} cancelled", &[&cancelled])
+            },
+            if running > 0 {
+                theme::amber()
+            } else {
+                theme::text_secondary()
+            },
+            trf("{} recent commit(s)", &[&rem.recent_commits.len()]),
+        ),
+    ];
+    render_kpi_cards(ui, &kpis);
+
+    // Recent pipelines card
+    let title = if gitlab {
+        "Recent CI pipelines"
+    } else {
+        "Recent workflow runs"
+    };
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            Frame::new()
+                .inner_margin(Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(tr(title))
+                                .font(theme::semibold(13.5))
+                                .color(theme::text_primary()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{} · {}", rem.repo, rem.host))
+                                    .font(FontId::monospace(11.0))
+                                    .color(theme::text_muted()),
+                            );
+                        });
+                    });
+                });
+
+            if rem.pipelines.is_empty() {
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0_f32, theme::border_subtle()),
+                );
+                Frame::new().inner_margin(Margin::same(18)).show(ui, |ui| {
+                    ui.label(theme::caption("No CI pipeline found."));
+                });
+            } else {
+                for p in &rem.pipelines {
+                    ui.painter().hline(
+                        ui.max_rect().x_range(),
+                        ui.cursor().top(),
+                        Stroke::new(1.0_f32, theme::border_subtle()),
+                    );
+                    let col = ci_color(&p.state);
+                    let failed = matches!(p.state.as_str(), "failure" | "failing");
+                    let running_now = matches!(p.state.as_str(), "in_progress" | "queued");
+                    Frame::new()
+                        .fill(if failed {
+                            theme::bg_card_hover()
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .inner_margin(Margin::symmetric(16, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    ui.horizontal_wrapped(|ui| {
+                                        let (dr, _) = ui
+                                            .allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                        fx::status_dot(
+                                            ui.ctx(),
+                                            ui.painter(),
+                                            dr.center(),
+                                            col,
+                                            running_now,
+                                        );
+                                        let id_lbl = match p.iid {
+                                            Some(iid) => format!("#{iid}"),
+                                            None => format!("#{}", p.id),
+                                        };
+                                        ui.label(
+                                            RichText::new(id_lbl)
+                                                .font(FontId::monospace(12.0))
+                                                .color(theme::text_muted()),
+                                        );
+                                        ui.label(
+                                            RichText::new(truncate(
+                                                &format_pipeline_ref(&p.ref_name),
+                                                38,
+                                            ))
+                                            .font(FontId::monospace(12.5))
+                                            .color(theme::text_primary()),
+                                        );
+                                        theme::badge_pill(
+                                            ui,
+                                            tr(&p.state),
+                                            col,
+                                            theme::alpha(col, 28),
+                                        );
+                                        if !p.source.is_empty() {
+                                            theme::badge_pill(
+                                                ui,
+                                                format_pipeline_source(&p.source),
+                                                theme::text_secondary(),
+                                                theme::bg_elevated(),
+                                            );
+                                        }
+                                    });
+                                    let mut meta = Vec::new();
+                                    if !p.sha.is_empty() {
+                                        meta.push(p.sha.clone());
+                                    }
+                                    if !p.name.is_empty() && !p.name.starts_with("pipeline #") {
+                                        meta.push(p.name.clone());
+                                    }
+                                    if !p.updated_at.is_empty() {
+                                        meta.push(theme::time_ago(&p.updated_at));
+                                    }
+                                    ui.label(
+                                        RichText::new(meta.join(" · "))
+                                            .size(11.5)
+                                            .color(theme::text_muted()),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if !p.url.is_empty()
+                                        && ui
+                                            .add(
+                                                icon_button("arrow-up-right", "Open", false)
+                                                    .min_size(Vec2::new(0.0, 28.0)),
+                                            )
+                                            .clicked()
+                                    {
+                                        open_url(&p.url);
+                                    }
+                                    if failed
+                                        && ui
+                                            .add(
+                                                theme::tinted_button("Fix with run", theme::rose())
+                                                    .min_size(Vec2::new(0.0, 28.0)),
+                                            )
+                                            .clicked()
+                                    {
+                                        *fix_pipeline_req = Some(p.clone());
+                                    }
+                                });
+                            });
+                        });
+                }
+            }
+        });
+
+    // Recent commits card
+    if !rem.recent_commits.is_empty() {
+        Frame::new()
+            .fill(theme::bg_card())
+            .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+            .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                Frame::new()
+                    .inner_margin(Margin::symmetric(16, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(tr("Recent commits"))
+                                    .font(theme::semibold(13.5))
+                                    .color(theme::text_primary()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(&snap.local.default_branch)
+                                        .font(FontId::monospace(11.0))
+                                        .color(theme::text_muted()),
+                                );
+                            });
+                        });
+                    });
+                for c in rem.recent_commits.iter().take(10) {
+                    ui.painter().hline(
+                        ui.max_rect().x_range(),
+                        ui.cursor().top(),
+                        Stroke::new(1.0_f32, theme::border_subtle()),
+                    );
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(16, 9))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(&c.sha)
+                                                .font(FontId::monospace(11.5))
+                                                .color(theme::teal()),
+                                        );
+                                        ui.label(
+                                            RichText::new(truncate(&c.message, 68))
+                                                .size(12.5)
+                                                .color(theme::text_primary()),
+                                        );
+                                    });
+                                    ui.label(theme::muted(&format!(
+                                        "{} · {}",
+                                        c.author,
+                                        theme::time_ago(&c.date)
+                                    )));
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if !c.url.is_empty()
+                                        && ui
+                                            .add(
+                                                icon_button("arrow-up-right", "Open", false)
+                                                    .min_size(Vec2::new(0.0, 26.0)),
+                                            )
+                                            .clicked()
+                                    {
+                                        open_url(&c.url);
+                                    }
+                                });
+                            });
+                        });
+                }
             });
     }
 }
@@ -13630,6 +14748,183 @@ fn versioning_branches_tab(
                     });
             }
         });
+
+    // Remote branches card (GitLab / GitHub)
+    if let Ok(rem) = &snap.remote {
+        if !rem.remote_branches.is_empty() {
+            let local_names: std::collections::HashSet<&str> = snap
+                .local
+                .branches
+                .iter()
+                .map(|b| b.name.as_str())
+                .collect();
+            let open_mr_heads: std::collections::HashSet<&str> =
+                rem.prs.iter().map(|p| p.head.as_str()).collect();
+            let forge_name = if gitlab { "GitLab" } else { "GitHub" };
+
+            Frame::new()
+                .fill(theme::bg_card())
+                .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(16, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(trf("Remote branches ({})", &[&forge_name]))
+                                        .font(theme::semibold(13.5))
+                                        .color(theme::text_primary()),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(theme::muted(&trf(
+                                        "{} branch(es)",
+                                        &[&rem.remote_branches.len()],
+                                    )));
+                                });
+                            });
+                        });
+
+                    for rb in &rem.remote_branches {
+                        ui.painter().hline(
+                            ui.max_rect().x_range(),
+                            ui.cursor().top(),
+                            Stroke::new(1.0_f32, theme::border_subtle()),
+                        );
+                        let is_local = local_names.contains(rb.name.as_str());
+                        let has_open_mr = open_mr_heads.contains(rb.name.as_str());
+                        let dot_col = if let Some(ci) = &rb.ci {
+                            ci_color(&ci.state)
+                        } else if rb.is_default {
+                            theme::status_done()
+                        } else if rb.merged {
+                            theme::teal()
+                        } else {
+                            theme::status_idle()
+                        };
+
+                        Frame::new()
+                            .inner_margin(Margin::symmetric(16, 11))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                        ui.horizontal_wrapped(|ui| {
+                                            let (dr, _) = ui.allocate_exact_size(
+                                                Vec2::splat(10.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().circle_filled(dr.center(), 3.5, dot_col);
+                                            ui.label(
+                                                RichText::new(&rb.name)
+                                                    .font(FontId::monospace(12.5))
+                                                    .color(theme::text_primary()),
+                                            );
+                                            if rb.is_default {
+                                                theme::badge_pill(
+                                                    ui,
+                                                    "default",
+                                                    theme::status_done(),
+                                                    theme::alpha(theme::status_done(), 24),
+                                                );
+                                            }
+                                            if rb.protected {
+                                                theme::badge_pill(
+                                                    ui,
+                                                    "protected",
+                                                    theme::text_secondary(),
+                                                    theme::bg_elevated(),
+                                                );
+                                            }
+                                            if rb.merged {
+                                                theme::badge_pill(
+                                                    ui,
+                                                    "merged",
+                                                    theme::teal(),
+                                                    theme::alpha(theme::teal(), 26),
+                                                );
+                                            }
+                                            if is_local {
+                                                theme::badge_pill(
+                                                    ui,
+                                                    "local",
+                                                    theme::text_secondary(),
+                                                    theme::bg_elevated(),
+                                                );
+                                            } else {
+                                                theme::badge_pill(
+                                                    ui,
+                                                    "remote only",
+                                                    theme::amber(),
+                                                    theme::alpha(theme::amber(), 24),
+                                                );
+                                            }
+                                            if let Some(ci) = &rb.ci {
+                                                let col = ci_color(&ci.state);
+                                                theme::badge_pill(
+                                                    ui,
+                                                    tr(&ci.state),
+                                                    col,
+                                                    theme::alpha(col, 26),
+                                                );
+                                            }
+                                        });
+                                        if let Some(c) = &rb.commit {
+                                            let mut parts = Vec::new();
+                                            if !c.sha.is_empty() {
+                                                parts.push(c.sha.clone());
+                                            }
+                                            if !c.message.is_empty() {
+                                                parts.push(truncate(&c.message, 56));
+                                            }
+                                            if !c.author.is_empty() {
+                                                parts.push(c.author.clone());
+                                            }
+                                            if !c.date.is_empty() {
+                                                parts.push(theme::time_ago(&c.date));
+                                            }
+                                            if !parts.is_empty() {
+                                                ui.label(
+                                                    RichText::new(parts.join(" · "))
+                                                        .size(11.5)
+                                                        .color(theme::text_secondary()),
+                                                );
+                                            }
+                                        }
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if !rb.url.is_empty()
+                                            && ui
+                                                .add(
+                                                    icon_button("arrow-up-right", "Open", false)
+                                                        .min_size(Vec2::new(0.0, 28.0)),
+                                                )
+                                                .clicked()
+                                        {
+                                            open_url(&rb.url);
+                                        }
+                                        if !rb.is_default
+                                            && !rb.merged
+                                            && !has_open_mr
+                                            && ui
+                                                .add(
+                                                    theme::ghost_button(create_lbl)
+                                                        .min_size(Vec2::new(0.0, 28.0)),
+                                                )
+                                                .clicked()
+                                        {
+                                            *open_new_pr = Some((Some(rb.name.clone()), false));
+                                        }
+                                    });
+                                });
+                            });
+                    }
+                });
+        }
+    }
 }
 
 fn render_forge_connect_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
@@ -13781,8 +15076,8 @@ fn render_forge_connect_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
                 ForgeAuthMode::Cli => {
                     labeled(ui, "CLI config folder (optional)", |ui| {
                         let hint = match draft.kind {
-                            ForgeKind::GitLab => "~/.config/glab-cli",
-                            ForgeKind::GitHub => "~/.config/gh",
+                            ForgeKind::GitLab => "Leave blank to use default glab config",
+                            ForgeKind::GitHub => "Leave blank to use default gh config",
                         };
                         styled_input(ui, &mut draft.config_dir, ui.available_width(), hint);
                     });
@@ -14130,6 +15425,2272 @@ fn render_new_issue_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
     }
 }
 
+/// Projects view panel: visual repository dependency graph (A -> B -> C) + configured repositories
+/// table with Scan Folder and Add/Edit Repository actions.
+fn render_project_repos_panel(ui: &mut Ui, app: &mut LocalFactoryApp, factory_name: &str) {
+    let Some(factory) = app.load_factory_on_demand(factory_name).cloned() else {
+        return;
+    };
+    let mut open_discover = false;
+    let mut open_add = false;
+    let mut edit_repo: Option<String> = None;
+    let mut remove_repo: Option<String> = None;
+    let mut run_repo: Option<String> = None;
+    let mut open_versioning = false;
+
+    let all_names: Vec<String> = factory
+        .repositories
+        .iter()
+        .map(|r| r.name.clone())
+        .collect();
+    let topo = factory.topological_repo_order(&all_names);
+    let merge_order = topo.as_ref().ok().cloned().unwrap_or_default();
+
+    // Header bar
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            Frame::new()
+                .inner_margin(Margin::symmetric(18, 12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        icon(ui, "workflow", 15.0, theme::teal());
+                        ui.label(
+                            RichText::new(trf(
+                                "Repositories & dependencies · {}",
+                                &[&factory.name],
+                            ))
+                            .font(theme::semibold(14.0))
+                            .color(theme::text_primary()),
+                        );
+                        match &topo {
+                            Ok(_) => {
+                                theme::badge_pill(
+                                    ui,
+                                    &trf("{} repo(s) · valid graph", &[&factory.repositories.len()]),
+                                    theme::status_done(),
+                                    theme::alpha(theme::status_done(), 26),
+                                );
+                            }
+                            Err(err) => {
+                                theme::badge_pill(
+                                    ui,
+                                    err,
+                                    theme::rose(),
+                                    theme::alpha(theme::rose(), 28),
+                                );
+                            }
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    icon_button("plus", "Add repository", true)
+                                        .min_size(Vec2::new(0.0, 30.0)),
+                                )
+                                .clicked()
+                            {
+                                open_add = true;
+                            }
+                            if ui
+                                .add(
+                                    icon_button("folder-open", "Scan a folder", false)
+                                        .min_size(Vec2::new(0.0, 30.0)),
+                                )
+                                .clicked()
+                            {
+                                open_discover = true;
+                            }
+                            if ui
+                                .add(
+                                    icon_button("git-branch", "Versioning", false)
+                                        .min_size(Vec2::new(0.0, 30.0)),
+                                )
+                                .clicked()
+                            {
+                                open_versioning = true;
+                            }
+                        });
+                    });
+                });
+
+            // Visual Dependency Graph canvas (A -> B -> C)
+            if factory.repositories.len() > 1 {
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0_f32, theme::border_subtle()),
+                );
+                Frame::new()
+                    .fill(theme::bg_base())
+                    .inner_margin(Margin::symmetric(18, 16))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 12.0;
+                        let card_w = 240.0_f32;
+                        let mut depended_on: std::collections::HashSet<String> =
+                            std::collections::HashSet::new();
+                        for r in &factory.repositories {
+                            for dep in r.depends_on() {
+                                if factory.repo_config(&dep).is_some() {
+                                    depended_on.insert(dep);
+                                }
+                            }
+                        }
+                        let mut linked_names: Vec<String> = Vec::new();
+                        let mut standalone_names: Vec<String> = Vec::new();
+                        for r in &factory.repositories {
+                            let has_known_dep = r
+                                .depends_on()
+                                .iter()
+                                .any(|d| factory.repo_config(d).is_some());
+                            if has_known_dep || depended_on.contains(&r.name) {
+                                linked_names.push(r.name.clone());
+                            } else {
+                                standalone_names.push(r.name.clone());
+                            }
+                        }
+                        let linked_set: std::collections::HashSet<&str> =
+                            linked_names.iter().map(String::as_str).collect();
+                        let linked_merge_order: Vec<String> = merge_order
+                            .iter()
+                            .filter(|n| linked_set.contains(n.as_str()))
+                            .cloned()
+                            .collect();
+
+                        if !linked_merge_order.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(theme::muted("Merge order:"));
+                                ui.label(
+                                    RichText::new(linked_merge_order.join(" → "))
+                                        .font(FontId::monospace(11.5))
+                                        .color(theme::teal()),
+                                );
+                            });
+                        }
+
+                        if !linked_names.is_empty() {
+                            let mut memo: std::collections::HashMap<String, usize> =
+                                std::collections::HashMap::new();
+                            let mut visiting: std::collections::HashSet<String> =
+                                std::collections::HashSet::new();
+                            let mut max_depth = 0usize;
+                            for rname in &linked_names {
+                                let d = repo_dag_depth(&factory, rname, &mut visiting, &mut memo);
+                                max_depth = max_depth.max(d);
+                            }
+                            let mut layers: Vec<Vec<String>> = vec![Vec::new(); max_depth + 1];
+                            for rname in &linked_names {
+                                let d = memo.get(rname).copied().unwrap_or(0);
+                                layers[d].push(rname.clone());
+                            }
+                            ScrollArea::horizontal()
+                                .id_salt(("repo_dag_scroll", &factory.name))
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        for depth in (0..=max_depth).rev() {
+                                            if layers[depth].is_empty() {
+                                                continue;
+                                            }
+                                            ui.allocate_ui_with_layout(
+                                                Vec2::new(card_w + 26.0, 0.0),
+                                                Layout::top_down(Align::Min),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.y = 8.0;
+                                                    for rname in &layers[depth] {
+                                                        let mr_idx = linked_merge_order
+                                                            .iter()
+                                                            .position(|x| x == rname)
+                                                            .map(|p| p + 1);
+                                                        render_repo_graph_node(
+                                                            ui, &factory, rname, mr_idx, card_w,
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                            if depth > 0
+                                                && (0..depth).any(|d| !layers[d].is_empty())
+                                            {
+                                                ui.allocate_ui_with_layout(
+                                                    Vec2::new(68.0, 0.0),
+                                                    Layout::top_down(Align::Center),
+                                                    |ui| {
+                                                        ui.add_space(20.0);
+                                                        ui.label(
+                                                            RichText::new(tr("depends on"))
+                                                                .size(10.0)
+                                                                .color(theme::text_muted()),
+                                                        );
+                                                        icon(
+                                                            ui,
+                                                            "arrow-right",
+                                                            14.0,
+                                                            theme::teal(),
+                                                        );
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    });
+                                });
+                        }
+
+                        if !standalone_names.is_empty() {
+                            if !linked_names.is_empty() {
+                                ui.label(theme::muted("Standalone repositories"));
+                            }
+                            let cols = ((ui.available_width() + 10.0) / (card_w + 36.0))
+                                .floor()
+                                .max(1.0) as usize;
+                            for row in standalone_names.chunks(cols) {
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    for rname in row {
+                                        render_repo_graph_node(ui, &factory, rname, None, card_w);
+                                    }
+                                });
+                            }
+                        }
+                    });
+            }
+
+            // Repositories list table
+            for r in &factory.repositories {
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0_f32, theme::border_subtle()),
+                );
+                let local_path = factory
+                    .targets
+                    .as_ref()
+                    .and_then(|t| t.repositories.get(&r.name))
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| tr("(unmapped)").to_string());
+                let deps = r.depends_on();
+                let (role_lbl, role_col) = match r.default_access() {
+                    crate::ofs::RepoAccessMode::Writable => {
+                        (tr("Writable by default"), theme::status_done())
+                    }
+                    _ => (tr("Read-only by default"), theme::teal()),
+                };
+                Frame::new()
+                    .inner_margin(Margin::symmetric(18, 12))
+                    .show(ui, |ui| {
+                        let row_w = ui.available_width();
+                        let right_w = if factory.repositories.len() > 1 {
+                            296.0_f32
+                        } else {
+                            204.0_f32
+                        };
+                        let left_w = (row_w - right_w - 14.0).max(200.0);
+                        ui.set_width(row_w);
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(left_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(left_w);
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new(&r.name)
+                                                .font(FontId::monospace(13.0))
+                                                .color(theme::text_primary()),
+                                        );
+                                        if let Some(f) = &r.code_forge {
+                                            theme::badge_pill(
+                                                ui,
+                                                f,
+                                                theme::text_secondary(),
+                                                theme::bg_elevated(),
+                                            );
+                                        }
+                                        theme::badge_pill(
+                                            ui,
+                                            role_lbl,
+                                            role_col,
+                                            theme::alpha(role_col, 26),
+                                        );
+                                        let dep_txt = if deps.is_empty() {
+                                            tr("Root (no dependency)").to_string()
+                                        } else {
+                                            format!("↳ {} {}", tr("depends on"), deps.join(", "))
+                                        };
+                                        theme::badge_pill(
+                                            ui,
+                                            &dep_txt,
+                                            theme::text_secondary(),
+                                            theme::bg_elevated(),
+                                        );
+                                    });
+                                    let base_br = r.default_branch().unwrap_or("main");
+                                    let meta_line = format!(
+                                        "{}/{} · {} · base: {base_br}",
+                                        r.owner, r.name, local_path
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&meta_line)
+                                                .font(FontId::monospace(11.0))
+                                                .color(theme::text_muted()),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(meta_line);
+                                },
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if factory.repositories.len() > 1
+                                    && ui
+                                        .add(
+                                            theme::tinted_button("Remove", theme::rose())
+                                                .min_size(Vec2::new(0.0, 28.0)),
+                                        )
+                                        .clicked()
+                                {
+                                    remove_repo = Some(r.name.clone());
+                                }
+                                if ui
+                                    .add(
+                                        icon_button("pencil", "Edit", false)
+                                            .min_size(Vec2::new(0.0, 28.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    edit_repo = Some(r.name.clone());
+                                }
+                                if ui
+                                    .add(
+                                        icon_button("play", "New run", false)
+                                            .min_size(Vec2::new(0.0, 28.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    run_repo = Some(r.name.clone());
+                                }
+                            });
+                        });
+                    });
+            }
+
+            // Footer hint
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                ui.cursor().top(),
+                Stroke::new(1.0_f32, theme::border_subtle()),
+            );
+            Frame::new()
+                .fill(theme::bg_elevated())
+                .inner_margin(Margin::symmetric(18, 10))
+                .show(ui, |ui| {
+                    let row_w = ui.available_width();
+                    let left_w = (row_w - 170.0).max(200.0);
+                    ui.set_width(row_w);
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(left_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(left_w);
+                                ui.add(
+                                    egui::Label::new(theme::muted(
+                                        "Read-only repositories are mounted as clean detached worktrees during multi-repo runs and are never modified or pushed.",
+                                    ))
+                                    .wrap(),
+                                );
+                            },
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new("OFS v0.1 · x-depends-on")
+                                    .font(FontId::monospace(10.5))
+                                    .color(theme::text_muted()),
+                            );
+                        });
+                    });
+                });
+        });
+
+    if open_discover {
+        app.open_discover_repos_modal(factory_name);
+    }
+    if open_add {
+        app.open_edit_repo_modal(factory_name, None);
+    }
+    if let Some(rn) = edit_repo {
+        app.open_edit_repo_modal(factory_name, Some(&rn));
+    }
+    if let Some(rn) = remove_repo {
+        app.remove_repo_from_factory(factory_name, &rn);
+    }
+    if let Some(rn) = run_repo {
+        select_project(app, factory_name);
+        app.new_run_factory = factory_name.to_string();
+        app.new_run_repo = rn;
+        app.new_run_repo_synced_key.clear();
+        app.new_run_open = true;
+    }
+    if open_versioning {
+        select_project(app, factory_name);
+        app.selected_tab = NavTab::GitHub;
+    }
+}
+
+fn repo_dag_depth(
+    factory: &crate::ofs::Factory,
+    name: &str,
+    visiting: &mut std::collections::HashSet<String>,
+    memo: &mut std::collections::HashMap<String, usize>,
+) -> usize {
+    if let Some(&d) = memo.get(name) {
+        return d;
+    }
+    if !visiting.insert(name.to_string()) {
+        return 0;
+    }
+    let deps = factory
+        .repo_config(name)
+        .map(crate::ofs::RepositoryConfig::depends_on)
+        .unwrap_or_default();
+    let depth = deps
+        .iter()
+        .filter(|d| factory.repo_config(d).is_some())
+        .map(|d| 1 + repo_dag_depth(factory, d, visiting, memo))
+        .max()
+        .unwrap_or(0);
+    visiting.remove(name);
+    memo.insert(name.to_string(), depth);
+    depth
+}
+
+fn render_repo_graph_node(
+    ui: &mut egui::Ui,
+    factory: &crate::ofs::Factory,
+    rname: &str,
+    mr_idx: Option<usize>,
+    card_w: f32,
+) {
+    let cfg = factory.repo_config(rname);
+    let access = cfg
+        .map(crate::ofs::RepositoryConfig::default_access)
+        .unwrap_or(crate::ofs::RepoAccessMode::Writable);
+    let forge = cfg.and_then(|c| c.code_forge.as_deref()).unwrap_or("git");
+    let branch = cfg
+        .and_then(crate::ofs::RepositoryConfig::default_branch)
+        .unwrap_or("main");
+    let deps = cfg
+        .map(crate::ofs::RepositoryConfig::depends_on)
+        .unwrap_or_default();
+    let (role_lbl, role_col) = match access {
+        crate::ofs::RepoAccessMode::Writable => (tr("Writable"), theme::status_done()),
+        _ => (tr("Read-only"), theme::teal()),
+    };
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border_control()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(card_w, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(card_w);
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    ui.horizontal(|ui| {
+                        let badge_w = 96.0_f32;
+                        let name_w = (card_w - badge_w - 6.0).max(80.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(name_w, 18.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(rname)
+                                            .font(FontId::monospace(12.5))
+                                            .color(theme::text_primary()),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(rname);
+                            },
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            theme::badge_pill(ui, role_lbl, role_col, theme::alpha(role_col, 26));
+                        });
+                    });
+                    if let Some(desc) = cfg.and_then(crate::ofs::RepositoryConfig::description) {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(desc)
+                                    .size(11.0)
+                                    .color(theme::text_secondary()),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(desc);
+                    }
+                    if !deps.is_empty() {
+                        let dep_line = format!("↳ {}", deps.join(", "));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&dep_line)
+                                    .font(FontId::monospace(10.5))
+                                    .color(theme::teal()),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(dep_line);
+                    }
+                    ui.horizontal(|ui| {
+                        let meta_txt = format!("{forge} · {branch}");
+                        let right_w = if mr_idx.is_some() { 54.0_f32 } else { 0.0_f32 };
+                        let left_w = (card_w - right_w - 6.0).max(90.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(left_w, 16.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&meta_txt)
+                                            .font(FontId::monospace(10.5))
+                                            .color(theme::text_muted()),
+                                    )
+                                    .truncate(),
+                                );
+                            },
+                        );
+                        if let Some(idx) = mr_idx {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(trf("MR #{}", &[&idx]))
+                                        .font(FontId::monospace(10.5))
+                                        .color(theme::teal()),
+                                );
+                            });
+                        }
+                    });
+                },
+            );
+        });
+}
+
+/// Shared row for a discovered repository inside both New Project and Discover Repos modals.
+fn render_discovered_repo_row(
+    ui: &mut egui::Ui,
+    item: &mut crate::ui::app::DiscoveredRepoDraft,
+    auto_deps: bool,
+) {
+    Frame::new()
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            let row_w = ui.available_width();
+            let right_w = 212.0_f32;
+            let left_w = (row_w - right_w - 14.0).max(220.0);
+            ui.set_width(row_w);
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(left_w, 0.0),
+                    Layout::left_to_right(Align::TOP),
+                    |ui| {
+                        ui.checkbox(&mut item.selected, "");
+                        let info_w = (left_w - 28.0).max(160.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(info_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(info_w);
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(&item.repo.name)
+                                            .font(FontId::monospace(12.5))
+                                            .color(if item.selected {
+                                                theme::text_primary()
+                                            } else {
+                                                theme::text_muted()
+                                            }),
+                                    );
+                                    let (kind_lbl, kind_col) = match item.repo.kind {
+                                        runner::DiscoveredRepoKind::Root => {
+                                            (tr("Root"), theme::text_secondary())
+                                        }
+                                        runner::DiscoveredRepoKind::Nested => {
+                                            (tr("Nested"), theme::text_secondary())
+                                        }
+                                        runner::DiscoveredRepoKind::Submodule => {
+                                            (tr("Submodule"), theme::amber())
+                                        }
+                                    };
+                                    theme::badge_pill(ui, kind_lbl, kind_col, theme::bg_elevated());
+                                    if let Some(f) = &item.repo.forge {
+                                        theme::badge_pill(
+                                            ui,
+                                            f,
+                                            theme::teal(),
+                                            theme::bg_elevated(),
+                                        );
+                                    }
+                                });
+                                let path_line =
+                                    if item.repo.rel_path.is_empty() || item.repo.rel_path == "." {
+                                        format!("base: {}", item.repo.default_branch)
+                                    } else {
+                                        format!(
+                                            "{} · base: {}",
+                                            item.repo.rel_path, item.repo.default_branch
+                                        )
+                                    };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&path_line)
+                                            .font(FontId::monospace(10.5))
+                                            .color(theme::text_muted()),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(item.repo.path.display().to_string());
+                                if auto_deps && !item.repo.inferred_deps.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                                        for (dep, src) in &item.repo.inferred_deps {
+                                            theme::badge_pill(
+                                                ui,
+                                                &format!("→ {dep} ({src})"),
+                                                theme::teal(),
+                                                theme::alpha(theme::teal(), 24),
+                                            );
+                                        }
+                                    });
+                                }
+                            },
+                        );
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let idx = match item.access {
+                        crate::ofs::RepoAccessMode::Writable => 0,
+                        _ => 1,
+                    };
+                    if let Some(next_i) = segment(ui, [tr("Writable"), tr("Read-only")], idx) {
+                        item.access = if next_i == 0 {
+                            crate::ofs::RepoAccessMode::Writable
+                        } else {
+                            crate::ofs::RepoAccessMode::ReadOnly
+                        };
+                    }
+                });
+            });
+        });
+}
+
+/// Modal: recursively scan a root folder to discover git repositories & auto-infer dependencies.
+fn render_discover_repos_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+    let Some(mut draft) = app.discover_repos_modal.clone() else {
+        return;
+    };
+    let mut browse_req = false;
+    let mut rescan_req = false;
+    let mut import_req = false;
+    let mut close_req = false;
+
+    let selected_count = draft.items.iter().filter(|i| i.selected).count();
+    let sub_count = draft
+        .items
+        .iter()
+        .filter(|i| i.repo.kind == runner::DiscoveredRepoKind::Submodule)
+        .count();
+    let dep_links_count: usize = draft.items.iter().map(|i| i.repo.inferred_deps.len()).sum();
+
+    let resp = egui::Modal::new(Id::unique("discover_repos_modal"))
+        .backdrop_color(Color32::from_black_alpha(170))
+        .frame(modal_frame())
+        .show(ctx, |ui| {
+            ui.set_width(780.0);
+            ui.spacing_mut().item_spacing.y = 12.0;
+
+            ui.horizontal(|ui| {
+                icon(ui, "folder-open", 16.0, theme::teal());
+                let title_target = if draft.create_new_project {
+                    if draft.new_project_name.trim().is_empty() {
+                        tr("New project").to_string()
+                    } else {
+                        draft.new_project_name.trim().to_string()
+                    }
+                } else {
+                    draft.factory_name.clone()
+                };
+                ui.label(
+                    RichText::new(trf("Discover repositories · {}", &[&title_target]))
+                        .font(theme::semibold(17.0))
+                        .color(theme::text_primary()),
+                );
+                if draft.scanning {
+                    theme::badge_pill(
+                        ui,
+                        tr("Scanning..."),
+                        theme::amber(),
+                        theme::alpha(theme::amber(), 26),
+                    );
+                } else {
+                    theme::badge_pill(
+                        ui,
+                        &trf(
+                            "{} repo(s) · {} inferred link(s) ({} ms)",
+                            &[&draft.items.len(), &dep_links_count, &draft.elapsed_ms],
+                        ),
+                        theme::status_done(),
+                        theme::alpha(theme::status_done(), 26),
+                    );
+                }
+            });
+
+            // Destination switch: import into current project OR create a brand-new project
+            ui.horizontal(|ui| {
+                ui.label(theme::muted("Destination:"));
+                let existing_lbl = trf("Existing project ({})", &[&draft.factory_name]);
+                let new_lbl = tr("Create new project");
+                let dst_idx = usize::from(draft.create_new_project);
+                if let Some(next_i) = segment(ui, [&existing_lbl, new_lbl], dst_idx) {
+                    draft.create_new_project = next_i == 1;
+                }
+                if draft.create_new_project {
+                    ui.add_space(6.0);
+                    styled_input(ui, &mut draft.new_project_name, 220.0, "maeva");
+                }
+            });
+
+            // Root folder bar
+            ui.horizontal(|ui| {
+                styled_input(
+                    ui,
+                    &mut draft.root_dir,
+                    556.0,
+                    "/Users/quentin/Developer/work/maeva",
+                );
+                if ui
+                    .add(theme::ghost_button("Browse…").min_size(Vec2::new(92.0, CONTROL_H)))
+                    .clicked()
+                {
+                    browse_req = true;
+                }
+                if ui
+                    .add_enabled(
+                        !draft.scanning,
+                        icon_button("refresh-cw", "Rescan", false)
+                            .min_size(Vec2::new(108.0, CONTROL_H)),
+                    )
+                    .clicked()
+                {
+                    rescan_req = true;
+                }
+            });
+
+            // Filter pills + auto-deps toggle
+            ui.horizontal(|ui| {
+                let all_lbl = trf("All ({})", &[&draft.items.len()]);
+                let sel_lbl = trf("Selected ({})", &[&selected_count]);
+                let sub_lbl = trf("Submodules ({})", &[&sub_count]);
+                let idx = match draft.filter {
+                    DiscoverFilter::All => 0,
+                    DiscoverFilter::Selected => 1,
+                    DiscoverFilter::Submodules => 2,
+                };
+                if let Some(i) = segment_n(ui, &[&all_lbl, &sel_lbl, &sub_lbl], idx) {
+                    draft.filter = match i {
+                        0 => DiscoverFilter::All,
+                        1 => DiscoverFilter::Selected,
+                        _ => DiscoverFilter::Submodules,
+                    };
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.checkbox(&mut draft.auto_deps, tr("Auto-detect dependencies"));
+                    if ui
+                        .link(
+                            RichText::new(tr("Select all"))
+                                .size(11.5)
+                                .color(theme::teal()),
+                        )
+                        .clicked()
+                    {
+                        for it in &mut draft.items {
+                            it.selected = true;
+                        }
+                    }
+                });
+            });
+
+            // Discovered repos scrollable list
+            Frame::new()
+                .fill(theme::bg_base())
+                .stroke(Stroke::new(1.0_f32, theme::border()))
+                .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ScrollArea::vertical()
+                        .id_salt("discover_repos_scroll")
+                        .max_height(400.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if draft.items.is_empty() && !draft.scanning {
+                                Frame::new().inner_margin(Margin::same(18)).show(ui, |ui| {
+                                    ui.label(theme::caption(
+                                        "No git repository found in this directory.",
+                                    ));
+                                });
+                            }
+                            let mut shown = 0usize;
+                            for item in &mut draft.items {
+                                let keep = match draft.filter {
+                                    DiscoverFilter::All => true,
+                                    DiscoverFilter::Selected => item.selected,
+                                    DiscoverFilter::Submodules => {
+                                        item.repo.kind == runner::DiscoveredRepoKind::Submodule
+                                    }
+                                };
+                                if !keep {
+                                    continue;
+                                }
+                                if shown > 0 {
+                                    ui.painter().hline(
+                                        ui.max_rect().x_range(),
+                                        ui.cursor().top(),
+                                        Stroke::new(1.0_f32, theme::border_subtle()),
+                                    );
+                                }
+                                shown += 1;
+                                render_discovered_repo_row(ui, item, draft.auto_deps);
+                            }
+                        });
+                });
+
+            divider(ui);
+            ui.horizontal(|ui| {
+                let footer_txt = if draft.create_new_project {
+                    trf(
+                        "{} selected · creates a new project with factory.yaml & targets.local.yaml",
+                        &[&selected_count],
+                    )
+                } else {
+                    trf(
+                        "{} selected · updates factory.yaml & targets.local.yaml",
+                        &[&selected_count],
+                    )
+                };
+                ui.label(
+                    RichText::new(footer_txt)
+                        .font(FontId::monospace(11.0))
+                        .color(theme::text_muted()),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let can_submit = selected_count > 0
+                        && !draft.scanning
+                        && (!draft.create_new_project || !draft.new_project_name.trim().is_empty());
+                    let cta = if draft.create_new_project {
+                        trf("Create project ({} repo(s))", &[&selected_count])
+                    } else {
+                        trf("Import {} repo(s)", &[&selected_count])
+                    };
+                    if ui
+                        .add_enabled(can_submit, theme::primary_button(&cta))
+                        .clicked()
+                    {
+                        import_req = true;
+                    }
+                    if ui.add(theme::ghost_button("Cancel")).clicked() {
+                        close_req = true;
+                    }
+                });
+            });
+        });
+
+    let hint = draft.root_dir.clone();
+    app.discover_repos_modal = Some(draft);
+    if browse_req {
+        app.pick_folder(
+            FolderPickerTarget::DiscoverReposRoot,
+            tr("Select root folder to scan"),
+            &hint,
+        );
+    } else if rescan_req {
+        app.scan_discover_repos();
+    } else if import_req {
+        app.import_discovered_repos();
+    } else if close_req || resp.should_close() {
+        app.discover_repos_modal = None;
+    }
+}
+
+/// Modal: add or edit a single repository and its dependencies inside a project.
+fn render_edit_repo_modal(ctx: &egui::Context, app: &mut LocalFactoryApp) {
+    let Some(mut draft) = app.edit_repo_modal.clone() else {
+        return;
+    };
+    let other_repos: Vec<String> = app
+        .get_loaded_factory(&draft.factory_name)
+        .map(|f| {
+            f.repositories
+                .iter()
+                .map(|r| r.name.clone())
+                .filter(|n| {
+                    n != draft.name.trim() && Some(n.as_str()) != draft.original_name.as_deref()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut browse_req = false;
+    let mut save_req = false;
+    let mut close_req = false;
+
+    let resp = egui::Modal::new(Id::unique("edit_repo_modal"))
+        .backdrop_color(Color32::from_black_alpha(170))
+        .frame(modal_frame())
+        .show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.spacing_mut().item_spacing.y = 11.0;
+
+            let title = if draft.original_name.is_some() {
+                trf("Edit repository · {}", &[&draft.name])
+            } else {
+                trf("Add repository · {}", &[&draft.factory_name])
+            };
+            ui.label(
+                RichText::new(title)
+                    .font(theme::semibold(17.0))
+                    .color(theme::text_primary()),
+            );
+
+            labeled(ui, "Local git folder", |ui| {
+                ui.horizontal(|ui| {
+                    styled_input(
+                        ui,
+                        &mut draft.local_path,
+                        456.0,
+                        "/Users/quentin/Developer/work/maeva/maeva-mcp",
+                    );
+                    if ui
+                        .add(theme::ghost_button("Browse…").min_size(Vec2::new(92.0, CONTROL_H)))
+                        .clicked()
+                    {
+                        browse_req = true;
+                    }
+                });
+            });
+
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    labeled(ui, "Name", |ui| {
+                        styled_input(ui, &mut draft.name, 268.0, "maeva-mcp");
+                    });
+                });
+                ui.vertical(|ui| {
+                    labeled(ui, "Owner / group", |ui| {
+                        styled_input(ui, &mut draft.owner, 268.0, "maeva");
+                    });
+                });
+            });
+
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    labeled(ui, "Default branch", |ui| {
+                        styled_input(ui, &mut draft.default_branch, 268.0, "main");
+                    });
+                });
+                ui.vertical(|ui| {
+                    labeled(ui, "Forge (optional)", |ui| {
+                        styled_input(ui, &mut draft.code_forge, 268.0, "gitlab");
+                    });
+                });
+            });
+
+            labeled(ui, "Default run access", |ui| {
+                let idx = match draft.default_access {
+                    crate::ofs::RepoAccessMode::Writable => 0,
+                    _ => 1,
+                };
+                if let Some(i) = segment(ui, [tr("Writable"), tr("Read-only")], idx) {
+                    draft.default_access = if i == 0 {
+                        crate::ofs::RepoAccessMode::Writable
+                    } else {
+                        crate::ofs::RepoAccessMode::ReadOnly
+                    };
+                }
+            });
+
+            if !other_repos.is_empty() {
+                labeled(ui, "Depends on", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for dep in &other_repos {
+                            let mut on = draft.depends_on.contains(dep);
+                            if ui.checkbox(&mut on, dep).changed() {
+                                if on {
+                                    if !draft.depends_on.contains(dep) {
+                                        draft.depends_on.push(dep.clone());
+                                    }
+                                } else {
+                                    draft.depends_on.retain(|d| d != dep);
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+
+            labeled(ui, "Description (optional)", |ui| {
+                styled_input(
+                    ui,
+                    &mut draft.description,
+                    ui.available_width(),
+                    "MCP server for search & booking",
+                );
+            });
+
+            divider(ui);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let can_save =
+                        !draft.name.trim().is_empty() && !draft.local_path.trim().is_empty();
+                    if ui
+                        .add_enabled(can_save, theme::primary_button("Save"))
+                        .clicked()
+                    {
+                        save_req = true;
+                    }
+                    if ui.add(theme::ghost_button("Cancel")).clicked() {
+                        close_req = true;
+                    }
+                });
+            });
+        });
+
+    let hint = draft.local_path.clone();
+    app.edit_repo_modal = Some(draft);
+    if browse_req {
+        app.pick_folder(
+            FolderPickerTarget::EditRepoPath,
+            tr("Select git repository folder"),
+            &hint,
+        );
+    } else if save_req {
+        app.save_edit_repo_modal();
+    } else if close_req || resp.should_close() {
+        app.edit_repo_modal = None;
+    }
+}
+
+/// Aggregated right column in Versioning when "All repositories" is selected on a multi-repo project.
+fn versioning_all_repos_right_column(
+    ui: &mut Ui,
+    app: &mut LocalFactoryApp,
+    factory: &Factory,
+    repo_names: &[String],
+) {
+    let mut all_prs: Vec<(String, github::Forge, github::PullRequest)> = Vec::new();
+    let mut all_issues: Vec<(String, github::Forge, github::Issue)> = Vec::new();
+    let mut all_pipelines: Vec<(String, github::PipelineRun)> = Vec::new();
+    let mut all_branches: Vec<(String, github::RemoteBranch)> = Vec::new();
+    let mut loading_any = false;
+
+    for rname in repo_names {
+        let rk = LocalFactoryApp::github_key(&factory.name, Some(rname));
+        if app.github_loading.contains(&rk) {
+            loading_any = true;
+        }
+        if let Some(Ok(snap)) = app.github.get(&rk) {
+            if let Ok(rem) = &snap.remote {
+                for p in &rem.prs {
+                    all_prs.push((rname.clone(), snap.forge, p.clone()));
+                }
+                for i in &rem.issues {
+                    all_issues.push((rname.clone(), snap.forge, i.clone()));
+                }
+                for pipe in &rem.pipelines {
+                    all_pipelines.push((rname.clone(), pipe.clone()));
+                }
+                for b in &rem.remote_branches {
+                    all_branches.push((rname.clone(), b.clone()));
+                }
+            }
+        }
+    }
+
+    let mut refresh_all = false;
+    column_header(ui, |ui| {
+        let issues_lbl = trf("Issues ({})", &[&all_issues.len()]);
+        let prs_lbl = trf("MR / PR ({})", &[&all_prs.len()]);
+        let pipes_lbl = trf("Pipelines ({})", &[&all_pipelines.len()]);
+        let br_lbl = trf("Branches ({})", &[&all_branches.len()]);
+        let idx = match app.versioning_tab {
+            VersioningTab::Issues => 0,
+            VersioningTab::PullRequests => 1,
+            VersioningTab::Pipelines => 2,
+            VersioningTab::Branches => 3,
+        };
+        if let Some(i) = segment_n(ui, &[&issues_lbl, &prs_lbl, &pipes_lbl, &br_lbl], idx) {
+            app.versioning_tab = match i {
+                0 => VersioningTab::Issues,
+                1 => VersioningTab::PullRequests,
+                2 => VersioningTab::Pipelines,
+                _ => VersioningTab::Branches,
+            };
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let lbl = if loading_any {
+                tr("Loading...").to_string()
+            } else {
+                tr("Refresh").to_string()
+            };
+            if ui
+                .add_enabled(
+                    !loading_any,
+                    icon_button("refresh-cw", &lbl, false).min_size(Vec2::new(0.0, 30.0)),
+                )
+                .clicked()
+            {
+                refresh_all = true;
+            }
+        });
+    });
+
+    if refresh_all {
+        for rname in repo_names {
+            app.refresh_github(&factory.name, Some(rname));
+        }
+    }
+
+    let body_rect = Rect::from_min_max(ui.cursor().min, ui.max_rect().max);
+    let mut fix_pr_req: Option<(String, github::PullRequest)> = None;
+    let mut run_issue_req: Option<(String, github::Issue)> = None;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+        ScrollArea::vertical()
+            .id_salt("versioning_all_repos_scroll")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(20, 16))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 14.0;
+
+                        type RepoPr = (String, github::Forge, github::PullRequest);
+                        // Group chained MRs (same head branch across >1 repositories)
+                        let mut by_branch: std::collections::BTreeMap<String, Vec<RepoPr>> =
+                            std::collections::BTreeMap::new();
+                        for item in &all_prs {
+                            by_branch
+                                .entry(item.2.head.clone())
+                                .or_default()
+                                .push(item.clone());
+                        }
+                        let chains: Vec<(String, Vec<RepoPr>)> = by_branch
+                            .into_iter()
+                            .filter(|(_, list)| {
+                                let unique: std::collections::HashSet<&str> =
+                                    list.iter().map(|(r, _, _)| r.as_str()).collect();
+                                unique.len() > 1
+                            })
+                            .collect();
+
+                        let failing_pipes = all_pipelines
+                            .iter()
+                            .filter(|(_, p)| matches!(p.state.as_str(), "failure" | "failing"))
+                            .count();
+                        let passing_pipes = all_pipelines
+                            .iter()
+                            .filter(|(_, p)| matches!(p.state.as_str(), "success" | "passing"))
+                            .count();
+
+                        let kpis = [
+                            (
+                                "MR / PR (all repos)",
+                                trf("{} open", &[&all_prs.len()]),
+                                theme::text_primary(),
+                                trf("{} multi-repo chain(s)", &[&chains.len()]),
+                            ),
+                            (
+                                "CI Pipelines",
+                                if failing_pipes > 0 {
+                                    trf("{} failing", &[&failing_pipes])
+                                } else {
+                                    trf("{} passing", &[&passing_pipes])
+                                },
+                                if failing_pipes > 0 {
+                                    theme::rose()
+                                } else {
+                                    theme::status_done()
+                                },
+                                trf("{} recent runs", &[&all_pipelines.len()]),
+                            ),
+                            (
+                                "Multi-repo workspace",
+                                trf("{} repo(s)", &[&repo_names.len()]),
+                                theme::text_primary(),
+                                trf("{} remote branches", &[&all_branches.len()]),
+                            ),
+                        ];
+                        render_kpi_cards(ui, &kpis);
+
+                        match app.versioning_tab {
+                            VersioningTab::PullRequests => {
+                                let merge_order = factory
+                                    .topological_repo_order(repo_names)
+                                    .unwrap_or_else(|_| repo_names.to_vec());
+                                // Chained MRs cards
+                                for (branch, mut items) in chains {
+                                    items.sort_by_key(|(r, _, _)| {
+                                        merge_order
+                                            .iter()
+                                            .position(|x| x == r)
+                                            .unwrap_or(usize::MAX)
+                                    });
+                                    Frame::new()
+                                        .fill(theme::bg_card())
+                                        .stroke(Stroke::new(1.0_f32, theme::teal()))
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            Frame::new()
+                                                .fill(theme::alpha(theme::teal(), 20))
+                                                .inner_margin(Margin::symmetric(16, 10))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.horizontal(|ui| {
+                                                        icon(ui, "git-compare", 14.0, theme::teal());
+                                                        ui.label(
+                                                            RichText::new(trf(
+                                                                "Chained MRs · {}",
+                                                                &[&branch],
+                                                            ))
+                                                            .font(theme::semibold(13.0))
+                                                            .color(theme::text_primary()),
+                                                        );
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(Align::Center),
+                                                            |ui| {
+                                                                ui.label(theme::muted(
+                                                                    "Merge in dependency order (#1 → #N)",
+                                                                ));
+                                                            },
+                                                        );
+                                                    });
+                                                });
+                                            for (idx, (rname, forge, pr)) in
+                                                items.iter().enumerate()
+                                            {
+                                                ui.painter().hline(
+                                                    ui.max_rect().x_range(),
+                                                    ui.cursor().top(),
+                                                    Stroke::new(1.0_f32, theme::border_subtle()),
+                                                );
+                                                let prefix = if *forge == github::Forge::GitLab {
+                                                    "!"
+                                                } else {
+                                                    "#"
+                                                };
+                                                Frame::new()
+                                                    .inner_margin(Margin::symmetric(16, 10))
+                                                    .show(ui, |ui| {
+                                                        let row_w = ui.available_width();
+                                                        let left_w = (row_w - 110.0).max(200.0);
+                                                        ui.set_width(row_w);
+                                                        ui.horizontal(|ui| {
+                                                            ui.allocate_ui_with_layout(
+                                                                Vec2::new(left_w, 0.0),
+                                                                Layout::top_down(Align::Min),
+                                                                |ui| {
+                                                                    ui.set_width(left_w);
+                                                                    ui.spacing_mut()
+                                                                        .item_spacing
+                                                                        .y = 3.0;
+                                                                    ui.horizontal_wrapped(|ui| {
+                                                                        let step_col = if idx == 0 {
+                                                                            theme::status_done()
+                                                                        } else {
+                                                                            theme::amber()
+                                                                        };
+                                                                        theme::badge_pill(
+                                                                            ui,
+                                                                            &format!(
+                                                                                "#{}",
+                                                                                idx + 1
+                                                                            ),
+                                                                            step_col,
+                                                                            theme::alpha(
+                                                                                step_col, 28,
+                                                                            ),
+                                                                        );
+                                                                        theme::badge_pill(
+                                                                            ui,
+                                                                            rname,
+                                                                            theme::teal(),
+                                                                            theme::bg_elevated(),
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(format!(
+                                                                                "{prefix}{}",
+                                                                                pr.number
+                                                                            ))
+                                                                            .font(FontId::monospace(
+                                                                                11.5,
+                                                                            ))
+                                                                            .color(
+                                                                                theme::text_muted(),
+                                                                            ),
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(truncate(
+                                                                                &pr.title, 54,
+                                                                            ))
+                                                                            .font(theme::semibold(
+                                                                                12.5,
+                                                                            ))
+                                                                            .color(
+                                                                                theme::text_primary(
+                                                                                ),
+                                                                            ),
+                                                                        );
+                                                                    });
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            theme::muted(&format!(
+                                                                                "{} → {} · @{}",
+                                                                                pr.head,
+                                                                                pr.target,
+                                                                                pr.author
+                                                                            )),
+                                                                        )
+                                                                        .truncate(),
+                                                                    );
+                                                                },
+                                                            );
+                                                            ui.with_layout(
+                                                                Layout::right_to_left(
+                                                                    Align::Center,
+                                                                ),
+                                                                |ui| {
+                                                                    if ui
+                                                                        .add(
+                                                                            icon_button(
+                                                                                "arrow-up-right",
+                                                                                "Open",
+                                                                                false,
+                                                                            )
+                                                                            .min_size(Vec2::new(
+                                                                                0.0, 28.0,
+                                                                            )),
+                                                                        )
+                                                                        .clicked()
+                                                                    {
+                                                                        open_url(&pr.url);
+                                                                    }
+                                                                },
+                                                            );
+                                                        });
+                                                    });
+                                            }
+                                        });
+                                }
+
+                                // All open MRs/PRs across repos
+                                Frame::new()
+                                    .fill(theme::bg_card())
+                                    .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        Frame::new()
+                                            .inner_margin(Margin::symmetric(16, 10))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(trf(
+                                                        "Open MR / PR across all repositories ({})",
+                                                        &[&all_prs.len()],
+                                                    ))
+                                                    .font(theme::semibold(13.0))
+                                                    .color(theme::text_primary()),
+                                                );
+                                            });
+                                        if all_prs.is_empty() {
+                                            Frame::new()
+                                                .inner_margin(Margin::same(16))
+                                                .show(ui, |ui| {
+                                                    ui.label(theme::caption(
+                                                        "No open merge or pull request.",
+                                                    ));
+                                                });
+                                        }
+                                        for (rname, forge, pr) in &all_prs {
+                                            ui.painter().hline(
+                                                ui.max_rect().x_range(),
+                                                ui.cursor().top(),
+                                                Stroke::new(1.0_f32, theme::border_subtle()),
+                                            );
+                                            let prefix = if *forge == github::Forge::GitLab {
+                                                "!"
+                                            } else {
+                                                "#"
+                                            };
+                                            Frame::new()
+                                                .inner_margin(Margin::symmetric(16, 10))
+                                                .show(ui, |ui| {
+                                                    let row_w = ui.available_width();
+                                                    let right_w = if pr.checks == "failing" {
+                                                        230.0_f32
+                                                    } else {
+                                                        110.0_f32
+                                                    };
+                                                    let left_w = (row_w - right_w - 12.0).max(200.0);
+                                                    ui.set_width(row_w);
+                                                    ui.horizontal(|ui| {
+                                                        ui.allocate_ui_with_layout(
+                                                            Vec2::new(left_w, 0.0),
+                                                            Layout::top_down(Align::Min),
+                                                            |ui| {
+                                                                ui.set_width(left_w);
+                                                                ui.spacing_mut().item_spacing.y =
+                                                                    3.0;
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    theme::badge_pill(
+                                                                        ui,
+                                                                        rname,
+                                                                        theme::text_secondary(),
+                                                                        theme::bg_elevated(),
+                                                                    );
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "{prefix}{}",
+                                                                            pr.number
+                                                                        ))
+                                                                        .font(FontId::monospace(
+                                                                            11.5,
+                                                                        ))
+                                                                        .color(theme::text_muted()),
+                                                                    );
+                                                                    ui.label(
+                                                                        RichText::new(truncate(
+                                                                            &pr.title, 56,
+                                                                        ))
+                                                                        .font(theme::semibold(12.5))
+                                                                        .color(
+                                                                            theme::text_primary(),
+                                                                        ),
+                                                                    );
+                                                                });
+                                                                ui.add(
+                                                                    egui::Label::new(theme::muted(
+                                                                        &format!(
+                                                                            "{} → {} · @{} · {}",
+                                                                            pr.head,
+                                                                            pr.target,
+                                                                            pr.author,
+                                                                            theme::time_ago(
+                                                                                &pr.updated_at
+                                                                            )
+                                                                        ),
+                                                                    ))
+                                                                    .truncate(),
+                                                                );
+                                                            },
+                                                        );
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(Align::Center),
+                                                            |ui| {
+                                                                if ui
+                                                                    .add(
+                                                                        icon_button(
+                                                                            "arrow-up-right",
+                                                                            "Open",
+                                                                            false,
+                                                                        )
+                                                                        .min_size(Vec2::new(
+                                                                            0.0, 28.0,
+                                                                        )),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    open_url(&pr.url);
+                                                                }
+                                                                if pr.checks == "failing"
+                                                                    && ui
+                                                                        .add(
+                                                                            theme::tinted_button(
+                                                                                "Fix with run",
+                                                                                theme::rose(),
+                                                                            )
+                                                                            .min_size(Vec2::new(
+                                                                                0.0, 28.0,
+                                                                            )),
+                                                                        )
+                                                                        .clicked()
+                                                                {
+                                                                    fix_pr_req = Some((
+                                                                        rname.clone(),
+                                                                        pr.clone(),
+                                                                    ));
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                });
+                                        }
+                                    });
+                            }
+                            VersioningTab::Issues => {
+                                Frame::new()
+                                    .fill(theme::bg_card())
+                                    .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        Frame::new()
+                                            .inner_margin(Margin::symmetric(16, 10))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(tr("Open issues (all repos)"))
+                                                        .font(theme::semibold(13.0))
+                                                        .color(theme::text_primary()),
+                                                );
+                                            });
+                                        if all_issues.is_empty() {
+                                            Frame::new()
+                                                .inner_margin(Margin::same(16))
+                                                .show(ui, |ui| {
+                                                    ui.label(theme::caption("No open issue."));
+                                                });
+                                        }
+                                        for (rname, _, issue) in &all_issues {
+                                            ui.painter().hline(
+                                                ui.max_rect().x_range(),
+                                                ui.cursor().top(),
+                                                Stroke::new(1.0_f32, theme::border_subtle()),
+                                            );
+                                            Frame::new()
+                                                .inner_margin(Margin::symmetric(16, 10))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.horizontal(|ui| {
+                                                        theme::badge_pill(
+                                                            ui,
+                                                            rname,
+                                                            theme::teal(),
+                                                            theme::bg_elevated(),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "#{} {}",
+                                                                issue.number,
+                                                                truncate(&issue.title, 56)
+                                                            ))
+                                                            .font(theme::semibold(12.5))
+                                                            .color(theme::text_primary()),
+                                                        );
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(Align::Center),
+                                                            |ui| {
+                                                                if ui
+                                                                    .add(
+                                                                        icon_button(
+                                                                            "play", "Run + MR",
+                                                                            false,
+                                                                        )
+                                                                        .min_size(Vec2::new(
+                                                                            0.0, 28.0,
+                                                                        )),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    run_issue_req = Some((
+                                                                        rname.clone(),
+                                                                        issue.clone(),
+                                                                    ));
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                });
+                                        }
+                                    });
+                            }
+                            VersioningTab::Pipelines => {
+                                Frame::new()
+                                    .fill(theme::bg_card())
+                                    .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        Frame::new()
+                                            .inner_margin(Margin::symmetric(16, 10))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(tr(
+                                                        "Recent CI pipelines (all repos)",
+                                                    ))
+                                                    .font(theme::semibold(13.0))
+                                                    .color(theme::text_primary()),
+                                                );
+                                            });
+                                        for (rname, p) in all_pipelines.iter().take(25) {
+                                            ui.painter().hline(
+                                                ui.max_rect().x_range(),
+                                                ui.cursor().top(),
+                                                Stroke::new(1.0_f32, theme::border_subtle()),
+                                            );
+                                            let col = ci_color(&p.state);
+                                            Frame::new()
+                                                .inner_margin(Margin::symmetric(16, 9))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.horizontal(|ui| {
+                                                        theme::badge_pill(
+                                                            ui,
+                                                            rname,
+                                                            theme::text_secondary(),
+                                                            theme::bg_elevated(),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(format_pipeline_ref(
+                                                                &p.ref_name,
+                                                            ))
+                                                            .font(FontId::monospace(12.0))
+                                                            .color(theme::text_primary()),
+                                                        );
+                                                        theme::badge_pill(
+                                                            ui,
+                                                            tr(&p.state),
+                                                            col,
+                                                            theme::alpha(col, 26),
+                                                        );
+                                                        ui.label(theme::muted(&theme::time_ago(
+                                                            &p.updated_at,
+                                                        )));
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(Align::Center),
+                                                            |ui| {
+                                                                if !p.url.is_empty()
+                                                                    && ui
+                                                                        .add(
+                                                                            icon_button(
+                                                                                "arrow-up-right",
+                                                                                "Open",
+                                                                                false,
+                                                                            )
+                                                                            .min_size(Vec2::new(
+                                                                                0.0, 26.0,
+                                                                            )),
+                                                                        )
+                                                                        .clicked()
+                                                                {
+                                                                    open_url(&p.url);
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                });
+                                        }
+                                    });
+                            }
+                            VersioningTab::Branches => {
+                                Frame::new()
+                                    .fill(theme::bg_card())
+                                    .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        Frame::new()
+                                            .inner_margin(Margin::symmetric(16, 10))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(tr(
+                                                        "Remote branches (all repos)",
+                                                    ))
+                                                    .font(theme::semibold(13.0))
+                                                    .color(theme::text_primary()),
+                                                );
+                                            });
+                                        for (rname, rb) in &all_branches {
+                                            ui.painter().hline(
+                                                ui.max_rect().x_range(),
+                                                ui.cursor().top(),
+                                                Stroke::new(1.0_f32, theme::border_subtle()),
+                                            );
+                                            Frame::new()
+                                                .inner_margin(Margin::symmetric(16, 9))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    ui.horizontal(|ui| {
+                                                        theme::badge_pill(
+                                                            ui,
+                                                            rname,
+                                                            theme::teal(),
+                                                            theme::bg_elevated(),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(&rb.name)
+                                                                .font(FontId::monospace(12.0))
+                                                                .color(theme::text_primary()),
+                                                        );
+                                                        if rb.is_default {
+                                                            theme::badge_pill(
+                                                                ui,
+                                                                "default",
+                                                                theme::status_done(),
+                                                                theme::alpha(
+                                                                    theme::status_done(),
+                                                                    24,
+                                                                ),
+                                                            );
+                                                        }
+                                                        if rb.merged {
+                                                            theme::badge_pill(
+                                                                ui,
+                                                                "merged",
+                                                                theme::teal(),
+                                                                theme::alpha(theme::teal(), 24),
+                                                            );
+                                                        }
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(Align::Center),
+                                                            |ui| {
+                                                                if !rb.url.is_empty()
+                                                                    && ui
+                                                                        .add(
+                                                                            icon_button(
+                                                                                "arrow-up-right",
+                                                                                "Open",
+                                                                                false,
+                                                                            )
+                                                                            .min_size(Vec2::new(
+                                                                                0.0, 26.0,
+                                                                            )),
+                                                                        )
+                                                                        .clicked()
+                                                                {
+                                                                    open_url(&rb.url);
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                });
+                                        }
+                                    });
+                            }
+                        }
+                    });
+            });
+    });
+
+    if let Some((rname, pr)) = fix_pr_req {
+        app.open_new_run_for_pr_fix(&factory.name, Some(&rname), &pr);
+    }
+    if let Some((rname, issue)) = run_issue_req {
+        app.open_new_run_from_issue(&factory.name, Some(&rname), &issue);
+    }
+}
+
+/// Run Hub PR & Changes tab for multi-repository workspaces: shows the topological dependency
+/// strip, global Push & Create Chained MRs CTA, changed files, auto-generated MR body, and diff.
+fn render_multi_repo_run_pr(
+    ui: &mut Ui,
+    app: &mut LocalFactoryApp,
+    run: &RunRecord,
+    manifest: &runner::RunWorkspaceManifest,
+) {
+    let diffs: Vec<runner::WorkspaceRepoDiff> = manifest
+        .repos
+        .iter()
+        .map(|r| runner::inspect_workspace_repo_diff(r, None))
+        .collect();
+    let modified_writable_count = manifest
+        .repos
+        .iter()
+        .zip(&diffs)
+        .filter(|(r, d)| r.access == crate::ofs::RepoAccessMode::Writable && d.has_changes())
+        .count();
+
+    let default_sel = manifest
+        .repos
+        .iter()
+        .rev()
+        .find(|r| r.access == crate::ofs::RepoAccessMode::Writable)
+        .or_else(|| manifest.repos.first())
+        .map(|r| r.name.clone())
+        .unwrap_or_default();
+    let active_repo_name = app
+        .run_hub_selected_repo
+        .get(&run.id)
+        .filter(|n| manifest.repos.iter().any(|r| &r.name == *n))
+        .cloned()
+        .unwrap_or(default_sel);
+
+    let mut trigger_all = false;
+    let mut push_single: Option<(PathBuf, String)> = None;
+    let mut cleanup_all = false;
+
+    // 1. Topological dependency strip
+    Frame::new()
+        .fill(theme::bg_card())
+        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+        .inner_margin(Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, (entry, diff)) in manifest.repos.iter().zip(&diffs).enumerate() {
+                        let is_sel = entry.name == active_repo_name;
+                        let is_ro = entry.access != crate::ofs::RepoAccessMode::Writable;
+                        let border_col = if is_sel {
+                            theme::teal()
+                        } else if diff.has_changes() {
+                            theme::border_control()
+                        } else {
+                            theme::border_subtle()
+                        };
+                        let resp = Frame::new()
+                            .fill(if is_sel {
+                                theme::bg_elevated()
+                            } else {
+                                theme::bg_base()
+                            })
+                            .stroke(Stroke::new(1.0_f32, border_col))
+                            .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("#{}", idx + 1))
+                                                .font(FontId::monospace(10.5))
+                                                .color(if is_sel {
+                                                    theme::teal()
+                                                } else {
+                                                    theme::text_muted()
+                                                }),
+                                        );
+                                        ui.label(
+                                            RichText::new(&entry.name)
+                                                .font(FontId::monospace(12.0))
+                                                .color(if is_ro {
+                                                    theme::text_secondary()
+                                                } else {
+                                                    theme::text_primary()
+                                                }),
+                                        );
+                                        if is_ro {
+                                            theme::badge_pill(
+                                                ui,
+                                                tr("Read-only"),
+                                                theme::text_muted(),
+                                                theme::bg_elevated(),
+                                            );
+                                        } else if let Some(num) = entry.pr_number {
+                                            let pfx = if entry
+                                                .pr_url
+                                                .as_deref()
+                                                .is_some_and(|u| u.contains("merge_requests"))
+                                            {
+                                                "MR !"
+                                            } else {
+                                                "PR #"
+                                            };
+                                            theme::badge_pill(
+                                                ui,
+                                                &format!("{pfx}{num}"),
+                                                theme::status_done(),
+                                                theme::alpha(theme::status_done(), 26),
+                                            );
+                                        }
+                                    });
+                                    let sub = if is_ro {
+                                        tr("unchanged · skipped").to_string()
+                                    } else if diff.has_changes() {
+                                        trf(
+                                            "{} file(s) · +{} -{}",
+                                            &[
+                                                &diff.files.len(),
+                                                &diff.total_added,
+                                                &diff.total_deleted,
+                                            ],
+                                        )
+                                    } else {
+                                        tr("no diff").to_string()
+                                    };
+                                    ui.label(
+                                        RichText::new(sub)
+                                            .font(FontId::monospace(10.5))
+                                            .color(theme::text_muted()),
+                                    );
+                                });
+                            })
+                            .response
+                            .interact(Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.clicked() {
+                            app.run_hub_selected_repo
+                                .insert(run.id.clone(), entry.name.clone());
+                        }
+                        if idx + 1 < manifest.repos.len() {
+                            icon(ui, "arrow-right", 13.0, theme::text_muted());
+                        }
+                    }
+                });
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let busy = app.multi_repo_finish_busy.contains(&run.id);
+                    let cta = if busy {
+                        tr("Pushing...").to_string()
+                    } else {
+                        trf(
+                            "Push all & create chained MRs ({})",
+                            &[&modified_writable_count],
+                        )
+                    };
+                    if ui
+                        .add_enabled(
+                            !busy && modified_writable_count > 0,
+                            icon_button("git-compare", &cta, true).min_size(Vec2::new(0.0, 32.0)),
+                        )
+                        .clicked()
+                    {
+                        trigger_all = true;
+                    }
+                });
+            });
+        });
+
+    ui.add_space(10.0);
+
+    // 2. Active repo detail + split diff
+    if let Some((entry, summary_diff)) = manifest
+        .repos
+        .iter()
+        .zip(&diffs)
+        .find(|(r, _)| r.name == active_repo_name)
+    {
+        let file_key = format!("{}:{}", run.id, entry.name);
+        let selected_file = app
+            .run_hub_selected_file
+            .get(&file_key)
+            .filter(|f| summary_diff.files.iter().any(|sf| &sf.path == *f))
+            .cloned()
+            .or_else(|| summary_diff.files.first().map(|f| f.path.clone()));
+        let active_diff = runner::inspect_workspace_repo_diff(entry, selected_file.as_deref());
+        let body_preview = runner::chained_pr_body(manifest, entry, &run.task);
+
+        // Selected repo action bar
+        Frame::new()
+            .fill(theme::bg_card())
+            .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+            .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+            .inner_margin(Margin::symmetric(16, 10))
+            .show(ui, |ui| {
+                let row_w = ui.available_width();
+                let right_w = 340.0_f32;
+                let left_w = (row_w - right_w - 14.0).max(200.0);
+                ui.set_width(row_w);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(left_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(left_w);
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(&entry.name)
+                                        .font(FontId::monospace(13.0))
+                                        .color(theme::text_primary()),
+                                );
+                                for dep_name in &entry.depends_on {
+                                    if let Some(dep) =
+                                        manifest.repos.iter().find(|r| r.name == *dep_name)
+                                    {
+                                        let lbl = match dep.pr_number {
+                                            Some(n) => format!("Depends on {dep_name}!{n}"),
+                                            None => format!("Depends on {dep_name}"),
+                                        };
+                                        theme::badge_pill(
+                                            ui,
+                                            &lbl,
+                                            theme::amber(),
+                                            theme::alpha(theme::amber(), 24),
+                                        );
+                                    }
+                                }
+                            });
+                            let br_lbl = if entry.branch.is_empty() {
+                                format!("HEAD (detached · base: {})", entry.base_ref)
+                            } else {
+                                format!("{} → {}", entry.branch, entry.base_ref)
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&br_lbl)
+                                        .font(FontId::monospace(11.0))
+                                        .color(theme::text_secondary()),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(br_lbl);
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                theme::tinted_button("Clean up workspace", theme::rose())
+                                    .min_size(Vec2::new(0.0, 28.0)),
+                            )
+                            .clicked()
+                        {
+                            cleanup_all = true;
+                        }
+                        if let Some(url) = &entry.pr_url {
+                            if ui
+                                .add(
+                                    icon_button("arrow-up-right", "Open MR/PR", false)
+                                        .min_size(Vec2::new(0.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                open_url(url);
+                            }
+                        }
+                        if entry.access == crate::ofs::RepoAccessMode::Writable
+                            && summary_diff.has_changes()
+                            && ui
+                                .add(theme::ghost_button("Push").min_size(Vec2::new(0.0, 28.0)))
+                                .clicked()
+                        {
+                            push_single = Some((entry.worktree_path.clone(), entry.branch.clone()));
+                        }
+                    });
+                });
+            });
+
+        ui.add_space(10.0);
+
+        // Split: Files + Auto MR body on left, Unified diff on right
+        let avail_w = ui.available_width();
+        let left_w = 270.0_f32.min(avail_w * 0.34);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.allocate_ui_with_layout(
+                Vec2::new(left_w, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    Frame::new()
+                        .fill(theme::bg_card())
+                        .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                        .show(ui, |ui| {
+                            ui.set_width(left_w);
+                            Frame::new()
+                                .inner_margin(Margin::symmetric(12, 9))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(trf(
+                                                "Changed files ({})",
+                                                &[&summary_diff.files.len()],
+                                            ))
+                                            .font(theme::semibold(12.0))
+                                            .color(theme::text_primary()),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "+{} -{}",
+                                                        summary_diff.total_added,
+                                                        summary_diff.total_deleted
+                                                    ))
+                                                    .font(FontId::monospace(10.5))
+                                                    .color(theme::status_done()),
+                                                );
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.painter().hline(
+                                ui.max_rect().x_range(),
+                                ui.cursor().top(),
+                                Stroke::new(1.0_f32, theme::border_subtle()),
+                            );
+                            Frame::new().inner_margin(Margin::same(6)).show(ui, |ui| {
+                                if summary_diff.files.is_empty() {
+                                    ui.label(theme::caption("No file modified."));
+                                }
+                                for f in &summary_diff.files {
+                                    let on = selected_file.as_deref() == Some(f.path.as_str());
+                                    let resp = Frame::new()
+                                        .fill(if on {
+                                            theme::bg_elevated()
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        })
+                                        .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                                        .inner_margin(Margin::symmetric(8, 5))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(truncate(&f.path, 24))
+                                                        .font(FontId::monospace(11.0))
+                                                        .color(if on {
+                                                            theme::text_primary()
+                                                        } else {
+                                                            theme::text_secondary()
+                                                        }),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "+{} -{}",
+                                                                f.added, f.deleted
+                                                            ))
+                                                            .font(FontId::monospace(10.0))
+                                                            .color(theme::status_done()),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        })
+                                        .response
+                                        .interact(Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if resp.clicked() {
+                                        app.run_hub_selected_file
+                                            .insert(file_key.clone(), f.path.clone());
+                                    }
+                                }
+                            });
+                            ui.painter().hline(
+                                ui.max_rect().x_range(),
+                                ui.cursor().top(),
+                                Stroke::new(1.0_f32, theme::border_subtle()),
+                            );
+                            Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                section_label(ui, "Auto-generated MR body");
+                                Frame::new()
+                                    .fill(theme::bg_terminal())
+                                    .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_CONTROL))
+                                    .inner_margin(Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&body_preview)
+                                                    .font(FontId::monospace(10.5))
+                                                    .color(theme::text_secondary()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                            });
+                        });
+                },
+            );
+
+            ui.vertical(|ui| {
+                Frame::new()
+                    .fill(theme::bg_terminal())
+                    .stroke(Stroke::new(1.0_f32, theme::border_subtle()))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_CARD))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        Frame::new()
+                            .fill(theme::bg_card())
+                            .inner_margin(Margin::symmetric(12, 9))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new(
+                                        selected_file.as_deref().unwrap_or(tr("Unified diff")),
+                                    )
+                                    .font(FontId::monospace(11.5))
+                                    .color(theme::text_primary()),
+                                );
+                            });
+                        ui.painter().hline(
+                            ui.max_rect().x_range(),
+                            ui.cursor().top(),
+                            Stroke::new(1.0_f32, theme::border_subtle()),
+                        );
+                        ScrollArea::both()
+                            .id_salt(("multi_repo_diff", &run.id, &entry.name))
+                            .max_height(380.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
+                                    if active_diff.unified_diff.trim().is_empty() {
+                                        ui.label(theme::caption("No diff to display."));
+                                    } else {
+                                        for line in active_diff.unified_diff.lines().take(250) {
+                                            let fg = diff_line_color(line);
+                                            let bg = if line.starts_with('+')
+                                                && !line.starts_with("+++")
+                                            {
+                                                Some(theme::alpha(theme::emerald(), 24))
+                                            } else if line.starts_with('-')
+                                                && !line.starts_with("---")
+                                            {
+                                                Some(theme::alpha(theme::rose(), 24))
+                                            } else {
+                                                None
+                                            };
+                                            Frame::new()
+                                                .fill(bg.unwrap_or(Color32::TRANSPARENT))
+                                                .inner_margin(Margin::symmetric(6, 1))
+                                                .show(ui, |ui| {
+                                                    ui.label(
+                                                        RichText::new(line)
+                                                            .font(FontId::monospace(11.0))
+                                                            .color(fg),
+                                                    );
+                                                });
+                                        }
+                                    }
+                                });
+                            });
+                    });
+            });
+        });
+    }
+
+    if trigger_all {
+        app.trigger_multi_repo_finish(
+            run.id.clone(),
+            manifest.workspace_dir.clone(),
+            run.task.clone(),
+            true,
+            true,
+        );
+    }
+    if let Some((wt, br)) = push_single {
+        app.push_local_branch(run.factory_name.clone(), None, wt, br);
+    }
+    if cleanup_all {
+        match runner::remove_multi_repo_workspace(manifest) {
+            Ok(()) => app.set_status(tr("Removed multi-repo workspace"), false),
+            Err(e) => app.set_status(e.to_string(), true),
+        }
+    }
+}
+
 fn ci_color(state: &str) -> Color32 {
     match state {
         "success" | "passing" => theme::emerald(),
@@ -14188,6 +17749,7 @@ fn icon_source(name: &str) -> egui::ImageSource<'static> {
         "ellipsis" => egui::include_image!("../../assets/icons/lucide/ellipsis.svg"),
         "folder-open" => egui::include_image!("../../assets/icons/lucide/folder-open.svg"),
         "file-text" => egui::include_image!("../../assets/icons/lucide/file-text.svg"),
+        "x" => egui::include_image!("../../assets/icons/lucide/x.svg"),
         _ => egui::include_image!("../../assets/icons/lucide/file.svg"),
     }
 }
@@ -14700,6 +18262,107 @@ mod tests {
             rects[0].height() >= 70.0,
             "height was {}: {rects:?}",
             rects[0].height()
+        );
+    }
+
+    #[test]
+    fn repo_dag_depth_and_graph_node_stack_vertically_inside_horizontal_wrapped() {
+        let mk_repo = |name: &str, deps: &[&str]| {
+            let mut extensions = crate::ofs::Extensions::new();
+            if !deps.is_empty() {
+                extensions.insert(
+                    "x-depends-on".to_string(),
+                    serde_yaml::Value::Sequence(
+                        deps.iter()
+                            .map(|d| serde_yaml::Value::String((*d).to_string()))
+                            .collect(),
+                    ),
+                );
+            }
+            crate::ofs::RepositoryConfig {
+                name: name.to_string(),
+                owner: "maeva".to_string(),
+                code_forge: Some("gitlab".to_string()),
+                deferred: false,
+                extensions,
+            }
+        };
+        let factory = crate::ofs::Factory {
+            root: std::path::PathBuf::from("/tmp/maeva"),
+            schema_version: "0.1".to_string(),
+            name: "maeva".to_string(),
+            description: None,
+            code_forges: vec!["gitlab".into()],
+            repositories: vec![
+                mk_repo("ai-assistant", &[]),
+                mk_repo("pms-api", &[]),
+                mk_repo("pms-front-admin", &["pms-sdk-php", "pms-ui"]),
+                mk_repo("pms-sdk-php", &[]),
+                mk_repo("pms-ui", &[]),
+            ],
+            secrets: vec![],
+            mcp_servers: std::collections::BTreeMap::new(),
+            network_policy: None,
+            cloud_providers: None,
+            integrations: vec![],
+            worker_defaults: None,
+            scorer_defaults: None,
+            blueprint: None,
+            blueprints: std::collections::BTreeMap::new(),
+            automations: std::collections::BTreeMap::new(),
+            runners: std::collections::BTreeMap::new(),
+            webhooks: std::collections::BTreeMap::new(),
+            workers: std::collections::BTreeMap::new(),
+            skills: std::collections::BTreeMap::new(),
+            scorers: std::collections::BTreeMap::new(),
+            benchmarks: std::collections::BTreeMap::new(),
+            targets: None,
+            extensions: crate::ofs::Extensions::new(),
+        };
+
+        let mut memo = std::collections::HashMap::new();
+        let mut visiting = std::collections::HashSet::new();
+        assert_eq!(
+            repo_dag_depth(&factory, "pms-front-admin", &mut visiting, &mut memo),
+            1
+        );
+        assert_eq!(
+            repo_dag_depth(&factory, "pms-sdk-php", &mut visiting, &mut memo),
+            0
+        );
+        assert_eq!(
+            repo_dag_depth(&factory, "ai-assistant", &mut visiting, &mut memo),
+            0
+        );
+
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 400.0))),
+            ..Default::default()
+        };
+        let mut card_rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    card_rect = ui
+                        .scope(|ui| {
+                            render_repo_graph_node(ui, &factory, "pms-front-admin", Some(3), 240.0);
+                        })
+                        .response
+                        .rect;
+                });
+            });
+        });
+        out.textures_delta.clear();
+
+        // Card must stay bounded to ~card_w + padding and stack its 3 rows vertically (>= 60px).
+        assert!(
+            card_rect.width() <= 275.0,
+            "card width overflowed: {card_rect:?}"
+        );
+        assert!(
+            card_rect.height() >= 60.0,
+            "card collapsed onto one horizontal line: {card_rect:?}"
         );
     }
 }

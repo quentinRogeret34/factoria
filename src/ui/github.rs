@@ -26,6 +26,10 @@ pub struct PullRequest {
     pub checks: &'static str,
     pub url: String,
     pub updated_at: String,
+    pub labels: Vec<String>,
+    pub has_conflicts: bool,
+    pub notes_count: i64,
+    pub assignees: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +65,31 @@ pub struct WorkflowRun {
     pub workflow: String,
     /// `conclusion` once completed, else `status` (queued, in_progress...).
     pub state: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PipelineRun {
+    pub id: i64,
+    pub iid: Option<i64>,
+    pub name: String,
+    pub ref_name: String,
+    pub sha: String,
+    /// Normalized state: `success`, `failure`, `in_progress`, `queued`, `cancelled`, `waiting`.
+    pub state: String,
+    pub source: String,
+    pub updated_at: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemoteBranch {
+    pub name: String,
+    pub is_default: bool,
+    pub protected: bool,
+    pub merged: bool,
+    pub commit: Option<Commit>,
+    pub ci: Option<WorkflowRun>,
     pub url: String,
 }
 
@@ -104,8 +133,12 @@ pub struct RemoteSnapshot {
     pub username: String,
     pub auth_method: AuthMethod,
     pub prs: Vec<PullRequest>,
+    pub recent_merged_prs: Vec<PullRequest>,
     pub issues: Vec<Issue>,
     pub branches: Vec<BranchState>,
+    pub remote_branches: Vec<RemoteBranch>,
+    pub pipelines: Vec<PipelineRun>,
+    pub recent_commits: Vec<Commit>,
 }
 
 /// Complete versioning snapshot: local Git state is ALWAYS populated, even when the remote host
@@ -636,7 +669,8 @@ pub fn create_pull_request(
         args.push("--draft".into());
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = cli_raw(forge.cli(), repo_dir, &arg_refs, &merged_env)?;
+    let host_opt = (forge == Forge::GitLab && !host.is_empty()).then_some(host.as_str());
+    let out = cli_raw_for_host(forge.cli(), host_opt, repo_dir, &arg_refs, &merged_env)?;
     let url = out
         .lines()
         .rev()
@@ -732,7 +766,8 @@ pub fn create_issue(
                 args.push(labels.join(","));
             }
             let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            let out = cli_raw("glab", repo_dir, &arg_refs, &merged_env)?;
+            let host_opt = (!host.is_empty()).then_some(host.as_str());
+            let out = cli_raw_for_host("glab", host_opt, repo_dir, &arg_refs, &merged_env)?;
             let url = out
                 .lines()
                 .rev()
@@ -923,65 +958,175 @@ fn fetch_gitlab_rest(
     token: &str,
     branches: &[String],
 ) -> Result<RemoteSnapshot> {
-    let enc = url_encode(repo_path);
-    let info = gitlab_rest_get(host, &format!("/projects/{enc}"), token)?;
+    fetch_gitlab_with(host, repo_path, branches, AuthMethod::ApiToken, |path| {
+        gitlab_rest_get(host, &format!("/{path}"), token)
+    })
+}
+
+fn fetch_gitlab_with<F>(
+    host: &str,
+    repo_path: &str,
+    branches: &[String],
+    auth_method: AuthMethod,
+    get: F,
+) -> Result<RemoteSnapshot>
+where
+    F: Fn(&str) -> Result<Value> + Sync,
+{
+    let proj_seg = if !repo_path.is_empty() {
+        url_encode(repo_path)
+    } else {
+        ":id".to_string()
+    };
+
+    let p_info = format!("projects/{proj_seg}");
+    let p_prs = format!("projects/{proj_seg}/merge_requests?state=opened&per_page=30");
+    let p_merged =
+        format!("projects/{proj_seg}/merge_requests?state=merged&per_page=10&order_by=updated_at");
+    let p_issues = format!("projects/{proj_seg}/issues?state=opened&per_page=30");
+    let p_branches = format!("projects/{proj_seg}/repository/branches?per_page=50");
+    let p_pipelines = format!("projects/{proj_seg}/pipelines?per_page=20");
+    let p_commits = format!("projects/{proj_seg}/repository/commits?per_page=15");
+    let get_ref = &get;
+
+    let (
+        info_res,
+        user_res,
+        prs_res,
+        merged_prs_res,
+        issues_res,
+        remote_branches_res,
+        pipelines_res,
+        commits_res,
+    ) = std::thread::scope(|s| {
+        let t_info = s.spawn(|| get_ref(&p_info));
+        let t_user = s.spawn(|| get_ref("user"));
+        let t_prs = s.spawn(|| get_ref(&p_prs));
+        let t_merged = s.spawn(|| get_ref(&p_merged));
+        let t_issues = s.spawn(|| get_ref(&p_issues));
+        let t_branches = s.spawn(|| get_ref(&p_branches));
+        let t_pipelines = s.spawn(|| get_ref(&p_pipelines));
+        let t_commits = s.spawn(|| get_ref(&p_commits));
+
+        (
+            t_info
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_user
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_prs
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_merged
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_issues
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_branches
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_pipelines
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_commits
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+        )
+    });
+
+    let info = info_res?;
     let repo = str_of(&info["path_with_namespace"]);
-    let default_branch = [str_of(&info["default_branch"])];
-    let username = gitlab_rest_get(host, "/user", token)
+    let web_url = str_of(&info["web_url"]);
+    let default_branch_name = str_of(&info["default_branch"]);
+    let default_branch = [default_branch_name.clone()];
+    let username = user_res
         .ok()
         .map(|u| str_of(&u["username"]))
         .unwrap_or_default();
 
-    let watched = if branches.is_empty() {
+    let pipelines: Vec<PipelineRun> = pipelines_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| arr.iter().map(gitlab_pipeline_run).collect())
+        .unwrap_or_default();
+
+    let mut prs: Vec<PullRequest> = prs_res?
+        .as_array()
+        .map(|mrs| mrs.iter().map(gitlab_merge_request).collect())
+        .unwrap_or_default();
+    enrich_gitlab_mrs_with_pipelines(&mut prs, &pipelines);
+
+    let recent_merged_prs: Vec<PullRequest> = merged_prs_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|mrs| mrs.iter().map(gitlab_merge_request).collect())
+        .unwrap_or_default();
+
+    let issues: Vec<Issue> = issues_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| arr.iter().map(gitlab_issue).collect())
+        .unwrap_or_default();
+
+    let mut remote_branches: Vec<RemoteBranch> = remote_branches_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| {
+            arr.iter()
+                .map(|b| gitlab_remote_branch(b, &web_url, &pipelines))
+                .collect()
+        })
+        .unwrap_or_default();
+    remote_branches.sort_by(|a, b| {
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| a.merged.cmp(&b.merged))
+            .then_with(|| {
+                let da = a.commit.as_ref().map(|c| c.date.as_str()).unwrap_or("");
+                let db = b.commit.as_ref().map(|c| c.date.as_str()).unwrap_or("");
+                db.cmp(da)
+            })
+    });
+
+    let recent_commits: Vec<Commit> = commits_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| arr.iter().map(gitlab_commit).collect())
+        .unwrap_or_default();
+
+    let watched: &[String] = if branches.is_empty() {
         &default_branch[..]
     } else {
         branches
     };
 
-    let prs = gitlab_rest_get(
-        host,
-        &format!("/projects/{enc}/merge_requests?state=opened&per_page=30"),
-        token,
-    )?
-    .as_array()
-    .map(|mrs| mrs.iter().map(gitlab_merge_request).collect())
-    .unwrap_or_default();
-
-    let issues = gitlab_rest_get(
-        host,
-        &format!("/projects/{enc}/issues?state=opened&per_page=30"),
-        token,
-    )
-    .ok()
-    .and_then(|v| v.as_array().cloned())
-    .map(|arr| arr.iter().map(gitlab_issue).collect())
-    .unwrap_or_default();
-
-    let branch_states = watched
+    let branch_states: Vec<BranchState> = watched
         .iter()
+        .filter(|name| !name.is_empty())
         .map(|name| {
-            let enc_b = url_encode(name);
-            let commit = gitlab_rest_get(
-                host,
-                &format!("/projects/{enc}/repository/branches/{enc_b}"),
-                token,
-            )
+            if let Some(rb) = remote_branches.iter().find(|b| b.name == *name) {
+                return BranchState {
+                    name: name.clone(),
+                    commit: rb.commit.clone(),
+                    ci: rb.ci.clone(),
+                };
+            }
+            let encoded = url_encode(name);
+            let commit = get(&format!(
+                "projects/{proj_seg}/repository/branches/{encoded}"
+            ))
             .ok()
-            .map(|b| Commit {
-                sha: str_of(&b["commit"]["short_id"]),
-                message: str_of(&b["commit"]["title"]),
-                author: str_of(&b["commit"]["author_name"]),
-                date: str_of(&b["commit"]["committed_date"]),
-                url: str_of(&b["commit"]["web_url"]),
+            .map(|b| gitlab_commit(&b["commit"]));
+            let ci = latest_workflow_for_ref(&pipelines, name).or_else(|| {
+                get(&format!(
+                    "projects/{proj_seg}/pipelines?ref={encoded}&per_page=1"
+                ))
+                .ok()
+                .and_then(|p| p.as_array().and_then(|a| a.first().cloned()))
+                .map(|p| gitlab_pipeline(&p))
             });
-            let ci = gitlab_rest_get(
-                host,
-                &format!("/projects/{enc}/pipelines?ref={enc_b}&per_page=1"),
-                token,
-            )
-            .ok()
-            .and_then(|p| p.as_array().and_then(|a| a.first().cloned()))
-            .map(|p| gitlab_pipeline(&p));
             BranchState {
                 name: name.clone(),
                 commit,
@@ -994,12 +1139,16 @@ fn fetch_gitlab_rest(
         forge: Forge::GitLab,
         host: host.to_string(),
         repo,
-        web_url: str_of(&info["web_url"]),
+        web_url,
         username,
-        auth_method: AuthMethod::ApiToken,
+        auth_method,
         prs,
+        recent_merged_prs,
         issues,
         branches: branch_states,
+        remote_branches,
+        pipelines,
+        recent_commits,
     })
 }
 
@@ -1009,10 +1158,68 @@ fn fetch_github_rest(
     token: &str,
     branches: &[String],
 ) -> Result<RemoteSnapshot> {
-    let info = github_rest_get(host, &format!("/repos/{repo_path}"), token)?;
+    let p_info = format!("/repos/{repo_path}");
+    let p_prs = format!("/repos/{repo_path}/pulls?state=open&per_page=30");
+    let p_closed =
+        format!("/repos/{repo_path}/pulls?state=closed&sort=updated&direction=desc&per_page=15");
+    let p_issues = format!("/repos/{repo_path}/issues?state=open&per_page=30");
+    let p_branches = format!("/repos/{repo_path}/branches?per_page=50");
+    let p_runs = format!("/repos/{repo_path}/actions/runs?per_page=20");
+    let p_commits = format!("/repos/{repo_path}/commits?per_page=15");
+
+    let (
+        info_res,
+        user_res,
+        prs_res,
+        closed_prs_res,
+        issues_res,
+        remote_branches_res,
+        runs_res,
+        commits_res,
+    ) = std::thread::scope(|s| {
+        let t_info = s.spawn(|| github_rest_get(host, &p_info, token));
+        let t_user = s.spawn(|| github_rest_get(host, "/user", token));
+        let t_prs = s.spawn(|| github_rest_get(host, &p_prs, token));
+        let t_closed = s.spawn(|| github_rest_get(host, &p_closed, token));
+        let t_issues = s.spawn(|| github_rest_get(host, &p_issues, token));
+        let t_branches = s.spawn(|| github_rest_get(host, &p_branches, token));
+        let t_runs = s.spawn(|| github_rest_get(host, &p_runs, token));
+        let t_commits = s.spawn(|| github_rest_get(host, &p_commits, token));
+
+        (
+            t_info
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_user
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_prs
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_closed
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_issues
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_branches
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_runs
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            t_commits
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+        )
+    });
+
+    let info = info_res?;
     let repo = str_of(&info["full_name"]);
-    let default_branch = [str_of(&info["default_branch"])];
-    let username = github_rest_get(host, "/user", token)
+    let web_url = str_of(&info["html_url"]);
+    let default_branch_name = str_of(&info["default_branch"]);
+    let default_branch = [default_branch_name.clone()];
+    let username = user_res
         .ok()
         .map(|u| str_of(&u["login"]))
         .unwrap_or_default();
@@ -1023,65 +1230,112 @@ fn fetch_github_rest(
         branches
     };
 
-    let prs = github_rest_get(
-        host,
-        &format!("/repos/{repo_path}/pulls?state=open&per_page=30"),
-        token,
-    )?
-    .as_array()
-    .map(|arr| arr.iter().map(github_rest_pr).collect())
-    .unwrap_or_default();
+    let pipelines: Vec<PipelineRun> = runs_res
+        .ok()
+        .and_then(|v| v["workflow_runs"].as_array().cloned())
+        .map(|arr| arr.iter().map(github_rest_pipeline_run).collect())
+        .unwrap_or_default();
 
-    let issues = github_rest_get(
-        host,
-        &format!("/repos/{repo_path}/issues?state=open&per_page=30"),
-        token,
-    )
-    .ok()
-    .and_then(|v| v.as_array().cloned())
-    .map(|arr| {
-        arr.iter()
-            .filter(|i| i.get("pull_request").is_none())
-            .map(github_rest_issue)
-            .collect()
-    })
-    .unwrap_or_default();
+    let mut prs: Vec<PullRequest> = prs_res?
+        .as_array()
+        .map(|arr| arr.iter().map(github_rest_pr).collect())
+        .unwrap_or_default();
+    enrich_prs_with_branch_pipelines(&mut prs, &pipelines);
+
+    let recent_merged_prs: Vec<PullRequest> = closed_prs_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| {
+            arr.iter()
+                .filter(|p| p["merged_at"].as_str().is_some_and(|s| !s.is_empty()))
+                .take(10)
+                .map(github_rest_pr)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let issues = issues_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| {
+            arr.iter()
+                .filter(|i| i.get("pull_request").is_none())
+                .map(github_rest_issue)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let remote_branches: Vec<RemoteBranch> = remote_branches_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| {
+            arr.iter()
+                .map(|b| {
+                    let name = str_of(&b["name"]);
+                    let sha: String = str_of(&b["commit"]["sha"]).chars().take(7).collect();
+                    let commit_url = if !web_url.is_empty() && !sha.is_empty() {
+                        format!("{web_url}/commit/{sha}")
+                    } else {
+                        String::new()
+                    };
+                    RemoteBranch {
+                        is_default: name == default_branch_name,
+                        protected: b["protected"].as_bool().unwrap_or(false),
+                        merged: false,
+                        commit: (!sha.is_empty()).then_some(Commit {
+                            sha,
+                            message: String::new(),
+                            author: String::new(),
+                            date: String::new(),
+                            url: commit_url,
+                        }),
+                        ci: latest_workflow_for_ref(&pipelines, &name),
+                        url: if !web_url.is_empty() {
+                            format!("{web_url}/tree/{name}")
+                        } else {
+                            String::new()
+                        },
+                        name,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let recent_commits: Vec<Commit> = commits_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| arr.iter().map(github_commit).collect())
+        .unwrap_or_default();
 
     let branch_states = watched
         .iter()
+        .filter(|name| !name.is_empty())
         .map(|name| {
             let enc_b = url_encode(name);
             let commit =
                 github_rest_get(host, &format!("/repos/{repo_path}/commits/{enc_b}"), token)
                     .ok()
-                    .map(|c| Commit {
-                        sha: str_of(&c["sha"]).chars().take(7).collect(),
-                        message: str_of(&c["commit"]["message"])
-                            .lines()
-                            .next()
-                            .unwrap_or_default()
-                            .to_string(),
-                        author: str_of(&c["commit"]["author"]["name"]),
-                        date: str_of(&c["commit"]["committer"]["date"]),
-                        url: str_of(&c["html_url"]),
-                    });
-            let ci = github_rest_get(
-                host,
-                &format!("/repos/{repo_path}/actions/runs?branch={enc_b}&per_page=1"),
-                token,
-            )
-            .ok()
-            .and_then(|v| {
-                v["workflow_runs"]
-                    .as_array()
-                    .and_then(|a| a.first().cloned())
-            })
-            .map(|r| WorkflowRun {
-                workflow: str_of(&r["name"]),
-                state: Some(str_of(&r["conclusion"]))
-                    .filter(|c| !c.is_empty())
-                    .unwrap_or_else(|| str_of(&r["status"])),
-                url: str_of(&r["html_url"]),
+                    .map(|c| github_commit(&c));
+            let ci = latest_workflow_for_ref(&pipelines, name).or_else(|| {
+                github_rest_get(
+                    host,
+                    &format!("/repos/{repo_path}/actions/runs?branch={enc_b}&per_page=1"),
+                    token,
+                )
+                .ok()
+                .and_then(|v| {
+                    v["workflow_runs"]
+                        .as_array()
+                        .and_then(|a| a.first().cloned())
+                })
+                .map(|r| WorkflowRun {
+                    workflow: str_of(&r["name"]),
+                    state: Some(str_of(&r["conclusion"]))
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or_else(|| str_of(&r["status"])),
+                    url: str_of(&r["html_url"]),
+                })
             });
             BranchState {
                 name: name.clone(),
@@ -1095,12 +1349,16 @@ fn fetch_github_rest(
         forge: Forge::GitHub,
         host: host.to_string(),
         repo,
-        web_url: str_of(&info["html_url"]),
+        web_url,
         username,
         auth_method: AuthMethod::ApiToken,
         prs,
+        recent_merged_prs,
         issues,
         branches: branch_states,
+        remote_branches,
+        pipelines,
+        recent_commits,
     })
 }
 
@@ -1127,38 +1385,309 @@ fn fetch_github_cli(
         env,
     )?;
     let repo = str_of(&info["nameWithOwner"]);
-    let default_branch = [str_of(&info["defaultBranchRef"]["name"])];
-    let username = cli_with_host("gh", None, repo_dir, &["api", "user"], env)
-        .ok()
-        .map(|u| str_of(&u["login"]))
-        .unwrap_or_default();
+    let web_url = str_of(&info["url"]);
+    let default_branch_name = str_of(&info["defaultBranchRef"]["name"]);
+    let default_branch = [default_branch_name.clone()];
     let watched = if branches.is_empty() {
         &default_branch[..]
     } else {
         branches
     };
 
-    let prs = cli_with_host(
-        "gh",
-        None,
-        repo_dir,
-        &[
-            "pr",
-            "list",
-            "--state",
-            "open",
-            "--limit",
-            "30",
-            "--json",
-            "number,title,headRefName,baseRefName,body,author,isDraft,reviewDecision,statusCheckRollup,url,updatedAt",
-        ],
-        env,
-    )?
-    .as_array()
-    .cloned()
-    .unwrap_or_default()
-    .iter()
-    .map(|p| PullRequest {
+    let p_branches = format!("repos/{repo}/branches?per_page=50");
+    let p_commits = format!("repos/{repo}/commits?per_page=15");
+    let (user_res, prs_res, merged_res, issues_res, runs_res, branches_res, commits_res) =
+        std::thread::scope(|s| {
+            let t_user = s.spawn(|| cli_with_host("gh", None, repo_dir, &["api", "user"], env));
+            let t_prs = s.spawn(|| {
+                cli_with_host(
+                    "gh",
+                    None,
+                    repo_dir,
+                    &[
+                        "pr",
+                        "list",
+                        "--state",
+                        "open",
+                        "--limit",
+                        "30",
+                        "--json",
+                        "number,title,headRefName,baseRefName,body,author,isDraft,reviewDecision,statusCheckRollup,url,updatedAt,labels",
+                    ],
+                    env,
+                )
+            });
+            let t_merged = s.spawn(|| {
+                cli_with_host(
+                    "gh",
+                    None,
+                    repo_dir,
+                    &[
+                        "pr",
+                        "list",
+                        "--state",
+                        "merged",
+                        "--limit",
+                        "10",
+                        "--json",
+                        "number,title,headRefName,baseRefName,body,author,isDraft,url,updatedAt,labels",
+                    ],
+                    env,
+                )
+            });
+            let t_issues = s.spawn(|| {
+                cli_with_host(
+                    "gh",
+                    None,
+                    repo_dir,
+                    &[
+                        "issue",
+                        "list",
+                        "--state",
+                        "open",
+                        "--limit",
+                        "30",
+                        "--json",
+                        "number,title,body,author,labels,url,updatedAt",
+                    ],
+                    env,
+                )
+            });
+            let t_runs = s.spawn(|| {
+                cli_with_host(
+                    "gh",
+                    None,
+                    repo_dir,
+                    &[
+                        "run",
+                        "list",
+                        "--limit",
+                        "20",
+                        "--json",
+                        "databaseId,workflowName,headBranch,headSha,status,conclusion,event,url,updatedAt",
+                    ],
+                    env,
+                )
+            });
+            let t_branches =
+                s.spawn(|| cli_with_host("gh", None, repo_dir, &["api", &p_branches], env));
+            let t_commits =
+                s.spawn(|| cli_with_host("gh", None, repo_dir, &["api", &p_commits], env));
+
+            (
+                t_user
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+                t_prs
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+                t_merged
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+                t_issues
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+                t_runs
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+                t_branches
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+                t_commits
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow!("worker panicked"))),
+            )
+        });
+
+    let username = user_res
+        .ok()
+        .map(|u| str_of(&u["login"]))
+        .unwrap_or_default();
+
+    let prs = prs_res?
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(github_cli_pr)
+        .collect();
+
+    let recent_merged_prs = merged_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| arr.iter().map(github_cli_pr).collect())
+        .unwrap_or_default();
+
+    let issues = issues_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| {
+            arr.iter()
+                .map(|i| Issue {
+                    number: i["number"].as_i64().unwrap_or_default(),
+                    title: str_of(&i["title"]),
+                    body: str_of(&i["body"]),
+                    author: str_of(&i["author"]["login"]),
+                    labels: i["labels"]
+                        .as_array()
+                        .map(|ls| {
+                            ls.iter()
+                                .filter_map(|l| l["name"].as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    url: str_of(&i["url"]),
+                    updated_at: str_of(&i["updatedAt"]),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let pipelines: Vec<PipelineRun> = runs_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| {
+            arr.iter()
+                .map(|r| PipelineRun {
+                    id: r["databaseId"].as_i64().unwrap_or_default(),
+                    iid: None,
+                    name: str_of(&r["workflowName"]),
+                    ref_name: str_of(&r["headBranch"]),
+                    sha: str_of(&r["headSha"]).chars().take(7).collect(),
+                    state: Some(str_of(&r["conclusion"]))
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or_else(|| str_of(&r["status"])),
+                    source: str_of(&r["event"]),
+                    updated_at: str_of(&r["updatedAt"]),
+                    url: str_of(&r["url"]),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let remote_branches: Vec<RemoteBranch> = branches_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| {
+            arr.iter()
+                .map(|b| {
+                    let name = str_of(&b["name"]);
+                    let sha: String = str_of(&b["commit"]["sha"]).chars().take(7).collect();
+                    let commit_url = if !web_url.is_empty() && !sha.is_empty() {
+                        format!("{web_url}/commit/{sha}")
+                    } else {
+                        String::new()
+                    };
+                    RemoteBranch {
+                        is_default: name == default_branch_name,
+                        protected: b["protected"].as_bool().unwrap_or(false),
+                        merged: false,
+                        commit: (!sha.is_empty()).then_some(Commit {
+                            sha,
+                            message: String::new(),
+                            author: String::new(),
+                            date: String::new(),
+                            url: commit_url,
+                        }),
+                        ci: latest_workflow_for_ref(&pipelines, &name),
+                        url: if !web_url.is_empty() {
+                            format!("{web_url}/tree/{name}")
+                        } else {
+                            String::new()
+                        },
+                        name,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let recent_commits: Vec<Commit> = commits_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| arr.iter().map(github_commit).collect())
+        .unwrap_or_default();
+
+    let branch_states = watched
+        .iter()
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let commit = cli_with_host(
+                "gh",
+                None,
+                repo_dir,
+                &["api", &format!("repos/{repo}/commits/{name}")],
+                env,
+            )
+            .ok()
+            .map(|c| github_commit(&c));
+            let ci = latest_workflow_for_ref(&pipelines, name).or_else(|| {
+                cli_with_host(
+                    "gh",
+                    None,
+                    repo_dir,
+                    &[
+                        "run",
+                        "list",
+                        "--branch",
+                        name,
+                        "--limit",
+                        "1",
+                        "--json",
+                        "workflowName,status,conclusion,url",
+                    ],
+                    env,
+                )
+                .ok()
+                .and_then(|runs| runs.as_array().and_then(|a| a.first().cloned()))
+                .map(|r| WorkflowRun {
+                    workflow: str_of(&r["workflowName"]),
+                    state: Some(str_of(&r["conclusion"]))
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or_else(|| str_of(&r["status"])),
+                    url: str_of(&r["url"]),
+                })
+            });
+            BranchState {
+                name: name.clone(),
+                commit,
+                ci,
+            }
+        })
+        .collect();
+
+    Ok(RemoteSnapshot {
+        forge: Forge::GitHub,
+        host: host.to_string(),
+        web_url,
+        repo,
+        username,
+        auth_method: AuthMethod::Cli,
+        prs,
+        recent_merged_prs,
+        issues,
+        branches: branch_states,
+        remote_branches,
+        pipelines,
+        recent_commits,
+    })
+}
+
+fn fetch_gitlab_cli(
+    repo_dir: &Path,
+    host: &str,
+    repo_path: &str,
+    branches: &[String],
+    env: &[(String, String)],
+) -> Result<RemoteSnapshot> {
+    let host_opt = (!host.is_empty()).then_some(host);
+    fetch_gitlab_with(host, repo_path, branches, AuthMethod::Cli, |path| {
+        cli_with_host("glab", host_opt, repo_dir, &["api", path], env)
+    })
+}
+
+fn github_cli_pr(p: &Value) -> PullRequest {
+    PullRequest {
         number: p["number"].as_i64().unwrap_or_default(),
         title: str_of(&p["title"]),
         head: str_of(&p["headRefName"]),
@@ -1175,201 +1704,128 @@ fn fetch_github_cli(
         ),
         url: str_of(&p["url"]),
         updated_at: str_of(&p["updatedAt"]),
-    })
-    .collect();
-
-    let issues = cli_with_host(
-        "gh",
-        None,
-        repo_dir,
-        &[
-            "issue",
-            "list",
-            "--state",
-            "open",
-            "--limit",
-            "30",
-            "--json",
-            "number,title,body,author,labels,url,updatedAt",
-        ],
-        env,
-    )
-    .ok()
-    .and_then(|v| v.as_array().cloned())
-    .map(|arr| {
-        arr.iter()
-            .map(|i| Issue {
-                number: i["number"].as_i64().unwrap_or_default(),
-                title: str_of(&i["title"]),
-                body: str_of(&i["body"]),
-                author: str_of(&i["author"]["login"]),
-                labels: i["labels"]
-                    .as_array()
-                    .map(|ls| {
-                        ls.iter()
-                            .filter_map(|l| l["name"].as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                url: str_of(&i["url"]),
-                updated_at: str_of(&i["updatedAt"]),
+        labels: p["labels"]
+            .as_array()
+            .map(|ls| {
+                ls.iter()
+                    .filter_map(|l| l["name"].as_str().map(str::to_string))
+                    .collect()
             })
-            .collect()
-    })
-    .unwrap_or_default();
-
-    let branch_states = watched
-        .iter()
-        .map(|name| {
-            let commit = cli_with_host(
-                "gh",
-                None,
-                repo_dir,
-                &["api", &format!("repos/{repo}/commits/{name}")],
-                env,
-            )
-            .ok()
-            .map(|c| Commit {
-                sha: str_of(&c["sha"]).chars().take(7).collect(),
-                message: str_of(&c["commit"]["message"])
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_string(),
-                author: str_of(&c["commit"]["author"]["name"]),
-                date: str_of(&c["commit"]["committer"]["date"]),
-                url: str_of(&c["html_url"]),
-            });
-            let ci = cli_with_host(
-                "gh",
-                None,
-                repo_dir,
-                &[
-                    "run",
-                    "list",
-                    "--branch",
-                    name,
-                    "--limit",
-                    "1",
-                    "--json",
-                    "workflowName,status,conclusion,url",
-                ],
-                env,
-            )
-            .ok()
-            .and_then(|runs| runs.as_array().and_then(|a| a.first().cloned()))
-            .map(|r| WorkflowRun {
-                workflow: str_of(&r["workflowName"]),
-                state: Some(str_of(&r["conclusion"]))
-                    .filter(|c| !c.is_empty())
-                    .unwrap_or_else(|| str_of(&r["status"])),
-                url: str_of(&r["url"]),
-            });
-            BranchState {
-                name: name.clone(),
-                commit,
-                ci,
-            }
-        })
-        .collect();
-
-    Ok(RemoteSnapshot {
-        forge: Forge::GitHub,
-        host: host.to_string(),
-        web_url: str_of(&info["url"]),
-        repo,
-        username,
-        auth_method: AuthMethod::Cli,
-        prs,
-        issues,
-        branches: branch_states,
-    })
+            .unwrap_or_default(),
+        has_conflicts: false,
+        notes_count: 0,
+        assignees: Vec::new(),
+    }
 }
 
-fn fetch_gitlab_cli(
-    repo_dir: &Path,
-    host: &str,
-    repo_path: &str,
-    branches: &[String],
-    env: &[(String, String)],
-) -> Result<RemoteSnapshot> {
-    let proj_seg = if !repo_path.is_empty() {
-        url_encode(repo_path)
+fn github_commit(c: &Value) -> Commit {
+    Commit {
+        sha: str_of(&c["sha"]).chars().take(7).collect(),
+        message: str_of(&c["commit"]["message"])
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+        author: str_of(&c["commit"]["author"]["name"]),
+        date: str_of(&c["commit"]["committer"]["date"]),
+        url: str_of(&c["html_url"]),
+    }
+}
+
+fn github_rest_pipeline_run(r: &Value) -> PipelineRun {
+    PipelineRun {
+        id: r["id"].as_i64().unwrap_or_default(),
+        iid: r["run_number"].as_i64(),
+        name: str_of(&r["name"]),
+        ref_name: str_of(&r["head_branch"]),
+        sha: str_of(&r["head_sha"]).chars().take(7).collect(),
+        state: Some(str_of(&r["conclusion"]))
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| str_of(&r["status"])),
+        source: str_of(&r["event"]),
+        updated_at: str_of(&r["updated_at"]),
+        url: str_of(&r["html_url"]),
+    }
+}
+
+fn gitlab_commit(c: &Value) -> Commit {
+    Commit {
+        sha: str_of(&c["short_id"]),
+        message: str_of(&c["title"]),
+        author: str_of(&c["author_name"]),
+        date: str_of(&c["committed_date"]),
+        url: str_of(&c["web_url"]),
+    }
+}
+
+fn gitlab_remote_branch(b: &Value, web_url: &str, pipelines: &[PipelineRun]) -> RemoteBranch {
+    let name = str_of(&b["name"]);
+    let commit = b.get("commit").filter(|c| c.is_object()).map(gitlab_commit);
+    let url = str_of(&b["web_url"]);
+    let url = if !url.is_empty() {
+        url
+    } else if !web_url.is_empty() && !name.is_empty() {
+        format!("{web_url}/-/tree/{name}")
     } else {
-        ":id".to_string()
+        String::new()
     };
-    let host_opt = (!host.is_empty()).then_some(host);
-    let glab = |path: &str| cli_with_host("glab", host_opt, repo_dir, &["api", path], env);
+    RemoteBranch {
+        is_default: b["default"].as_bool().unwrap_or(false),
+        protected: b["protected"].as_bool().unwrap_or(false),
+        merged: b["merged"].as_bool().unwrap_or(false),
+        commit,
+        ci: latest_workflow_for_ref(pipelines, &name),
+        url,
+        name,
+    }
+}
 
-    let info = glab(&format!("projects/{proj_seg}"))?;
-    let repo = str_of(&info["path_with_namespace"]);
-    let default_branch = [str_of(&info["default_branch"])];
-    let username = glab("user")
-        .ok()
-        .map(|u| str_of(&u["username"]))
-        .unwrap_or_default();
-
-    let watched = if branches.is_empty() {
-        &default_branch[..]
-    } else {
-        branches
-    };
-
-    let prs = glab(&format!(
-        "projects/{proj_seg}/merge_requests?state=opened&per_page=30"
-    ))?
-    .as_array()
-    .map(|mrs| mrs.iter().map(gitlab_merge_request).collect())
-    .unwrap_or_default();
-
-    let issues = glab(&format!(
-        "projects/{proj_seg}/issues?state=opened&per_page=30"
-    ))
-    .ok()
-    .and_then(|v| v.as_array().cloned())
-    .map(|arr| arr.iter().map(gitlab_issue).collect())
-    .unwrap_or_default();
-
-    let branch_states = watched
+fn latest_workflow_for_ref(pipelines: &[PipelineRun], ref_name: &str) -> Option<WorkflowRun> {
+    pipelines
         .iter()
-        .map(|name| {
-            let encoded = url_encode(name);
-            let commit = glab(&format!(
-                "projects/{proj_seg}/repository/branches/{encoded}"
-            ))
-            .ok()
-            .map(|b| Commit {
-                sha: str_of(&b["commit"]["short_id"]),
-                message: str_of(&b["commit"]["title"]),
-                author: str_of(&b["commit"]["author_name"]),
-                date: str_of(&b["commit"]["committed_date"]),
-                url: str_of(&b["commit"]["web_url"]),
-            });
-            let ci = glab(&format!(
-                "projects/{proj_seg}/pipelines?ref={encoded}&per_page=1"
-            ))
-            .ok()
-            .and_then(|p| p.as_array().and_then(|a| a.first().cloned()))
-            .map(|p| gitlab_pipeline(&p));
-            BranchState {
-                name: name.clone(),
-                commit,
-                ci,
-            }
+        .find(|p| p.ref_name == ref_name)
+        .map(|p| WorkflowRun {
+            workflow: p.name.clone(),
+            state: p.state.clone(),
+            url: p.url.clone(),
         })
-        .collect();
+}
 
-    Ok(RemoteSnapshot {
-        forge: Forge::GitLab,
-        host: host.to_string(),
-        web_url: str_of(&info["web_url"]),
-        repo,
-        username,
-        auth_method: AuthMethod::Cli,
-        prs,
-        issues,
-        branches: branch_states,
-    })
+fn pipeline_state_to_checks(state: &str) -> &'static str {
+    match state {
+        "success" => "passing",
+        "failure" | "failed" | "cancelled" | "canceled" => "failing",
+        "in_progress" | "queued" | "waiting" => "pending",
+        _ => "",
+    }
+}
+
+/// Fill missing MR `checks` from recent project pipelines (GitLab's list MR endpoint omits `head_pipeline`).
+fn enrich_gitlab_mrs_with_pipelines(prs: &mut [PullRequest], pipelines: &[PipelineRun]) {
+    for pr in prs {
+        if !pr.checks.is_empty() {
+            continue;
+        }
+        let mr_ref = format!("refs/merge-requests/{}/head", pr.number);
+        let matched = pipelines
+            .iter()
+            .find(|p| p.ref_name == mr_ref)
+            .or_else(|| pipelines.iter().find(|p| p.ref_name == pr.head));
+        if let Some(p) = matched {
+            pr.checks = pipeline_state_to_checks(&p.state);
+        }
+    }
+}
+
+fn enrich_prs_with_branch_pipelines(prs: &mut [PullRequest], pipelines: &[PipelineRun]) {
+    for pr in prs {
+        if !pr.checks.is_empty() {
+            continue;
+        }
+        if let Some(p) = pipelines.iter().find(|p| p.ref_name == pr.head) {
+            pr.checks = pipeline_state_to_checks(&p.state);
+        }
+    }
 }
 
 fn gitlab_merge_request(mr: &Value) -> PullRequest {
@@ -1404,6 +1860,24 @@ fn gitlab_merge_request(mr: &Value) -> PullRequest {
         checks,
         url: str_of(&mr["web_url"]),
         updated_at: str_of(&mr["updated_at"]),
+        labels: mr["labels"]
+            .as_array()
+            .map(|ls| {
+                ls.iter()
+                    .filter_map(|l| l.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        has_conflicts: mr["has_conflicts"].as_bool().unwrap_or(false),
+        notes_count: mr["user_notes_count"].as_i64().unwrap_or_default(),
+        assignees: mr["assignees"]
+            .as_array()
+            .map(|as_| {
+                as_.iter()
+                    .filter_map(|a| a["username"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -1439,6 +1913,24 @@ fn github_rest_pr(p: &Value) -> PullRequest {
         checks: "",
         url: str_of(&p["html_url"]),
         updated_at: str_of(&p["updated_at"]),
+        labels: p["labels"]
+            .as_array()
+            .map(|ls| {
+                ls.iter()
+                    .filter_map(|l| l["name"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        has_conflicts: false,
+        notes_count: 0,
+        assignees: p["assignees"]
+            .as_array()
+            .map(|as_| {
+                as_.iter()
+                    .filter_map(|a| a["login"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -1461,9 +1953,8 @@ fn github_rest_issue(i: &Value) -> Issue {
     }
 }
 
-/// GitLab pipeline statuses in the GitHub Actions vocabulary the view colours.
-fn gitlab_pipeline(p: &Value) -> WorkflowRun {
-    let state = match p["status"].as_str().unwrap_or_default() {
+fn normalize_gitlab_pipeline_status(raw: &str) -> String {
+    match raw {
         "success" => "success",
         "failed" => "failure",
         "canceled" => "cancelled",
@@ -1471,14 +1962,43 @@ fn gitlab_pipeline(p: &Value) -> WorkflowRun {
         "created" | "pending" | "waiting_for_resource" | "preparing" | "scheduled" => "queued",
         "manual" => "waiting",
         other => other,
-    };
+    }
+    .to_string()
+}
+
+/// GitLab pipeline statuses in the GitHub Actions vocabulary the view colours.
+fn gitlab_pipeline(p: &Value) -> WorkflowRun {
+    let state = normalize_gitlab_pipeline_status(p["status"].as_str().unwrap_or_default());
     WorkflowRun {
         workflow: p["name"]
             .as_str()
             .filter(|n| !n.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("pipeline #{}", p["id"].as_i64().unwrap_or_default())),
-        state: state.to_string(),
+        state,
+        url: str_of(&p["web_url"]),
+    }
+}
+
+fn gitlab_pipeline_run(p: &Value) -> PipelineRun {
+    let id = p["id"].as_i64().unwrap_or_default();
+    let iid = p["iid"].as_i64();
+    let name = p["name"]
+        .as_str()
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("pipeline #{id}"));
+    PipelineRun {
+        id,
+        iid,
+        name,
+        ref_name: str_of(&p["ref"]),
+        sha: str_of(&p["sha"]).chars().take(7).collect(),
+        state: normalize_gitlab_pipeline_status(p["status"].as_str().unwrap_or_default()),
+        source: str_of(&p["source"]),
+        updated_at: Some(str_of(&p["updated_at"]))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| str_of(&p["created_at"])),
         url: str_of(&p["web_url"]),
     }
 }
@@ -1492,6 +2012,22 @@ fn url_encode(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// Parse JSON output from `gh` / `glab`, tolerating any trailing CLI notice banner (e.g.
+/// `What's new in glab ...`) that newer CLI versions occasionally append to stdout.
+fn parse_json_lenient(text: &str) -> Result<Value> {
+    let trimmed = text.trim();
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        return Ok(v);
+    }
+    if let Some(start) = trimmed.find(['{', '[']) {
+        let mut de = serde_json::Deserializer::from_str(&trimmed[start..]).into_iter::<Value>();
+        if let Some(Ok(v)) = de.next() {
+            return Ok(v);
+        }
+    }
+    bail!("Invalid JSON response from CLI")
 }
 
 fn cli_with_host(
@@ -1508,14 +2044,35 @@ fn cli_with_host(
             full_args.push(h);
         }
     }
-    let text = cli_raw(program, dir, &full_args, env)?;
-    Ok(serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    let text = cli_raw_for_host(program, gitlab_hostname, dir, &full_args, env)?;
+    parse_json_lenient(&text)
 }
 
 fn cli_raw(program: &str, dir: &Path, args: &[&str], env: &[(String, String)]) -> Result<String> {
+    cli_raw_for_host(program, None, dir, args, env)
+}
+
+fn cli_raw_for_host(
+    program: &str,
+    gitlab_hostname: Option<&str>,
+    dir: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+) -> Result<String> {
     let bin = resolve_binary(program);
     let mut cmd = Command::new(&bin);
-    cmd.args(args).current_dir(dir);
+    cmd.args(args).current_dir(dir).stdin(Stdio::null());
+    if program == "glab" {
+        cmd.env("GLAB_CHECK_UPDATE", "false")
+            .env("NO_PROMPT", "1")
+            .env("GLAB_NO_PROMPT", "1")
+            .env("NO_COLOR", "1");
+        if let Some(h) = gitlab_hostname.filter(|h| !h.is_empty()) {
+            if !env.iter().any(|(k, v)| k == "GITLAB_HOST" && !v.is_empty()) {
+                cmd.env("GITLAB_HOST", h);
+            }
+        }
+    }
     for (k, v) in env {
         if v.is_empty() {
             cmd.env_remove(k);
@@ -1656,5 +2213,69 @@ mod tests {
                 "maeva/team/ai-assistant".to_string()
             ))
         );
+    }
+
+    #[test]
+    fn parse_json_lenient_strips_trailing_glab_notice() {
+        let raw = "{\"id\":134,\"username\":\"kuraquentin\"}\n\nWhat's new in glab v1.140.0\n  Run: glab whatsnew\n";
+        let v = parse_json_lenient(raw).unwrap();
+        assert_eq!(v["username"], "kuraquentin");
+        assert!(parse_json_lenient("not json at all").is_err());
+    }
+
+    #[test]
+    fn enriches_gitlab_mrs_from_recent_pipelines() {
+        let mut prs = vec![gitlab_merge_request(&json!({
+            "iid": 14,
+            "title": "Cold index",
+            "source_branch": "feat/cold",
+            "target_branch": "master",
+            "author": {"username": "q"},
+            "web_url": "https://projects.dunordausud.net/maeva/ai-assistant/-/merge_requests/14",
+            "updated_at": "2026-12-15T12:00:00Z"
+        }))];
+        let pipelines = vec![gitlab_pipeline_run(&json!({
+            "id": 118339,
+            "iid": 29,
+            "ref": "refs/merge-requests/14/head",
+            "sha": "9feb1ffc1665bee661e0a46f96938ce768ea4231",
+            "status": "failed",
+            "source": "merge_request_event",
+            "updated_at": "2026-12-15T14:00:14Z",
+            "web_url": "https://projects.dunordausud.net/maeva/ai-assistant/-/pipelines/118339"
+        }))];
+        enrich_gitlab_mrs_with_pipelines(&mut prs, &pipelines);
+        assert_eq!(prs[0].checks, "failing");
+    }
+
+    #[test]
+    #[ignore = "live network/CLI check; set LFACTORY_LIVE_TEST_REPO=/path/to/repo"]
+    fn live_fetch_full_from_env_repo() {
+        let repo = std::env::var("LFACTORY_LIVE_TEST_REPO")
+            .expect("set LFACTORY_LIVE_TEST_REPO to a local git repo");
+        let t0 = std::time::Instant::now();
+        let snap = fetch_full(Path::new(&repo), &[], &[], None, &[]).expect("fetch_full");
+        let elapsed = t0.elapsed();
+        let rem = snap
+            .remote
+            .as_ref()
+            .expect("remote snapshot should succeed");
+        eprintln!(
+            "elapsed={elapsed:?} forge={:?} host={} repo={} user=@{} auth={:?} open_mrs={} merged_mrs={} issues={} pipelines={} remote_branches={} commits={} tracked_branches={}",
+            snap.forge,
+            snap.host,
+            rem.repo,
+            rem.username,
+            rem.auth_method,
+            rem.prs.len(),
+            rem.recent_merged_prs.len(),
+            rem.issues.len(),
+            rem.pipelines.len(),
+            rem.remote_branches.len(),
+            rem.recent_commits.len(),
+            rem.branches.len()
+        );
+        assert!(!rem.repo.is_empty());
+        assert!(!rem.remote_branches.is_empty());
     }
 }

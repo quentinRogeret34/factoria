@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 
 use crate::harness;
 use crate::ofs::{
-    Factory, McpServerConfig, RunEndPolicy, SkillDoc, StageConfig, WorkerDoc, WorktreeCleanup,
+    Factory, McpServerConfig, RepoAccessMode, RunEndPolicy, SkillDoc, StageConfig, WorkerDoc,
+    WorktreeCleanup,
 };
 
 // ---------------------------------------------------------------------------
@@ -310,9 +311,13 @@ pub fn remove_worktree(repo_path: &Path, worktree_dir: &Path) -> Result<()> {
 
 /// Removes a worktree without knowing its repository: git names the main repository through
 /// the worktree's common git dir (works for both normal and bare repositories).
+/// Also cleanly tears down multi-repository workspaces containing `.factoria-workspace.json`.
 pub fn remove_worktree_dir(worktree_dir: &Path) -> Result<()> {
     if !worktree_dir.exists() {
         return Ok(());
+    }
+    if let Some(manifest) = load_workspace_manifest(worktree_dir) {
+        return remove_multi_repo_workspace(&manifest);
     }
     let out = Command::new("git")
         .arg("-C")
@@ -382,7 +387,16 @@ pub fn detect_git_repo_meta(repo_dir: &Path) -> (Option<String>, Option<String>)
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    parse_git_remote_meta(&url)
+    let (owner, mut forge) = parse_git_remote_meta(&url);
+    if forge.is_none() {
+        let host = host_of_url(&url);
+        if !host.contains("github")
+            && (is_glab_configured_host(&host, &[]) || repo_dir.join(".gitlab-ci.yml").is_file())
+        {
+            forge = Some("gitlab".to_string());
+        }
+    }
+    (owner, forge)
 }
 
 pub fn parse_git_remote_meta(url: &str) -> (Option<String>, Option<String>) {
@@ -494,13 +508,112 @@ pub fn resolve_binary(program: &str) -> PathBuf {
     PathBuf::from(program)
 }
 
-/// GitLab when explicitly selected via `LFACTORY_FORGE_KIND`, when `origin`'s host names it
-/// or matches `GITLAB_HOST`, GitHub otherwise.
+/// Extract hostnames configured under `hosts:` in a `glab-cli/config.yml` document.
+/// Includes host keys as well as any explicit `api_host` / `ssh_host` aliases.
+fn glab_hosts_from_yaml(raw: &str) -> Vec<String> {
+    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(hosts) = doc.get("hosts").and_then(|v| v.as_mapping()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (k, v) in hosts {
+        if let Some(h) = k.as_str().map(host_of_url).filter(|s| !s.is_empty()) {
+            if !out.contains(&h) {
+                out.push(h);
+            }
+        }
+        if let Some(map) = v.as_mapping() {
+            for alias_key in ["api_host", "ssh_host"] {
+                if let Some(h) = map
+                    .get(serde_yaml::Value::String(alias_key.into()))
+                    .and_then(|x| x.as_str())
+                    .map(host_of_url)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !out.contains(&h) {
+                        out.push(h);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Candidate paths for `glab`'s `config.yml` across `GLAB_CONFIG_DIR`, `XDG_CONFIG_HOME`, macOS
+/// Application Support, and `~/.config/glab-cli`.
+fn glab_config_candidates(env: &[(String, String)]) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let custom_dir = env
+        .iter()
+        .find(|(k, _)| k == "GLAB_CONFIG_DIR")
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            std::env::var("GLAB_CONFIG_DIR")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        });
+    if let Some(dir) = custom_dir {
+        paths.push(PathBuf::from(dir).join("config.yml"));
+        // When an explicit GLAB_CONFIG_DIR is set, honor only that directory.
+        return paths;
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() {
+            paths.push(PathBuf::from(xdg).join("glab-cli").join("config.yml"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            let h = PathBuf::from(home);
+            paths.push(
+                h.join("Library")
+                    .join("Application Support")
+                    .join("glab-cli")
+                    .join("config.yml"),
+            );
+            paths.push(h.join(".config").join("glab-cli").join("config.yml"));
+        }
+    }
+    paths
+}
+
+/// Return all hostnames configured in the local `glab` CLI configuration (without reading secrets).
+pub fn glab_configured_hosts(env: &[(String, String)]) -> Vec<String> {
+    let mut all = Vec::new();
+    for path in glab_config_candidates(env) {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            for h in glab_hosts_from_yaml(&raw) {
+                if !all.contains(&h) {
+                    all.push(h);
+                }
+            }
+        }
+    }
+    all
+}
+
+/// True when `host` is configured in the user's `glab` CLI (`hosts:` in `glab-cli/config.yml`).
+pub fn is_glab_configured_host(host: &str, env: &[(String, String)]) -> bool {
+    let needle = host_of_url(host);
+    if needle.is_empty() {
+        return false;
+    }
+    glab_configured_hosts(env)
+        .iter()
+        .any(|h| h.eq_ignore_ascii_case(&needle))
+}
+
+/// GitLab when explicitly selected via `LFACTORY_FORGE_KIND`, when `origin`'s host names it,
+/// matches `GITLAB_HOST`, or is configured in `glab`, GitHub otherwise.
 pub fn detect_forge(repo_dir: &Path, env: &[(String, String)]) -> Forge {
     detect_forge_with_hints(repo_dir, &[], env)
 }
 
-/// Same as [`detect_forge`], also consulting `factory.yaml -> codeForges` hints.
+/// Same as [`detect_forge`], also consulting `factory.yaml -> codeForges` hints and `.gitlab-ci.yml`.
 pub fn detect_forge_with_hints(
     repo_dir: &Path,
     code_forges: &[String],
@@ -522,7 +635,10 @@ pub fn detect_forge_with_hints(
         return Forge::GitLab;
     }
     let host = host_of_url(&url);
-    if !host.contains("github") && code_forges.iter().any(|f| f.eq_ignore_ascii_case("gitlab")) {
+    if !host.contains("github")
+        && (code_forges.iter().any(|f| f.eq_ignore_ascii_case("gitlab"))
+            || repo_dir.join(".gitlab-ci.yml").is_file())
+    {
         return Forge::GitLab;
     }
     detected
@@ -545,7 +661,10 @@ fn forge_from_remote(url: &str, env: &[(String, String)]) -> Forge {
         .map(|h| host_of_url(&h))
         .filter(|h| !h.is_empty());
     let host = host_of_url(url);
-    if host.contains("gitlab") || gitlab_host.is_some_and(|h| h == host) {
+    if host.contains("gitlab")
+        || gitlab_host.is_some_and(|h| h == host)
+        || (!host.is_empty() && !host.contains("github") && is_glab_configured_host(&host, env))
+    {
         Forge::GitLab
     } else {
         Forge::GitHub
@@ -725,7 +844,22 @@ fn create_pr_for_finish_run(
     };
     let bin = resolve_binary(forge.cli());
     let mut cmd = Command::new(&bin);
-    cmd.args(&args).current_dir(worktree);
+    cmd.args(&args)
+        .current_dir(worktree)
+        .stdin(std::process::Stdio::null());
+    if forge == Forge::GitLab {
+        cmd.env("GLAB_CHECK_UPDATE", "false")
+            .env("NO_PROMPT", "1")
+            .env("GLAB_NO_PROMPT", "1")
+            .env("NO_COLOR", "1");
+        if !env.iter().any(|(k, v)| k == "GITLAB_HOST" && !v.is_empty()) {
+            if let Some(url) = origin_remote_url(worktree) {
+                if let Some((host, _)) = parse_remote_host_and_path(&url) {
+                    cmd.env("GITLAB_HOST", host);
+                }
+            }
+        }
+    }
     apply_env_pairs(&mut cmd, env);
     let out = cmd
         .output()
@@ -2966,6 +3100,826 @@ fn truncate_for_error(s: &str, max_len: usize) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Multi-repository discovery & dependency inference
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveredRepoKind {
+    Root,
+    Nested,
+    Submodule,
+}
+
+#[derive(Debug, Clone)]
+pub struct DiscoveredRepo {
+    pub name: String,
+    pub path: PathBuf,
+    pub rel_path: String,
+    pub kind: DiscoveredRepoKind,
+    pub owner: String,
+    pub forge: Option<String>,
+    pub default_branch: String,
+    pub origin_url: String,
+    /// `(dependency_repo_name, source)` e.g. `("maeva-mcp", "composer.json")`.
+    pub inferred_deps: Vec<(String, String)>,
+}
+
+const DISCOVER_SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "vendor",
+    "target",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    ".idea",
+    ".vscode",
+    ".worktrees",
+    "__pycache__",
+    ".cache",
+    ".next",
+    ".nuxt",
+];
+
+/// Recursively discover all git repositories (standard repos, nested repos, and submodules)
+/// under `root` up to `max_depth`, and auto-infer inter-repository dependencies from
+/// `.gitmodules`, `composer.json`, `package.json`, `Cargo.toml`, and `go.mod`.
+pub fn discover_git_repos(root: &Path, max_depth: usize) -> Vec<DiscoveredRepo> {
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut found: Vec<(PathBuf, usize, bool)> = Vec::new(); // (path, depth, is_submodule_file)
+
+    fn walk(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<(PathBuf, usize, bool)>) {
+        let dot_git = dir.join(".git");
+        let is_repo = dot_git.exists();
+        if is_repo {
+            let is_sub = dot_git.is_file()
+                && fs::read_to_string(&dot_git)
+                    .map(|s| s.contains("/modules/") || s.contains("\\modules\\"))
+                    .unwrap_or(false);
+            out.push((dir.to_path_buf(), depth, is_sub));
+        }
+        if depth >= max_depth {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        let mut subdirs: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter_map(|e| {
+                let ft = e.file_type().ok()?;
+                if !ft.is_dir() {
+                    return None;
+                }
+                let fname = e.file_name();
+                let s = fname.to_string_lossy();
+                if DISCOVER_SKIP_DIRS.contains(&s.as_ref()) || s.starts_with('.') {
+                    return None;
+                }
+                Some(e.path())
+            })
+            .collect();
+        subdirs.sort();
+        for sub in subdirs {
+            walk(&sub, depth + 1, max_depth, out);
+        }
+    }
+
+    walk(&canonical_root, 0, max_depth, &mut found);
+
+    // Ensure unique friendly names for every discovered repo.
+    let mut name_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for (p, _, _) in &found {
+        let base = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "repo".to_string());
+        *name_counts.entry(base).or_insert(0) += 1;
+    }
+
+    let mut repos: Vec<DiscoveredRepo> = found
+        .into_iter()
+        .map(|(path, depth, is_sub)| {
+            let base = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "repo".to_string());
+            let name = if name_counts.get(&base).copied().unwrap_or(0) > 1 {
+                let parent = path
+                    .parent()
+                    .and_then(|pp| pp.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if parent.is_empty() {
+                    base
+                } else {
+                    format!("{parent}-{base}")
+                }
+            } else {
+                base
+            };
+            let rel_path = path
+                .strip_prefix(&canonical_root)
+                .ok()
+                .map(|r| {
+                    let s = r.to_string_lossy();
+                    if s.is_empty() {
+                        ".".to_string()
+                    } else {
+                        format!("./{s}")
+                    }
+                })
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            let kind = if is_sub {
+                DiscoveredRepoKind::Submodule
+            } else if depth <= 1 {
+                DiscoveredRepoKind::Root
+            } else {
+                DiscoveredRepoKind::Nested
+            };
+            let origin_url = origin_remote_url(&path).unwrap_or_default();
+            let (owner_opt, forge) = detect_git_repo_meta(&path);
+            let default_branch = detect_repo_default_branch(&path);
+            DiscoveredRepo {
+                name,
+                path,
+                rel_path,
+                kind,
+                owner: owner_opt.unwrap_or_else(|| "local".to_string()),
+                forge,
+                default_branch,
+                origin_url,
+                inferred_deps: Vec::new(),
+            }
+        })
+        .collect();
+
+    infer_discovered_repo_dependencies(&mut repos);
+    repos
+}
+
+fn detect_repo_default_branch(repo_dir: &Path) -> String {
+    let git_out = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(repo_dir)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(sym) = git_out(&["symbolic-ref", "refs/remotes/origin/HEAD"]) {
+        if let Some(b) = sym.strip_prefix("refs/remotes/origin/") {
+            return b.to_string();
+        }
+    }
+    for cand in ["main", "master"] {
+        if git_out(&[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{cand}"),
+        ])
+        .is_some()
+        {
+            return cand.to_string();
+        }
+    }
+    git_out(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "main".to_string())
+}
+
+/// Auto-infer inter-repo dependencies from `.gitmodules`, `composer.json`, `package.json`,
+/// `Cargo.toml`, and `go.mod`.
+fn infer_discovered_repo_dependencies(repos: &mut [DiscoveredRepo]) {
+    // Build package identifier -> repo index maps.
+    let mut composer_names: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut npm_names: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut cargo_names: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut go_modules: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut path_to_idx: std::collections::HashMap<PathBuf, usize> =
+        std::collections::HashMap::new();
+
+    for (i, r) in repos.iter().enumerate() {
+        let canon = fs::canonicalize(&r.path).unwrap_or_else(|_| r.path.clone());
+        path_to_idx.insert(canon, i);
+
+        if let Ok(raw) = fs::read_to_string(r.path.join("composer.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if let Some(n) = v["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    composer_names.insert(n.to_ascii_lowercase(), i);
+                }
+            }
+        }
+        if let Ok(raw) = fs::read_to_string(r.path.join("package.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if let Some(n) = v["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    npm_names.insert(n.to_ascii_lowercase(), i);
+                }
+            }
+        }
+        if let Ok(raw) = fs::read_to_string(r.path.join("Cargo.toml")) {
+            if let Some(pkg_name) = parse_toml_package_name(&raw) {
+                cargo_names.insert(pkg_name.to_ascii_lowercase(), i);
+            }
+        }
+        if let Ok(raw) = fs::read_to_string(r.path.join("go.mod")) {
+            for line in raw.lines() {
+                if let Some(rest) = line.trim().strip_prefix("module ") {
+                    let m = rest.trim();
+                    if !m.is_empty() {
+                        go_modules.insert(m.to_string(), i);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    let names: Vec<String> = repos.iter().map(|r| r.name.clone()).collect();
+    let paths: Vec<PathBuf> = repos.iter().map(|r| r.path.clone()).collect();
+
+    for i in 0..repos.len() {
+        let mut deps: Vec<(String, String)> = Vec::new();
+        let mut push_dep = |target_idx: usize, source: &str| {
+            if target_idx == i {
+                return;
+            }
+            let dep_name = &names[target_idx];
+            if !deps.iter().any(|(d, _)| d == dep_name) {
+                deps.push((dep_name.clone(), source.to_string()));
+            }
+        };
+
+        let dir = &paths[i];
+
+        // 1. .gitmodules (submodules inside this repo)
+        if let Ok(raw) = fs::read_to_string(dir.join(".gitmodules")) {
+            for line in raw.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("path") {
+                    if let Some((_, val)) = rest.split_once('=') {
+                        let sub_path = dir.join(val.trim());
+                        let canon = fs::canonicalize(&sub_path).unwrap_or(sub_path);
+                        if let Some(&idx) = path_to_idx.get(&canon) {
+                            push_dep(idx, ".gitmodules");
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. composer.json (require / require-dev / repositories path)
+        if let Ok(raw) = fs::read_to_string(dir.join("composer.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                for sec in ["require", "require-dev"] {
+                    if let Some(obj) = v[sec].as_object() {
+                        for k in obj.keys() {
+                            if let Some(&idx) = composer_names.get(&k.to_ascii_lowercase()) {
+                                push_dep(idx, "composer.json");
+                            }
+                        }
+                    }
+                }
+                if let Some(arr) = v["repositories"].as_array() {
+                    for entry in arr {
+                        if let Some(url) = entry["url"].as_str() {
+                            let cand = dir.join(url);
+                            if let Ok(canon) = fs::canonicalize(&cand) {
+                                if let Some(&idx) = path_to_idx.get(&canon) {
+                                    push_dep(idx, "composer.json");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. package.json (dependencies / devDependencies / peerDependencies)
+        if let Ok(raw) = fs::read_to_string(dir.join("package.json")) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                for sec in ["dependencies", "devDependencies", "peerDependencies"] {
+                    if let Some(obj) = v[sec].as_object() {
+                        for (k, val) in obj {
+                            if let Some(&idx) = npm_names.get(&k.to_ascii_lowercase()) {
+                                push_dep(idx, "package.json");
+                            } else if let Some(spec) = val.as_str() {
+                                if let Some(rel) = spec.strip_prefix("file:") {
+                                    let cand = dir.join(rel);
+                                    if let Ok(canon) = fs::canonicalize(&cand) {
+                                        if let Some(&idx) = path_to_idx.get(&canon) {
+                                            push_dep(idx, "package.json");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Cargo.toml
+        if let Ok(raw) = fs::read_to_string(dir.join("Cargo.toml")) {
+            for (cname, idx) in &cargo_names {
+                if *idx != i
+                    && raw.lines().any(|l| {
+                        let t = l.trim();
+                        t.starts_with(cname.as_str())
+                            && t[cname.len()..].trim_start().starts_with('=')
+                    })
+                {
+                    push_dep(*idx, "Cargo.toml");
+                }
+            }
+        }
+
+        // 5. go.mod
+        if let Ok(raw) = fs::read_to_string(dir.join("go.mod")) {
+            for (mod_name, idx) in &go_modules {
+                if *idx != i && raw.contains(mod_name.as_str()) {
+                    push_dep(*idx, "go.mod");
+                }
+            }
+        }
+
+        repos[i].inferred_deps = deps;
+    }
+}
+
+fn parse_toml_package_name(raw: &str) -> Option<String> {
+    let mut in_pkg = false;
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            in_pkg = t == "[package]";
+            continue;
+        }
+        if in_pkg {
+            if let Some(rest) = t.strip_prefix("name") {
+                if let Some((_, val)) = rest.trim_start().split_once('=') {
+                    let clean = val.trim().trim_matches('"').trim_matches('\'');
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Multi-repository run workspace & coordinated chained finish_run
+// ---------------------------------------------------------------------------
+
+pub const WORKSPACE_MANIFEST_FILE: &str = ".factoria-workspace.json";
+
+#[derive(Debug, Clone)]
+pub struct RunRepoRequest {
+    pub name: String,
+    pub repo_path: PathBuf,
+    pub access: RepoAccessMode,
+    pub base_ref: Option<String>,
+    pub depends_on: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceRepoEntry {
+    pub name: String,
+    pub repo_path: PathBuf,
+    pub worktree_path: PathBuf,
+    pub branch: String,
+    pub base_ref: String,
+    pub access: RepoAccessMode,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    #[serde(default)]
+    pub pr_number: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunWorkspaceManifest {
+    pub run_id: String,
+    pub branch: String,
+    pub workspace_dir: PathBuf,
+    /// Ordered topologically (dependencies first, dependents last — merge order).
+    pub repos: Vec<WorkspaceRepoEntry>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceFileStat {
+    pub path: String,
+    pub added: usize,
+    pub deleted: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceRepoDiff {
+    pub files: Vec<WorkspaceFileStat>,
+    pub total_added: usize,
+    pub total_deleted: usize,
+    pub commits_ahead: usize,
+    pub has_uncommitted: bool,
+    pub unified_diff: String,
+}
+
+impl WorkspaceRepoDiff {
+    pub fn has_changes(&self) -> bool {
+        !self.files.is_empty() || self.commits_ahead > 0 || self.has_uncommitted
+    }
+}
+
+/// Create a detached read-only git worktree at `worktree_dir` from `base_ref` (or `HEAD`).
+fn create_detached_worktree(
+    repo_path: &Path,
+    worktree_dir: &Path,
+    base_ref: Option<&str>,
+) -> Result<String> {
+    let target_ref = base_ref.unwrap_or("HEAD");
+    let rev_spec = format!("{target_ref}^{{commit}}");
+    let rev_out = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args(["rev-parse", "--verify", &rev_spec])
+        .output()
+        .with_context(|| format!("failed to run git rev-parse in {}", repo_path.display()))?;
+    if !rev_out.status.success() {
+        bail!(
+            "base ref '{}' not found in {}",
+            target_ref,
+            repo_path.display()
+        );
+    }
+    let base_sha = String::from_utf8_lossy(&rev_out.stdout).trim().to_string();
+    if let Some(parent) = worktree_dir.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let add_out = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args(["worktree", "add", "--detach"])
+        .arg(worktree_dir)
+        .arg(target_ref)
+        .output()
+        .with_context(|| format!("failed to run git worktree add in {}", repo_path.display()))?;
+    if !add_out.status.success() {
+        bail!(
+            "git worktree add --detach failed for {}: {}",
+            worktree_dir.display(),
+            String::from_utf8_lossy(&add_out.stderr).trim()
+        );
+    }
+    Ok(base_sha)
+}
+
+/// Create a multi-repository run workspace directory containing one isolated worktree per
+/// included repository: writable repos on `branch`, read-only repos as clean detached worktrees.
+pub fn create_multi_repo_workspace(
+    workspace_dir: &Path,
+    run_id: &str,
+    branch: &str,
+    specs: &[RunRepoRequest],
+) -> Result<RunWorkspaceManifest> {
+    fs::create_dir_all(workspace_dir).with_context(|| {
+        format!(
+            "failed to create multi-repo workspace {}",
+            workspace_dir.display()
+        )
+    })?;
+
+    let mut entries: Vec<WorkspaceRepoEntry> = Vec::new();
+    for spec in specs {
+        if spec.access == RepoAccessMode::Excluded {
+            continue;
+        }
+        let sub_dir = workspace_dir.join(&spec.name);
+        let effective_base = spec
+            .base_ref
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| detect_repo_default_branch(&spec.repo_path));
+
+        let create_res: Result<()> = match spec.access {
+            RepoAccessMode::Writable => {
+                create_worktree(&spec.repo_path, &sub_dir, branch, spec.base_ref.as_deref())
+                    .map(|_| ())
+            }
+            RepoAccessMode::ReadOnly => {
+                create_detached_worktree(&spec.repo_path, &sub_dir, spec.base_ref.as_deref())
+                    .map(|_| ())
+            }
+            RepoAccessMode::Excluded => Ok(()),
+        };
+        if let Err(err) = create_res {
+            // Roll back already created worktrees cleanly.
+            for prev in &entries {
+                let _ = remove_worktree(&prev.repo_path, &prev.worktree_path);
+            }
+            let _ = fs::remove_dir_all(workspace_dir);
+            return Err(err);
+        }
+
+        entries.push(WorkspaceRepoEntry {
+            name: spec.name.clone(),
+            repo_path: spec.repo_path.clone(),
+            worktree_path: sub_dir,
+            branch: if spec.access == RepoAccessMode::Writable {
+                branch.to_string()
+            } else {
+                String::new()
+            },
+            base_ref: effective_base,
+            access: spec.access,
+            depends_on: spec.depends_on.clone(),
+            pr_url: None,
+            pr_number: None,
+        });
+    }
+
+    let manifest = RunWorkspaceManifest {
+        run_id: run_id.to_string(),
+        branch: branch.to_string(),
+        workspace_dir: workspace_dir.to_path_buf(),
+        repos: entries,
+    };
+    save_workspace_manifest(&manifest)?;
+    Ok(manifest)
+}
+
+pub fn save_workspace_manifest(manifest: &RunWorkspaceManifest) -> Result<()> {
+    let path = manifest.workspace_dir.join(WORKSPACE_MANIFEST_FILE);
+    let raw = serde_json::to_string_pretty(manifest)?;
+    fs::write(&path, raw)
+        .with_context(|| format!("failed to write workspace manifest {}", path.display()))
+}
+
+pub fn load_workspace_manifest(dir: &Path) -> Option<RunWorkspaceManifest> {
+    let path = dir.join(WORKSPACE_MANIFEST_FILE);
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Remove every worktree registered in a multi-repository workspace and delete the parent folder.
+pub fn remove_multi_repo_workspace(manifest: &RunWorkspaceManifest) -> Result<()> {
+    for entry in &manifest.repos {
+        if entry.worktree_path.exists() {
+            let _ = remove_worktree(&entry.repo_path, &entry.worktree_path);
+        }
+    }
+    let _ = fs::remove_file(manifest.workspace_dir.join(WORKSPACE_MANIFEST_FILE));
+    if manifest.workspace_dir.exists() {
+        let _ = fs::remove_dir_all(&manifest.workspace_dir);
+    }
+    Ok(())
+}
+
+/// Build the multi-repository workspace context injected into an agent's task prompt so any
+/// harness (Claude, Codex, Gemini, Agy, OpenCode) knows the exact paths, dependencies, and rules.
+pub fn workspace_context_prompt(manifest: &RunWorkspaceManifest) -> String {
+    let mut lines = Vec::new();
+    lines.push("## Multi-repository workspace".to_string());
+    lines.push(format!(
+        "Workspace root: `{}` (shared branch for writable repos: `{}`)",
+        manifest.workspace_dir.display(),
+        manifest.branch
+    ));
+    lines.push(String::new());
+    lines.push("Mounted repositories (in dependency merge order):".to_string());
+    for (idx, r) in manifest.repos.iter().enumerate() {
+        let mode = match r.access {
+            RepoAccessMode::Writable => "WRITABLE",
+            RepoAccessMode::ReadOnly => "READ-ONLY (DO NOT MODIFY)",
+            RepoAccessMode::Excluded => "EXCLUDED",
+        };
+        let deps = if r.depends_on.is_empty() {
+            "none (root)".to_string()
+        } else {
+            format!("depends on {}", r.depends_on.join(", "))
+        };
+        lines.push(format!(
+            "{}. `./{}` [{}] — base `{}` ({})",
+            idx + 1,
+            r.name,
+            mode,
+            r.base_ref,
+            deps
+        ));
+    }
+    lines.push(String::new());
+    lines.push(
+        "Rules: Only edit repositories marked WRITABLE. Repositories marked READ-ONLY are mounted for context and reference only."
+            .to_string(),
+    );
+    lines.join("\n")
+}
+
+/// Inspect changed files, line counts, and unified diff for a single repo inside a run workspace.
+pub fn inspect_workspace_repo_diff(
+    entry: &WorkspaceRepoEntry,
+    selected_file: Option<&str>,
+) -> WorkspaceRepoDiff {
+    let mut diff = WorkspaceRepoDiff::default();
+    if !entry.worktree_path.is_dir() {
+        return diff;
+    }
+    let wt = &entry.worktree_path;
+    let git_out = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(wt)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    };
+
+    let status = git_out(&["status", "--porcelain"]);
+    diff.has_uncommitted = !status.trim().is_empty();
+
+    let base_range = format!("{}...HEAD", entry.base_ref);
+    let ahead_str = git_out(&["rev-list", "--count", &format!("{}..HEAD", entry.base_ref)]);
+    diff.commits_ahead = ahead_str.trim().parse().unwrap_or(0);
+
+    // Collect numstat from base_ref against working tree (covers both committed + uncommitted edits).
+    let mut stats_map: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let numstat = git_out(&["diff", "--numstat", &entry.base_ref]);
+    let numstat = if numstat.trim().is_empty() && diff.commits_ahead > 0 {
+        git_out(&["diff", "--numstat", &base_range])
+    } else {
+        numstat
+    };
+    for line in numstat.lines() {
+        let mut parts = line.split('\t');
+        let added = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let deleted = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        if let Some(p) = parts.next().map(str::trim).filter(|s| !s.is_empty()) {
+            let e = stats_map.entry(p.to_string()).or_insert((0, 0));
+            e.0 += added;
+            e.1 += deleted;
+        }
+    }
+    // Include untracked files from status.
+    for line in status.lines() {
+        if let Some(untracked) = line.strip_prefix("?? ") {
+            let p = untracked.trim();
+            if !p.is_empty() {
+                stats_map.entry(p.to_string()).or_insert((0, 0));
+            }
+        }
+    }
+
+    for (path, (added, deleted)) in stats_map {
+        diff.total_added += added;
+        diff.total_deleted += deleted;
+        diff.files.push(WorkspaceFileStat {
+            path,
+            added,
+            deleted,
+        });
+    }
+
+    let mut diff_args = vec!["diff", &entry.base_ref];
+    if let Some(f) = selected_file.filter(|s| !s.is_empty()) {
+        diff_args.push("--");
+        diff_args.push(f);
+    }
+    diff.unified_diff = git_out(&diff_args);
+    diff
+}
+
+/// Build the auto-generated MR/PR body for a repo inside a multi-repo workspace, including
+/// cross-links (`Depends on <repo>!<num>`) to upstream dependencies that have an open MR/PR.
+pub fn chained_pr_body(
+    manifest: &RunWorkspaceManifest,
+    entry: &WorkspaceRepoEntry,
+    task: &str,
+) -> String {
+    let mut lines = vec![format!(
+        "Automated run `{}` from Factoria.",
+        &manifest.run_id.chars().take(8).collect::<String>()
+    )];
+    if let Some(closes) = extract_closes_issue_line(task) {
+        lines.push(String::new());
+        lines.push(closes);
+    }
+    let mut dep_links = Vec::new();
+    for dep_name in &entry.depends_on {
+        if let Some(dep) = manifest.repos.iter().find(|r| r.name == *dep_name) {
+            if let Some(url) = &dep.pr_url {
+                if !url.is_empty() {
+                    let short = match dep.pr_number {
+                        Some(n) if url.contains("merge_requests") => {
+                            format!("{}!{n} ({url})", dep.name)
+                        }
+                        Some(n) => format!("{}#{n} ({url})", dep.name),
+                        None => format!("{} ({url})", dep.name),
+                    };
+                    dep_links.push(format!("Depends on {short}"));
+                }
+            }
+        }
+    }
+    if !dep_links.is_empty() {
+        lines.push(String::new());
+        lines.extend(dep_links);
+    }
+    lines.join("\n")
+}
+
+/// Execute end-of-run steps (commit, push, chained MR/PR creation) across all modified WRITABLE
+/// repositories in topological dependency order (`C -> B -> A`), injecting cross-links in MR bodies.
+pub fn finish_run_workspace<F>(
+    manifest: &mut RunWorkspaceManifest,
+    task: &str,
+    policy: &RunEndPolicy,
+    env_for_repo: F,
+) -> Result<Vec<String>>
+where
+    F: Fn(&Path) -> Vec<(String, String)>,
+{
+    let mut done = Vec::new();
+    if policy.is_noop() {
+        return Ok(done);
+    }
+
+    let title: String = task
+        .lines()
+        .next()
+        .unwrap_or(&manifest.branch)
+        .trim()
+        .chars()
+        .take(100)
+        .collect();
+
+    for idx in 0..manifest.repos.len() {
+        if manifest.repos[idx].access != RepoAccessMode::Writable {
+            continue;
+        }
+        let diff = inspect_workspace_repo_diff(&manifest.repos[idx], None);
+        if !diff.has_changes() {
+            continue;
+        }
+        let wt = manifest.repos[idx].worktree_path.clone();
+        let branch = manifest.repos[idx].branch.clone();
+        let repo_name = manifest.repos[idx].name.clone();
+        let env = env_for_repo(&wt);
+
+        if policy.commit {
+            let status = git_ok(&wt, &["status", "--porcelain"], &env)?;
+            if !status.trim().is_empty() {
+                git_ok(&wt, &["add", "-A"], &env)?;
+                let msg_title: String = title.chars().take(72).collect();
+                git_ok(
+                    &wt,
+                    &["commit", "-m", &format!("factoria: {msg_title}")],
+                    &env,
+                )?;
+                done.push(format!("[{repo_name}] committed on {branch}"));
+            }
+        }
+        if policy.push || policy.pr {
+            git_ok(&wt, &["push", "-u", "origin", &branch], &env)?;
+            done.push(format!("[{repo_name}] pushed {branch}"));
+        }
+        if policy.pr && manifest.repos[idx].pr_url.is_none() {
+            let forge = detect_forge(&wt, &env);
+            let body = chained_pr_body(manifest, &manifest.repos[idx], task);
+            let url = create_pr_for_finish_run(&wt, forge, &branch, &title, &body, &env)?;
+            let number = url
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .and_then(|s| s.parse::<i64>().ok());
+            manifest.repos[idx].pr_url = Some(url.clone());
+            manifest.repos[idx].pr_number = number;
+            done.push(format!("[{repo_name}] opened {url}"));
+        }
+    }
+
+    let _ = save_workspace_manifest(manifest);
+
+    if matches!(policy.cleanup, WorktreeCleanup::Remove) {
+        remove_multi_repo_workspace(manifest)?;
+        done.push("removed multi-repo workspace".to_string());
+    }
+    Ok(done)
+}
+
 #[cfg(test)]
 mod finish_run_tests {
     use super::*;
@@ -3065,6 +4019,141 @@ mod finish_run_tests {
             forge_from_remote("https://user:pass@git.acme.io:8443/a/b.git", &env),
             Forge::GitLab
         );
+    }
+
+    #[test]
+    fn glab_config_detects_self_hosted_gitlab_hosts() {
+        let yaml = r#"
+hosts:
+  gitlab.com:
+    api_host: gitlab.com
+  projects.dunordausud.net:
+    api_host: projects.dunordausud.net
+    ssh_host: git.dunordausud.net
+"#;
+        let hosts = glab_hosts_from_yaml(yaml);
+        assert!(hosts.contains(&"gitlab.com".to_string()));
+        assert!(hosts.contains(&"projects.dunordausud.net".to_string()));
+        assert!(hosts.contains(&"git.dunordausud.net".to_string()));
+
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("config.yml"), yaml).unwrap();
+        let env = [(
+            "GLAB_CONFIG_DIR".to_string(),
+            tmp.path().display().to_string(),
+        )];
+        assert_eq!(
+            forge_from_remote("git@projects.dunordausud.net:maeva/ai-assistant.git", &env),
+            Forge::GitLab
+        );
+        assert_eq!(
+            forge_from_remote("git@github.com:org/repo.git", &env),
+            Forge::GitHub
+        );
+    }
+
+    #[test]
+    fn discovers_nested_git_repos_and_infers_dependencies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("ai-assistant");
+        let mcp_dir = tmp.path().join("services/maeva-mcp");
+        let sdk_dir = tmp.path().join("libs/shared-sdk");
+        for d in [&app_dir, &mcp_dir, &sdk_dir] {
+            fs::create_dir_all(d).unwrap();
+            git(d, &["init", "-q", "-b", "main"]);
+            git(d, &["config", "user.email", "t@example.com"]);
+            git(d, &["config", "user.name", "t"]);
+            git(d, &["config", "commit.gpgsign", "false"]);
+            fs::write(d.join("README.md"), "hi\n").unwrap();
+            git(d, &["add", "."]);
+            git(d, &["commit", "-q", "-m", "init"]);
+        }
+        fs::write(
+            sdk_dir.join("composer.json"),
+            r#"{"name":"maeva/shared-sdk"}"#,
+        )
+        .unwrap();
+        fs::write(
+            mcp_dir.join("composer.json"),
+            r#"{"name":"maeva/maeva-mcp","require":{"maeva/shared-sdk":"^1.0"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            app_dir.join("composer.json"),
+            r#"{"name":"maeva/ai-assistant","require":{"maeva/maeva-mcp":"^1.0"}}"#,
+        )
+        .unwrap();
+
+        let found = discover_git_repos(tmp.path(), 4);
+        assert_eq!(found.len(), 3);
+        let app = found.iter().find(|r| r.name == "ai-assistant").unwrap();
+        let mcp = found.iter().find(|r| r.name == "maeva-mcp").unwrap();
+        assert_eq!(
+            app.inferred_deps,
+            vec![("maeva-mcp".to_string(), "composer.json".to_string())]
+        );
+        assert_eq!(
+            mcp.inferred_deps,
+            vec![("shared-sdk".to_string(), "composer.json".to_string())]
+        );
+    }
+
+    #[test]
+    fn multi_repo_workspace_creates_writable_and_readonly_worktrees_and_cleans_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r1 = tmp.path().join("sdk");
+        let r2 = tmp.path().join("app");
+        for d in [&r1, &r2] {
+            fs::create_dir_all(d).unwrap();
+            git(d, &["init", "-q", "-b", "main"]);
+            git(d, &["config", "user.email", "t@example.com"]);
+            git(d, &["config", "user.name", "t"]);
+            git(d, &["config", "commit.gpgsign", "false"]);
+            fs::write(d.join("f.txt"), "v1\n").unwrap();
+            git(d, &["add", "."]);
+            git(d, &["commit", "-q", "-m", "init"]);
+        }
+        let ws = tmp.path().join("ws-run-1");
+        let _manifest = create_multi_repo_workspace(
+            &ws,
+            "run-1",
+            "feat/multi",
+            &[
+                RunRepoRequest {
+                    name: "sdk".into(),
+                    repo_path: r1.clone(),
+                    access: RepoAccessMode::ReadOnly,
+                    base_ref: Some("main".into()),
+                    depends_on: vec![],
+                },
+                RunRepoRequest {
+                    name: "app".into(),
+                    repo_path: r2.clone(),
+                    access: RepoAccessMode::Writable,
+                    base_ref: Some("main".into()),
+                    depends_on: vec!["sdk".into()],
+                },
+            ],
+        )
+        .unwrap();
+
+        assert!(ws.join("sdk").is_dir());
+        assert!(ws.join("app").is_dir());
+        let loaded = load_workspace_manifest(&ws).unwrap();
+        assert_eq!(loaded.repos.len(), 2);
+        assert!(workspace_context_prompt(&loaded).contains("READ-ONLY"));
+
+        // Edit only writable repo `app` and inspect diff
+        fs::write(ws.join("app/f.txt"), "v1\nv2\n").unwrap();
+        let diff_app = inspect_workspace_repo_diff(&loaded.repos[1], None);
+        assert!(diff_app.has_changes());
+        assert_eq!(diff_app.total_added, 1);
+
+        let diff_sdk = inspect_workspace_repo_diff(&loaded.repos[0], None);
+        assert!(!diff_sdk.has_changes());
+
+        remove_worktree_dir(&ws).unwrap();
+        assert!(!ws.exists());
     }
 }
 
