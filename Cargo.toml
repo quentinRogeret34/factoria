@@ -21,7 +21,7 @@ anyhow = "1"
 cargo-packager-updater = "0.2.3"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "=4.5.61", features = ["derive"] }
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
 egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
 egui_extras = { version = "0.38", default-features = false, features = ["svg"] }
 marked-yaml = "0.7"
@@ -45,6 +45,7 @@ mem_forget = "warn"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["x11", "wayland"] }
+tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
 
 [package.metadata.packager]
 product-name = "Factoria"
@@ -58,7 +59,7 @@ formats = ["dmg", "app"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-notification-sys = "0.6.16"
-tray-icon = "0.28.0"
+tray-icon = { version = "0.28.0", default-features = false }
 
 [dev-dependencies]
 tempfile = "=3.15.0"

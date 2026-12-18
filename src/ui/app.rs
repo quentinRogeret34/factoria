@@ -448,7 +448,7 @@ pub struct LocalFactoryApp {
     seen_gates: HashSet<String>,
     seen_run_status: HashMap<String, String>,
     window_focused: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     menu_bar: Option<desktop::MenuBar>,
 
     // Top bar & modal state
@@ -615,7 +615,7 @@ impl LocalFactoryApp {
             seen_gates: HashSet::new(),
             seen_run_status: HashMap::new(),
             window_focused: true,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             menu_bar: None,
             add_factory_open: false,
             add_factory_path: String::new(),
@@ -757,7 +757,7 @@ impl LocalFactoryApp {
         app.check_daemon_health();
         app.detect_harnesses();
         app.check_for_update();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             app.menu_bar = desktop::MenuBar::new();
         }
@@ -1528,7 +1528,7 @@ impl LocalFactoryApp {
         (live, pending, text)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn sync_menu_bar(&mut self, ctx: &egui::Context) {
         let (live, pending, text) = self.activity();
         let Some(bar) = self.menu_bar.as_mut() else {
@@ -1536,7 +1536,12 @@ impl LocalFactoryApp {
         };
         bar.update(live, pending, &text);
         if live > 0 {
-            ctx.request_repaint_after(Duration::from_millis(100));
+            let interval = if cfg!(target_os = "macos") {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_millis(200)
+            };
+            ctx.request_repaint_after(interval);
         }
         let Some(action) = bar.poll() else {
             return;
@@ -5141,7 +5146,7 @@ impl eframe::App for LocalFactoryApp {
             self.schedule_checked = Some(Instant::now());
             self.run_due_schedules();
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.sync_menu_bar(ctx);
         if let Ok(mut rid) = self.poll_selected_run.lock() {
             rid.clone_from(&self.selected_run_id);

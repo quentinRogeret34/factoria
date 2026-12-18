@@ -91,6 +91,36 @@ jobs:
           cp "$appimage" dist/Factoria_x86_64.AppImage
           tar -C target/release -czf "dist/lfactory_${version}_linux_x86_64.tar.gz" lfactory
           ls -la dist
+      - name: Sign update artifacts and update the manifest
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ""
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          version="${TAG#v}"
+          appimage="dist/Factoria_${version}_x86_64.AppImage"
+          deb="dist/Factoria_${version}_amd64.deb"
+          tarball="dist/lfactory_${version}_linux_x86_64.tar.gz"
+          cargo packager signer sign "$appimage"
+          cargo packager signer sign "$deb"
+          cargo packager signer sign "$tarball"
+          gh release download "$TAG" -p latest.json -O latest.json
+          jq \
+            --arg appimage_url "https://github.com/${REPO}/releases/download/${TAG}/Factoria_${version}_x86_64.AppImage" \
+            --rawfile appimage_sig "${appimage}.sig" \
+            --arg deb_url "https://github.com/${REPO}/releases/download/${TAG}/Factoria_${version}_amd64.deb" \
+            --rawfile deb_sig "${deb}.sig" \
+            --arg bin_url "https://github.com/${REPO}/releases/download/${TAG}/lfactory_${version}_linux_x86_64.tar.gz" \
+            --rawfile bin_sig "${tarball}.sig" \
+            '.platforms += {
+              "linux-x86_64": {url: $appimage_url, signature: $appimage_sig, format: "appimage"},
+              "linux-x86_64-deb": {url: $deb_url, signature: $deb_sig, format: "appimage"},
+              "linux-x86_64-bin": {url: $bin_url, signature: $bin_sig, format: "appimage"}
+            }' \
+            latest.json > dist/latest.json
+          rm -f "${appimage}.sig" "${deb}.sig" "${tarball}.sig"
       - name: Upload to the release
         env:
           GH_TOKEN: ${{ github.token }}
